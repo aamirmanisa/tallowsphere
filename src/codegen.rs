@@ -6428,6 +6428,20 @@ void tallow_async_runtime_shutdown(void) {
                 } else {
                     self.string_variables.remove(name);
                 }
+                // A literal whose FIRST element is a string or a composite
+                // (array/map literal) stores pointers in its slots: the producer
+                // `ptrtoint`s them, so every later `m[i]` must `inttoptr` back.
+                // Without this record the binding lost the shape and `m[1][0]`
+                // on `[[10,20],[30,40]]` read an integer (`p01`).
+                if let ExprKind::Array(items) = &value.kind {
+                    if items
+                        .first()
+                        .is_some_and(|i| self.expr_is_string_like(i) || self.expr_composite_tag(i).is_some())
+                    {
+                        self.variable_array_elem_is_ptr.insert(name.clone(), true);
+                        self.variable_is_array.insert(name.clone(), true);
+                    }
+                }
                 // Methods that return arrays. The registry decides which (BP22): this
                 // block used to name five methods by hand, so `let c = a.chunk(2)` did
                 // not track `c` as an array and `c.len()` strlen'd the count word.
@@ -13048,9 +13062,15 @@ void tallow_async_runtime_shutdown(void) {
                 .get(v)
                 .copied()
                 .unwrap_or(false),
+            // A literal's slot holds a pointer when the element is string-like
+            // OR is itself a composite (array / map / struct literal). The
+            // composite case was missing: `[[10,20],[30,40]][1]` stored the inner
+            // buffer through `ptrtoint` and nothing said the slot was
+            // pointer-shaped, so `[0]` on it read an integer and printed 0 while
+            // the interpreter printed 30 (`p01`/`p02` in the parity probe set).
             ExprKind::Array(items) => items
                 .first()
-                .map(|i| self.expr_is_string_like(i))
+                .map(|i| self.expr_is_string_like(i) || self.expr_composite_tag(i).is_some())
                 .unwrap_or(false),
             // `split` always yields strings; every other array-returning method the
             // registry records (BP22) keeps the receiver's element layout, or — for
