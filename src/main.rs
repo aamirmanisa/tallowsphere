@@ -10874,6 +10874,27 @@ fn real_main() -> anyhow::Result<()> {
                     ..
                 } => {
                     if emit.as_deref() == Some("cdylib") {
+                        // The SAME surface rules the header applies. Measured
+                        // before this: `--emit=cdylib` linked a struct parameter
+                        // and a `T?` that `--emit=header` refused, so the two
+                        // halves of one contract disagreed — the library existed
+                        // and the header did not.
+                        {
+                            let stem =
+                                file.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
+                            let module = tallow::abi_header::parse_module(&source, stem);
+                            let blockers = module.surface_blockers();
+                            if !blockers.is_empty() {
+                                for (decl, reason) in &blockers {
+                                    eprintln!("refused  {decl}\n         {reason}");
+                                }
+                                eprintln!(
+                                    "build: {} declaration(s) cannot form a C surface; no library written",
+                                    blockers.len()
+                                );
+                                std::process::exit(exit_codes::COMPILE_ERROR);
+                            }
+                        }
                         // Shared library: same IR, no C `main`, linked `-shared
                         // -fPIC`. Runs BEFORE the error/format branches, because
                         // a refused parse must still be reported as a refused

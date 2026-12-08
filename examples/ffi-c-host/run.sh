@@ -6,6 +6,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+# `set -u` makes an unset $HERE fatal — define it once, here.
+HERE="$(pwd)"
 
 TALLOW="${1:-${TALLOW_BIN:-../../target/debug/tallow}}"
 if [ ! -x "$TALLOW" ]; then

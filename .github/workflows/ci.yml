@@ -542,6 +542,11 @@ jobs:
           set -euxo pipefail
           cargo test --locked -p tallow-abi
           cargo test --locked -p tallow-bindgen
+      - name: The fixtures are programs the parser accepts
+        # A fixture the language rejects cannot be evidence about the compiler.
+        # This target lives in the root crate because the generator cannot depend
+        # on `tallow`; it is named here so check_test_coverage.py accounts for it.
+        run: cargo test --locked --test bindgen_fixtures_parse
       - name: tallow build --emit=header on a clean and a refused surface
         # A refused surface exits COMPILE_ERROR (1) - measured against the built
         # binary, not assumed - and the check asserts nothing was written, so
@@ -554,12 +559,18 @@ jobs:
               --emit=header --out-dir /tmp/abi-out
           test -s /tmp/abi-out/shop.h
           test -s /tmp/abi-out/shop.rs
-          grep -q tallow_shop_parse /tmp/abi-out/shop.h
+          # The fixture exports `tallow_shop_probe`; grep for the symbol it actually
+          # declares, not one that never existed on the emitted path.
+          grep -q tallow_shop_probe /tmp/abi-out/shop.h
           rc=0
-          ./target/debug/tallow build crates/tallow-bindgen/tests/fixtures/privacy.tl \
-              --emit=header --out-dir /tmp/abi-refused || rc=$?
+          out=$(./target/debug/tallow build crates/tallow-bindgen/tests/fixtures/privacy.tl \
+              --emit=header --out-dir /tmp/abi-refused 2>&1) || rc=$?
           test "$rc" = "1"
           test ! -e /tmp/abi-refused
+          # Refused for the PRIVACY reason, not because the fixture failed to
+          # parse: exit 1 alone let a parse error satisfy this step while the
+          # fixture was not valid Tallow at all.
+          printf '%s' "$out" | grep -q privacy-qualified
           bad=0
           ./target/debug/tallow build crates/tallow-bindgen/tests/fixtures/exportable.tl \
               --emit=nonsense || bad=$?
