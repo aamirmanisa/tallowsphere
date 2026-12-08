@@ -158,14 +158,12 @@ ignore = [
     # Time-boxed: (1) port the workspace to ed25519-dalek 3.0 / curve25519-dalek
     # 5.1 in one change, or (2) re-decide by the deadline.
     "RUSTSEC-2026-0620",
-    # ── pqcrypto-falcon 0.4.1 — RUSTSEC-2026-0651, added 2026-12-08 ─────────
-    # "Deserialised DetachedSignature length is unchecked, out-of-bounds read in
-    # the Falcon verifier". The advisory itself says "No fixed upgrade is
-    # available!", so there is nothing to move to. Mitigation: the crate is
-    # behind the optional `pq-legacy` feature, which is NOT in `default`; a
-    # default build does not compile it. Anyone enabling pq-legacy accepts an
-    # unpatched verifier until upstream ships one.
-    "RUSTSEC-2026-0651",
+    # RUSTSEC-2026-0651 (pqcrypto-falcon) is deliberately NOT listed here:
+    # cargo-deny resolves features and never sees the crate (it is behind the
+    # opt-in `pq-legacy` feature), so an ignore entry would report "no crate
+    # matched advisory criteria" on every run. `cargo audit` reads the lockfile
+    # and does see it — the entry lives in .cargo/audit.toml, which is why that
+    # file exists.
 ]
 
 [licenses]
