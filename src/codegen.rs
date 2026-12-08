@@ -1401,8 +1401,31 @@ impl<'a> CodeGen<'a> {
         if let Some(dir) = source_dir {
             cg.set_source_dir(dir);
         }
+
+        // ── Refuse before linking ───────────────────────────────────────────
+        // A C surface is a claim about what the program guarantees. Two things
+        // make the claim false, and both are diagnosed HERE rather than by the
+        // C linker against generated IR:
+        //   1. an @export whose signature cannot honestly cross the boundary
+        //      (privacy-qualified, map, closure, array);
+        //   2. two functions exporting the same symbol.
+        // NOTE: this runs AFTER emit_module, because `merged_items` (the merged
+        // program the check walks) is built inside it and is empty before. It
+        // still runs before any link, which is what makes it a refusal rather
+        // than a diagnostic about generated IR.
         let mut ir = cg.emit_module()?;
+        cg.check_cdylib_surface()?;
         ir.push_str(&cg.emit_callback_wrappers());
+
+        // Create the output directory only now: a refused surface must leave the
+        // filesystem untouched (measured: the CLI created an empty dir before the
+        // check ran, so "nothing was written" had to be qualified).
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            }
+        }
 
         let ll_path = output_path.with_extension("ll");
         std::fs::write(&ll_path, &ir).map_err(|e| format!("failed to write IR: {e}"))?;
@@ -4575,6 +4598,49 @@ void tallow_async_runtime_shutdown(void) {
     }
 
     // ── Phase 2: Emit Functions ─────────────────────────────────────────────
+
+    /// Validate the `@export` surface for a shared library, returning every
+    /// problem at once so one build fixes them all.
+    ///
+    /// Measured before this existed: `type SecretStr = private String` plus
+    /// `@export fn leak() -> SecretStr` linked a `.so` exporting `T leak` while
+    /// `--emit=header` refused the same file; and two `@export(name: "dup")`
+    /// functions failed in the C linker with `invalid redefinition of function
+    /// 'dup'`, pointing at generated `.ll` rather than at either declaration.
+    fn check_cdylib_surface(&self) -> Result<(), String> {
+        let mut problems: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+        for item in &self.merged_items {
+            let Item::Fn(f) = item else { continue };
+            for reason in self.export_refusals(f) {
+                problems.push(format!("`{}` cannot be exported: {reason}", f.name));
+            }
+            let Some(ann) = f.annotations.iter().find(|a| a.name == "export") else {
+                continue;
+            };
+            let symbol = ann
+                .args
+                .iter()
+                .find(|a| a.name == "name")
+                .and_then(|a| match &a.value {
+                    Expr { kind: ExprKind::StringLit(s), .. } => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| f.name.replace("::", "_"));
+            if let Some(prev) = seen.insert(symbol.clone(), &f.name) {
+                problems.push(format!(
+                    "`{prev}` and `{}` both export the symbol `{symbol}`; a shared library has \
+                     one definition per symbol",
+                    f.name
+                ));
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("\n"))
+        }
+    }
 
     /// Emit an `@export` thunk: `@<symbol>` forwards to `@tallow.<name>.body`.
     ///
@@ -25218,6 +25284,107 @@ void tallow_async_runtime_shutdown(void) {
 
     /// Check if a function that touches the network has a @legal annotation.
     /// Emits a compile-time warning (via eprintln) if missing.
+    /// `@export` on a function whose signature carries something the C ABI
+    /// cannot honestly carry: a `private`/`secret`-qualified type (directly or
+    /// through an alias), a map, an array, a closure, or a value-less return.
+    ///
+    /// This is the COMPILER-side counterpart to the header generator's
+    /// `refusals()`. Both must exist: the generator only sees `.tl` text, so it
+    /// cannot resolve an alias to its qualifier, and it never runs for
+    /// `--emit=cdylib`. Measured before this check existed: `type SecretStr =
+    /// private String` plus `@export fn leak() -> SecretStr` produced a linked
+    /// `.so` exporting `T leak`, while `--emit=header` refused the same file —
+    /// the guarantee was enforced by the printer and not by the compiler.
+    ///
+    /// Returns the reasons, so the caller decides whether that is an error
+    /// (cdylib) or nothing at all (an executable carries no C surface).
+    fn export_refusals(&self, func: &FnDecl) -> Vec<String> {
+        let has_export = func.annotations.iter().any(|a| a.name == "export");
+        if !has_export {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if func.annotations.iter().any(|a| a.name == "legal") {
+            out.push(
+                "@legal: the audit obligation is discharged by the Tallow runtime, which does not \
+                 own the other side of a C boundary"
+                    .to_string(),
+            );
+        }
+        for (label, ty) in func
+            .params
+            .iter()
+            .map(|p| (format!("parameter `{}`", p.name), &p.ty))
+            .chain(func.return_type.as_ref().map(|t| ("return type".to_string(), t)))
+        {
+            if let Some(reason) = self.abi_unrepresentable(ty) {
+                out.push(format!("{label}: {reason}"));
+            }
+        }
+        out
+    }
+
+    /// Why `ty` cannot cross the C ABI, or `None` when it can.
+    ///
+    /// Resolution matters here: `SecretStr` is unrepresentable not because of
+    /// its name but because the alias it names carries a `private` qualifier,
+    /// so a name-only check would pass the exact case that tests the guarantee.
+    fn abi_unrepresentable(&self, ty: &TypeExpr) -> Option<String> {
+        use crate::ast::TypeExprKind;
+        const QUALIFIED: &str = "privacy-qualified: a `private`/`secret` value crossing the C \
+            boundary exports the value and drops the compiler's proof that it was never logged \
+            or serialized";
+        match &ty.kind {
+            TypeExprKind::Named(name) => {
+                // An alias may carry the qualifier; resolve before judging the name.
+                if let Some(alias) = self.merged_items.iter().find_map(|i| match i {
+                    Item::TypeAlias(a) if &a.name == name => Some(a),
+                    _ => None,
+                }) {
+                    if alias.qualifier.is_some() {
+                        return Some(QUALIFIED.to_string());
+                    }
+                    return self.abi_unrepresentable(&alias.ty);
+                }
+                match name.as_str() {
+                    "i64" | "i32" | "f64" | "bool" | "String" | "Bytes" => None,
+                    _ => {
+                        // Read the DECLARATION, not the layout: `StructLayout`
+                        // holds LLVM types, which no longer know a field was
+                        // `private`.
+                        if let Some(decl) = self.merged_items.iter().find_map(|i| match i {
+                            Item::Struct(st) if st.name == *name => Some(st),
+                            _ => None,
+                        }) {
+                            for f in &decl.fields {
+                                if let Some(r) = self.abi_unrepresentable(&f.ty) {
+                                    return Some(format!("field `{}`: {r}", f.name));
+                                }
+                            }
+                            return None;
+                        }
+                        Some(format!(
+                            "type `{name}` is not in the C ABI's exportable set \
+                             (scalars, String, Bytes, T?, a struct of those, or a handle)"
+                        ))
+                    }
+                }
+            }
+            TypeExprKind::Generic { name, .. } => Some(match name.as_str() {
+                "Map" => "a Map has no C representation in this ABI".to_string(),
+                _ => format!("generic type `{name}` is not in the C ABI's exportable set"),
+            }),
+            TypeExprKind::Optional(inner) => self.abi_unrepresentable(inner),
+            TypeExprKind::Slice(_) => {
+                Some("an array has no C representation in this ABI".to_string())
+            }
+            TypeExprKind::Function { .. } => {
+                Some("a closure has no C representation in this ABI".to_string())
+            }
+            _ => Some("type is not in the C ABI's exportable set".to_string()),
+        }
+    }
+
     fn check_legal_annotation(&self, func: &FnDecl) {
         // Only check functions the typechecker flagged as network-touching
         let base_name = func.name.split("::").last().unwrap_or(&func.name);
@@ -33147,6 +33314,65 @@ mod tests {
         // Should have multiple if blocks
         assert!(ir.contains("if.then"));
         assert!(ir.contains("if.merge"));
+    }
+
+    #[test]
+    fn cdylib_refuses_a_privacy_qualified_export() {
+        // The compiler must enforce what the header generator refuses. Before
+        // this, `@export fn leak() -> SecretStr` linked a .so exporting `leak`
+        // while `--emit=header` refused the same file — the guarantee held in the
+        // printer and not in the compiler.
+        let mut cg = compile_to_cg(
+            r#"
+            type SecretStr = private String
+
+            @export
+            fn leak() -> SecretStr {
+                "x"
+            }
+
+            fn main() { print(1) }
+        "#,
+        );
+        cg.cdylib = true;
+        cg.emit_module().expect("IR still emits");
+        let err = cg.check_cdylib_surface().expect_err("privacy-qualified export must be refused");
+        assert!(err.contains("privacy-qualified"), "{err}");
+        assert!(err.contains("leak"), "{err}");
+    }
+
+    #[test]
+    fn cdylib_refuses_two_functions_exporting_one_symbol() {
+        let mut cg = compile_to_cg(
+            r#"
+            @export(name: "dup")
+            fn a() -> i64 { 1 }
+
+            @export(name: "dup")
+            fn b() -> i64 { 2 }
+
+            fn main() { print(a()) }
+        "#,
+        );
+        cg.cdylib = true;
+        cg.emit_module().expect("IR");
+        let err = cg.check_cdylib_surface().expect_err("duplicate export must be refused");
+        assert!(err.contains("both export the symbol `dup`"), "{err}");
+        assert!(err.contains('a') && err.contains('b'), "{err}");
+    }
+
+    #[test]
+    fn cdylib_accepts_a_clean_export_surface() {
+        let mut cg = compile_to_cg(
+            r#"
+            @export(name: "tallow_shop_answer")
+            fn answer() -> i64 { 42 }
+            fn main() { print(answer()) }
+        "#,
+        );
+        cg.cdylib = true;
+        cg.emit_module().expect("IR");
+        assert!(cg.check_cdylib_surface().is_ok());
     }
 
     #[test]

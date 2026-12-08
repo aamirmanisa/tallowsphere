@@ -10848,13 +10848,12 @@ fn real_main() -> anyhow::Result<()> {
                             },
                             None => tallow::codegen::TargetConfig::host(),
                         };
+                        // The surface is validated inside compile_cdylib, before
+                        // any link; create no output directory here, so a refusal
+                        // leaves the filesystem exactly as it found it.
                         let dir = out_dir.clone().unwrap_or_else(|| {
                             file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf()
                         });
-                        if let Err(e) = std::fs::create_dir_all(&dir) {
-                            eprintln!("build: cannot create {}: {e}", dir.display());
-                            std::process::exit(exit_codes::IO_ERROR);
-                        }
                         let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
                         let lib_name = if target_config.is_windows {
                             format!("tallow_{stem}.dll")

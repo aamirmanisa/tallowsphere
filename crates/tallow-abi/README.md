@@ -49,8 +49,11 @@ library itself with `tallow build --emit=cdylib` (see the engine repository).
 
 ## What this ABI does not carry
 
-`@legal` audit obligations, `private`/`secret`-typed values, and any `.tl`
-declaration whose signature names such a qualifier. The exporter refuses those by
+`@legal` audit obligations, `private`/`secret`-qualified values, and any `.tl`
+declaration whose signature reaches one — directly or through a type alias
+(`type SecretStr = private String`; the qualifier goes on the alias or a field,
+never on a parameter's spelling). Both `--emit=header` and `--emit=cdylib`
+refuse such a declaration. The exporter refuses those by
 name at build time: a value crossing a C boundary exports the value and drops the
 compiler's proof that it was never logged or serialized.
 

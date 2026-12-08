@@ -21,8 +21,14 @@ Three pieces, in this order:
    `cargo:rustc-link-search`) at the directory holding it.
 
 The generated header only carries declarations whose types are in the ABI's
-exportable set. Anything else — `@legal`, `private`, `secret`, maps, closures —
-is **refused at build time**, by name, and no partial header is written. That is
+exportable set. Anything else — `@legal`, a `private`/`secret` qualifier, maps,
+closures — is **refused at build time**, by name, and nothing is written.
+
+The qualifier attaches to a **type alias** or a field, not to a parameter
+spelling: `type SecretStr = private String` then `fn f(x: SecretStr)` — not
+`fn f(x: private String)`, which the parser rejects. Both `--emit=header` and
+`--emit=cdylib` refuse it, and the compiler resolves the alias, so a qualified
+type cannot reach a shared library by being named obliquely. That is
 the property, not a limitation to be worked around: a `.tl` declaration that
 needs one of those types to cross the boundary is a declaration that should not
 cross it.

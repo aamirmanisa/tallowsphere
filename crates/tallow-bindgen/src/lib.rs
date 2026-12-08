@@ -74,6 +74,31 @@ impl Ty {
     /// `handle_names` is the set of declared handle types in the file; a name in
     /// it becomes [`Ty::Handle`], otherwise a bare identifier becomes
     /// [`Ty::Struct`] only if it is in `struct_names`.
+    /// Alias-aware spelling: a name in `qualified` is refused as privacy-qualified
+    /// regardless of what the alias points at.
+    pub fn parse_with_aliases(
+        raw: &str,
+        struct_names: &[String],
+        handle_names: &[String],
+        qualified: &[(String, String)],
+    ) -> Ty {
+        let t = raw.trim();
+        if let Some((name, q)) = qualified.iter().find(|(n, _)| n == t) {
+            return Ty::Refused {
+                spelling: t.into(),
+                reason: if q == "secret" {
+                    format_refused_privacy("secret", t)
+                } else {
+                    format_refused_privacy("private", t)
+                },
+            };
+        }
+        Ty::parse(raw, struct_names, handle_names)
+    }
+
+    /// Parse a bare type spelling. Use [`Ty::parse_with_aliases`] when the file
+    /// declares `type X = <qualifier> T` aliases, which is where the language
+    /// actually puts a privacy qualifier.
     pub fn parse(raw: &str, struct_names: &[String], handle_names: &[String]) -> Ty {
         let t = raw.trim();
         match t {
@@ -218,6 +243,10 @@ pub struct Module {
     pub structs: Vec<Struct>,
     /// Handle type names declared in the file.
     pub handles: Vec<String>,
+    /// `type X = <qualifier> T` aliases: name -> qualifier ("private"/"secret").
+    /// The language puts the qualifier on the alias, never on a parameter
+    /// spelling, so an alias table is the only way to see it.
+    pub qualified_aliases: Vec<(String, String)>,
     /// Exported functions in source order.
     pub funcs: Vec<Func>,
 }
@@ -341,6 +370,26 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
         }
     }
 
+    // `type SecretStr = private String` — the qualifier the language actually
+    // offers. Collected before signatures are judged so a parameter naming the
+    // alias is refused.
+    let mut qualified_aliases: Vec<(String, String)> = Vec::new();
+    for item in &items {
+        let Some(rest) = item.strip_prefix("type ").or_else(|| item.strip_prefix("pub type ")) else {
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else { continue };
+        let name = lhs.trim().to_string();
+        let rhs = rhs.trim();
+        for q in ["private", "secret"] {
+            if let Some(after) = rhs.strip_prefix(q) {
+                let _ = after;
+                qualified_aliases.push((name.clone(), q.to_string()));
+                break;
+            }
+        }
+    }
+
     // Pass 2: build the surface.
     let mut pending_legal = false;
     let mut pending_export: Option<Option<String>> = None;
@@ -377,14 +426,14 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
                     // opaque on both sides, so only its name crosses.
                     m.structs.push(Struct { name, fields: Vec::new() });
                 } else {
-                    m.structs.push(Struct { name, fields: parse_fields(&body, &struct_names, &handle_names) });
+                    m.structs.push(Struct { name, fields: parse_fields(&body, &struct_names, &handle_names, &qualified_aliases) });
                 }
             }
             pending_doc = None;
             continue;
         }
         if let Some(sig) = item.strip_prefix("pub fn ").or_else(|| item.strip_prefix("fn ")) {
-            if let Some(f) = parse_signature(sig, &struct_names, &handle_names) {
+            if let Some(f) = parse_signature(sig, &struct_names, &handle_names, &qualified_aliases) {
                 let export = match pending_export.take() {
                     // `@export` with no name exports under the .tl name.
                     Some(None) => Some(f.name.clone()),
@@ -399,6 +448,7 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
     }
 
     m.handles = handle_names;
+    m.qualified_aliases = qualified_aliases;
     if m.name.is_empty() {
         m.name = fallback_name.to_string();
     }
@@ -452,6 +502,8 @@ fn join_items(text: &str) -> Vec<String> {
             || l.starts_with("pub struct ")
             || l.starts_with("struct ")
             || l.starts_with("module ")
+            || l.starts_with("type ")
+            || l.starts_with("pub type ")
             || l.starts_with("///");
         if l.starts_with("impl ") {
             in_impl = true;
@@ -507,7 +559,12 @@ fn split_struct(s: &str) -> Option<(String, String)> {
     Some((name, body))
 }
 
-fn parse_fields(body: &str, struct_names: &[String], handles: &[String]) -> Vec<Param> {
+fn parse_fields(
+    body: &str,
+    struct_names: &[String],
+    handles: &[String],
+    qualified: &[(String, String)],
+) -> Vec<Param> {
     let mut out = Vec::new();
     for part in split_top_level(body) {
         let p = part.trim();
@@ -516,12 +573,17 @@ fn parse_fields(body: &str, struct_names: &[String], handles: &[String]) -> Vec<
         }
         let Some((name, ty)) = p.split_once(':') else { continue };
         let name = name.trim().strip_prefix("pub ").unwrap_or(name.trim()).trim().to_string();
-        out.push(Param { name, ty: Ty::parse(ty, struct_names, handles) });
+        out.push(Param { name, ty: Ty::parse_with_aliases(ty, struct_names, handles, qualified) });
     }
     out
 }
 
-fn parse_signature(sig: &str, struct_names: &[String], handles: &[String]) -> Option<Func> {
+fn parse_signature(
+    sig: &str,
+    struct_names: &[String],
+    handles: &[String],
+    qualified: &[(String, String)],
+) -> Option<Func> {
     let open = sig.find('(')?;
     let name = sig[..open].trim().to_string();
     if name.is_empty() {
@@ -552,13 +614,13 @@ fn parse_signature(sig: &str, struct_names: &[String], handles: &[String]) -> Op
             return None; // methods are not part of the free-function ABI
         }
         let Some((n, t)) = p.split_once(':') else { return None };
-        params.push(Param { name: n.trim().to_string(), ty: Ty::parse(t, struct_names, handles) });
+        params.push(Param { name: n.trim().to_string(), ty: Ty::parse_with_aliases(t, struct_names, handles, qualified) });
     }
     let rest = sig[close + 1..].trim();
     let ret = if let Some(r) = rest.strip_prefix("->") {
         let r = r.trim();
         let r = r.split('{').next().unwrap_or(r).trim();
-        Ty::parse(r, struct_names, handles)
+        Ty::parse_with_aliases(r, struct_names, handles, qualified)
     } else {
         Ty::Refused { spelling: "nil".into(), reason: "no return type: a C ABI function must return a value or TallowStatus" }
     };
@@ -635,7 +697,10 @@ pub fn session_open() -> Session
 
     #[test]
     fn privacy_typed_parameter_is_refused() {
-        let r = parse_module("pub fn store(ssn: private String) -> i64\n", "m").refusals();
+        // The qualifier is spelled on an alias, as the real language requires;
+    // `fn f(x: private String)` does not parse, so a fixture using that spelling
+    // would test a syntax the compiler rejects rather than this rule.
+    let r = parse_module("type SecretStr = private String\n\npub fn store(ssn: SecretStr) -> i64\n", "m").refusals();
         assert_eq!(r.len(), 1);
         assert!(r[0].1.contains("privacy-qualified"));
     }
@@ -799,6 +864,7 @@ mod tests {
             name: "shop".into(),
             structs,
             handles: vec!["Session".into()],
+            qualified_aliases: vec![],
             funcs: vec![
                 Func {
                     name: "parse".into(),
@@ -838,7 +904,7 @@ mod tests {
     #[test]
     fn privacy_qualifiers_are_refused_by_name() {
         let none: Vec<String> = vec![];
-        for spelling in ["private String", "secret i64"] {
+        for spelling in ["private String", "secret i64"] { // generator-level spelling; see the parse test for the language's
             let t = Ty::parse(spelling, &none, &none);
             assert!(!t.is_exportable(), "{spelling} must be refused");
             match t {

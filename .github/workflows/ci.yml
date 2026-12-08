@@ -595,6 +595,43 @@ jobs:
           HOST
           cc /tmp/exp-host.c -o /tmp/exp-host -ldl
           /tmp/exp-host
+      - name: The compiler refuses what the generator refuses
+        # The guarantee only holds if BOTH halves enforce it. Measured before
+        # this gate: `type SecretStr = private String` + an @export returned it
+        # linked a .so exporting the symbol while --emit=header refused the file.
+        run: |
+          set -euxo pipefail
+          cat > /tmp/priv.tl <<'TL'
+          type SecretStr = private String
+
+          @export
+          fn leak() -> SecretStr {
+              "x"
+          }
+
+          fn main() { print(1) }
+          TL
+          rm -rf /tmp/p-hdr /tmp/p-lib
+          h=0; ./target/debug/tallow build /tmp/priv.tl --emit=header --out-dir /tmp/p-hdr || h=$?
+          test "$h" = "1"
+          test ! -e /tmp/p-hdr
+          c=0; ./target/debug/tallow build /tmp/priv.tl --emit=cdylib --out-dir /tmp/p-lib || c=$?
+          test "$c" = "1"
+          test ! -e /tmp/p-lib
+          grep -q privacy-qualified <(./target/debug/tallow build /tmp/priv.tl --emit=cdylib --out-dir /tmp/p-lib 2>&1 || true)
+          cat > /tmp/dup.tl <<'TL'
+          @export(name: "dup")
+          fn a() -> i64 { 1 }
+
+          @export(name: "dup")
+          fn b() -> i64 { 2 }
+
+          fn main() { print(a()) }
+          TL
+          d=0; ./target/debug/tallow build /tmp/dup.tl --emit=cdylib --out-dir /tmp/p-dup || d=$?
+          test "$d" = "1"
+          test ! -e /tmp/p-dup
+
       - name: tallow build --emit=cdylib produces a loadable library without main
         # Two properties, each a separate failure: the artefact must export
         # __tallow_entry, and must NOT define main (a host that links it supplies

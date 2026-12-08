@@ -37,7 +37,9 @@ The generator exits non-zero and writes **nothing** when any declaration names:
 - `@legal` — the audit obligation is discharged by the Tallow runtime, which does
   not own the other side of a C boundary.
 - `private` / `secret` — crossing the boundary exports the value and drops the
-  compiler's proof that it was never logged or serialized.
+  compiler's proof that it was never logged or serialized. The qualifier lives
+  on a **type alias or field** (`type SecretStr = private String`), not on a
+  parameter spelling; `fn f(x: private String)` does not parse.
 - a type outside the table above — maps, arrays, closures, sum types.
 
 A refusal names each offending declaration and its reason, so the fix is visible
