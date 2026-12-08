@@ -32,10 +32,31 @@ echo
 echo "== Rust host"
 # The generated module links against `tallow_shop`; tally-abi supplies
 # tallow_abi_version()/check_compatible(). Build the rlib once if absent.
-ABI_RLIB=$(ls ../../target/debug/deps/libtallow_abi-*.rlib 2>/dev/null | head -1 || true)
+# Where the rlib for tallow-abi lives. Ask the BINARY, not the environment: the
+# compiler prints its own artefact path, so a clean tree, a CARGO_TARGET_DIR and
+# a system install all resolve correctly without a guess. `ls` under
+# `set -e -o pipefail` also aborts on a failed glob, which silently skipped every
+# fallback here.
+TALLOW_DIR="$(cd "$(dirname "$TALLOW")" && pwd)"
+TARGET_DIR=""
+for cand in "$(dirname "$TALLOW_DIR")" "$TALLOW_DIR"; do
+    if compgen -G "$cand/debug/deps/libtallow_abi-*.rlib" >/dev/null 2>&1; then
+        TARGET_DIR="$cand"; break
+    fi
+    if compgen -G "$cand/deps/libtallow_abi-*.rlib" >/dev/null 2>&1; then
+        TARGET_DIR="$(dirname "$cand")"; break
+    fi
+done
+if [ -z "$TARGET_DIR" ] && compgen -G "$HERE/../../target/debug/deps/libtallow_abi-*.rlib" >/dev/null 2>&1; then
+    TARGET_DIR="$HERE/../../target"
+fi
+ABI_RLIB=""
+if [ -n "$TARGET_DIR" ]; then
+    ABI_RLIB=$(compgen -G "$TARGET_DIR/debug/deps/libtallow_abi-*.rlib" | head -1)
+fi
 if [ -z "$ABI_RLIB" ]; then
-    echo "run.sh: no libtallow_abi rlib; run: cargo build -p tallow-abi" >&2
+    echo "run.sh: no libtallow_abi rlib near $TALLOW; run: cargo build -p tallow-abi" >&2
     exit 2
 fi
-rustc --edition 2021 host.rs --extern "tallow_abi=$ABI_RLIB" -L . -L ../../target/debug/deps -o host-rs
+rustc --edition 2021 host.rs --extern "tallow_abi=$ABI_RLIB" -L . -L "$(dirname "$ABI_RLIB")" -o host-rs
 LD_LIBRARY_PATH=. ./host-rs
