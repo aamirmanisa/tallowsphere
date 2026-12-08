@@ -158,12 +158,15 @@ ignore = [
     # Time-boxed: (1) port the workspace to ed25519-dalek 3.0 / curve25519-dalek
     # 5.1 in one change, or (2) re-decide by the deadline.
     "RUSTSEC-2026-0620",
-    # RUSTSEC-2026-0651 (pqcrypto-falcon) is deliberately NOT listed here:
-    # cargo-deny resolves features and never sees the crate (it is behind the
-    # opt-in `pq-legacy` feature), so an ignore entry would report "no crate
-    # matched advisory criteria" on every run. `cargo audit` reads the lockfile
-    # and does see it — the entry lives in .cargo/audit.toml, which is why that
-    # file exists.
+    # ── pqcrypto-falcon 0.4.1 — RUSTSEC-2026-0651, restored 2026-12-08 ───────
+    # This entry is REQUIRED here after all. CI runs
+    # `cargo-deny-action ... --all-features`, and `pq-legacy` is an opt-in
+    # feature that pulls the crate in; a default-feature run locally reports
+    # "no crate matched advisory criteria", which is what made it look
+    # unnecessary. Removing it turned the Dependency Check job red (run
+    # 48185773942), so it is back. The local-only warning is the cost of the
+    # job's feature resolution differing from a plain `cargo deny check`.
+    "RUSTSEC-2026-0651",
 ]
 
 [licenses]
