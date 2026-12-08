@@ -10397,6 +10397,18 @@ fn real_main() -> anyhow::Result<()> {
             // ── Phase 6: Agent Pass ─────────────────────────────────
             let agent_diags = AgentPass::new(&program).check();
 
+            // ── Phase 6.1: Export Pass ──────────────────────────────
+            // `@export` is inert outside `--emit=cdylib`; warn rather than let a
+            // silent no-op read as a produced symbol. Exportability (which types
+            // may cross) stays an ERROR at the artefact: codegen for the compiler,
+            // the generator for the header.
+            let emits_cdylib = matches!(
+                &cli.command,
+                Command::Build { emit: Some(k), .. } if k == "cdylib"
+            );
+            let export_diags =
+                tallow::export_pass::ExportPass::new(&program, emits_cdylib).check();
+
             // ── Phase 6.5: Agent Safety Pass (L1-L5 levels) ────────
             let agent_safety_diags = AgentSafetyPass::new(&program, &env).check();
 
@@ -10590,6 +10602,9 @@ fn real_main() -> anyhow::Result<()> {
                 all_diags.push(d);
             }
             for d in agent_diags.items {
+                all_diags.push(d);
+            }
+            for d in export_diags.items {
                 all_diags.push(d);
             }
             for d in agent_safety_diags.items {
