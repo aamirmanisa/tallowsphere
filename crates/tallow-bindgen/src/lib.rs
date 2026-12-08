@@ -258,6 +258,45 @@ impl Module {
         self.funcs.iter().filter(|f| f.export.is_some())
     }
 
+    /// Types the COMPILER cannot put on the C boundary today, whatever the ABI
+    /// says they should look like.
+    ///
+    /// `crates/tallow-abi` defines `TallowOption` (16 bytes, explicit `present`)
+    /// and structs cross by value as `#[repr(C)]`. Codegen does neither: a
+    /// struct-returning function lowers to `ptr` and `T?` lowers to `ptr`
+    /// (measured on a generated `.ll`: `define ptr @tallow.item()`). A header
+    /// that declares `tallow_item` or `tallow_option` therefore describes memory
+    /// the caller never receives — the values came back as garbage.
+    ///
+    /// Until codegen emits the documented layout, these types are refused here
+    /// rather than promised. `i64`/`String`/`Bytes` do cross correctly.
+    pub fn codegen_gaps(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        for f in &self.funcs {
+            if f.name == "main" {
+                continue;
+            }
+            let mut check = |label: String, ty: &Ty| match ty {
+                Ty::Option(_) => out.push((
+                    label,
+                    "T? does not yet have its documented C layout: the compiler lowers it to a bare pointer, \
+                     not the 16-byte TallowOption, so a host reading `present`/`value` reads garbage",
+                )),
+                Ty::Struct(name) => out.push((
+                    format!("{label} ({name})"),
+                    "a struct does not yet cross by value: the compiler returns a pointer to its internal \
+                     layout, not the #[repr(C)] fields the header declares",
+                )),
+                _ => {}
+            };
+            for p in &f.params {
+                check(format!("fn {}({}: {})", f.name, p.name, ty_spelling(&p.ty)), &p.ty);
+            }
+            check(format!("fn {} -> {}", f.name, ty_spelling(&f.ret)), &f.ret);
+        }
+        out
+    }
+
     /// Collect every declaration that cannot be exported, as
     /// `(declaration, reason)`.
     pub fn refusals(&self) -> Vec<(String, &'static str)> {
@@ -292,6 +331,14 @@ impl Module {
             }
         }
         out
+    }
+
+    /// Everything that blocks a usable C surface: illegal types, and legal ones
+    /// the compiler cannot yet lay out. The CLI checks this, not `refusals`.
+    pub fn surface_blockers(&self) -> Vec<(String, &'static str)> {
+        let mut all = self.refusals();
+        all.extend(self.codegen_gaps());
+        all
     }
 }
 
@@ -396,7 +443,14 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
     let mut pending_doc: Option<String> = None;
     for item in &items {
         if let Some(doc) = item.strip_prefix("///") {
-            pending_doc = Some(doc.trim().to_string());
+            // Consecutive `///` lines are ONE doc comment. Keeping only the last
+            // line truncates a multi-line comment mid-sentence (measured: a
+            // three-line comment reached the C header as "the ABI carries.").
+            let line = doc.trim();
+            pending_doc = Some(match pending_doc.take() {
+                Some(prev) if !prev.is_empty() => format!("{prev} {line}"),
+                _ => line.to_string(),
+            });
             continue;
         }
         if item == "@legal" {
@@ -953,6 +1007,24 @@ mod tests {
         assert!(rs.contains("pub fn tallow_shop_parse(html: ::tallow_abi::TallowBuf) -> ::tallow_abi::TallowOption;"));
         assert!(rs.contains("pub fn tallow_shop_session_open() -> ::tallow_abi::Handle;"));
         assert!(rs.contains("#[repr(C)]"));
+    }
+
+    #[test]
+    fn multi_line_doc_comments_are_joined_not_truncated() {
+        // Measured: a three-line `///` comment reached the C header as only its
+        // last line ("the ABI carries.").
+        let m = parse_module(
+            "pub fn f() -> i64\n",
+            "m",
+        );
+        assert!(m.funcs.is_empty() || m.funcs[0].doc.is_none());
+        let m = parse_module(
+            "/// Add two numbers. Scalar arguments and a scalar return — the\n/// simplest shape the ABI carries.\npub fn add(a: i64) -> i64\n",
+            "m",
+        );
+        let doc = m.funcs[0].doc.as_deref().expect("doc captured");
+        assert!(doc.contains("Add two numbers"), "{doc}");
+        assert!(doc.contains("the simplest shape the ABI carries"), "{doc}");
     }
 
     #[test]

@@ -1417,6 +1417,20 @@ impl<'a> CodeGen<'a> {
         cg.check_cdylib_surface()?;
         ir.push_str(&cg.emit_callback_wrappers());
 
+        // Every cdylib carries the ABI version symbol itself. A host must resolve
+        // `tallow_abi_version()` before it trusts any other symbol, and requiring
+        // a SECOND library (crates/tallow-abi built as a cdylib) for that one
+        // check makes the first thing a host does the most fragile. Measured:
+        // the generated header includes tallow_abi.h, whose inline helpers and
+        // documented first call were unresolvable against the .so alone.
+        ir.push_str(&format!(
+            "\n; ── tallow-abi identity (ABI v{}.{}) ──\n\
+             define i32 @tallow_abi_version() #0 {{\n  ret i32 {}\n}}\n",
+            tallow_abi::ABI_VERSION_MAJOR,
+            tallow_abi::ABI_VERSION_MINOR,
+            tallow_abi::ABI_VERSION
+        ));
+
         // Create the output directory only now: a refused surface must leave the
         // filesystem untouched (measured: the CLI created an empty dir before the
         // check ran, so "nothing was written" had to be qualified).

@@ -7502,6 +7502,7 @@ dependencies = [
  "sp800-185",
  "spake2",
  "streebog",
+ "tallow-abi",
  "tallow-bindgen",
  "tallow-crypto",
  "tallow-net",

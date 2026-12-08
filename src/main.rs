@@ -10245,7 +10245,7 @@ fn real_main() -> anyhow::Result<()> {
                 .unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
             let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
             let module = tallow::abi_header::parse_module(&source, stem);
-            let refusals = module.refusals();
+            let refusals = module.surface_blockers();
             if !refusals.is_empty() {
                 for (decl, reason) in &refusals {
                     eprintln!("refused  {decl}\n         {reason}");

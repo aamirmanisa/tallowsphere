@@ -595,6 +595,17 @@ jobs:
           HOST
           cc /tmp/exp-host.c -o /tmp/exp-host -ldl
           /tmp/exp-host
+      - name: The worked example runs from C and from Rust
+        # examples/ffi-c-host is the "thirty seconds" proof. It builds a cdylib,
+        # generates the header, and runs two hosts that assert values - so a
+        # broken ABI shows up as a wrong number, not a compile error.
+        run: |
+          set -euxo pipefail
+          # Explicit, not inherited from a sibling step's side effect.
+          cargo build --locked --bin tallow
+          cargo build --locked -p tallow-abi
+          cd examples/ffi-c-host
+          ./run.sh
       - name: The compiler refuses what the generator refuses
         # The guarantee only holds if BOTH halves enforce it. Measured before
         # this gate: `type SecretStr = private String` + an @export returned it

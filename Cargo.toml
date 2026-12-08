@@ -16,6 +16,8 @@ crate-type = ["lib", "staticlib"]
 [dependencies]
 # The C-ABI binding surface (`tallow build --emit=header`). In-workspace, no deps.
 tallow-bindgen = { version = "0.1.0", path = "crates/tallow-bindgen" }
+# The ABI version every cdylib advertises; sourced here, not restated in codegen.
+tallow-abi = { version = "0.1.0", path = "crates/tallow-abi" }
 # Cross-platform terminal input for the masked credential prompt (already in the
 # lock via indicatif); the hand-rolled termios path could not build on Windows.
 console = "0.16"

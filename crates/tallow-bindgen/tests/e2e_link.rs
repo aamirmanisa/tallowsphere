@@ -17,16 +17,18 @@ unsafe extern "C" {
 }
 const RTLD_NOW: i32 = 2;
 
+/// Scalar/string only ON PURPOSE: a struct return is a documented codegen gap
+/// (`Module::codegen_gaps`) - the compiler returns a pointer, not the
+/// `#[repr(C)]` fields. An e2e test using a struct here passed while shipping a
+/// broken layout, which is exactly the failure a link test must not allow.
 const SAMPLE: &str = r#"
 module shop
 
-pub struct ProductListing {
-    title: String,
-    price_cents: i64,
-    in_stock: bool,
-}
+@export(name: "tallow_shop_greet")
+pub fn greet(name: String) -> String
 
-pub fn parse(title: String) -> ProductListing
+@export(name: "tallow_shop_double")
+pub fn double(n: i64) -> i64
 "#;
 
 fn out_dir() -> PathBuf {
@@ -37,19 +39,22 @@ fn out_dir() -> PathBuf {
 
 #[test]
 fn emitted_bindings_link_against_a_real_cdylib() {
+    // What this test does NOT cover, and why: struct-by-value and `T?` are
+    // documented codegen gaps (`Module::codegen_gaps`) - the compiler lowers
+    // both to a bare pointer, so a header declaring the #[repr(C)] struct or the
+    // 16-byte TallowOption would describe memory the caller never receives. The
+    // earlier version of this test used a struct return and passed while the
+    // shipped ABI was wrong. Scalars and `String` DO cross correctly, so they are
+    // what a link test can honestly assert today.
     let module = tallow_bindgen::parse_module(SAMPLE, "shop");
     assert!(module.refusals().is_empty(), "{:?}", module.refusals());
+    assert!(module.codegen_gaps().is_empty(), "{:?}", module.codegen_gaps());
     let dir = out_dir();
 
-    // 1. The generated artifacts, exactly as the CLI writes them.
-    let h_path = dir.join("shop.h");
-    let rs_path = dir.join("shop.rs");
-    std::fs::write(&h_path, tallow_bindgen::render_c(&module)).unwrap();
-    std::fs::write(&rs_path, tallow_bindgen::render_rust(&module)).unwrap();
+    std::fs::write(dir.join("shop.h"), tallow_bindgen::render_c(&module)).unwrap();
+    std::fs::write(dir.join("shop.rs"), tallow_bindgen::render_rust(&module)).unwrap();
 
-    // 2. A C implementation of what the header promises. It is written from the
-    //    HEADER alone conceptually — the field order below is the order the
-    //    header declares.
+    // A C implementation of exactly what the header promises.
     let c_path = dir.join("shop_impl.c");
     std::fs::write(
         &c_path,
@@ -57,34 +62,26 @@ fn emitted_bindings_link_against_a_real_cdylib() {
 #include "shop.h"
 #include <string.h>
 
-static char title_buf[256];
-static tallow_status last;
+static char greet_buf[256];
 
-tallow_product_listing tallow_shop_parse(const char *title) {
-    tallow_product_listing out;
-    size_t n = title ? strlen(title) : 0;
-    if (n >= sizeof title_buf) { n = sizeof title_buf - 1; }
-    if (n) { memcpy(title_buf, title, n); }
-    title_buf[n] = 0;
-    out.title = title_buf;
-    out.price_cents = 4200;
-    out.in_stock = 1;
-    last.code = TALLOW_OK;
-    return out;
+const char *tallow_shop_greet(const char *name) {
+    size_t n = name ? strlen(name) : 0;
+    if (n >= sizeof greet_buf) { n = sizeof greet_buf - 1; }
+    strcpy(greet_buf, "hello, ");
+    memcpy(greet_buf + 7, name, n);
+    greet_buf[7 + n] = 0;
+    return greet_buf;
 }
+
+int64_t tallow_shop_double(int64_t n) { return n * 2; }
 "#,
     )
     .unwrap();
 
-    // 3. Build it with the ABI header and the generated header on the include
-    //    path. `cc` is the same C toolchain the compiler shells out to.
     let abi_inc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tallow-abi/include/tallow");
     let lib_path = dir.join("libtallow_shop.so");
     let status = std::process::Command::new("cc")
-        .arg("-shared")
-        .arg("-fPIC")
-        .arg("-Wall")
-        .arg("-Werror")
+        .args(["-shared", "-fPIC", "-Wall", "-Werror"])
         .arg("-I")
         .arg(&dir)
         .arg("-I")
@@ -96,35 +93,31 @@ tallow_product_listing tallow_shop_parse(const char *title) {
         .expect("run cc");
     assert!(status.success(), "cc rejected the emitted header or the impl");
 
-    // 4. dlopen the library the generated header describes and call the symbol
-    //    through the emitted Rust declaration's shape. Field order and width
-    //    mismatches between the header and the impl come back as wrong values.
-    // A path taken from `Path::to_str` is not NUL-terminated: copy it first.
-    // (The literal symbols below are `c"..."`, which are.)
+    // `Path::to_str` is not NUL-terminated; copy before handing it to dlopen.
     let lib_c = std::ffi::CString::new(lib_path.to_str().unwrap()).unwrap();
     let lib = unsafe { dlopen(lib_c.as_ptr(), RTLD_NOW) };
     assert!(!lib.is_null(), "cannot dlopen {}", lib_path.display());
-    let sym = unsafe { dlsym(lib, c"tallow_shop_parse".as_ptr()) };
-    assert!(!sym.is_null(), "generated header's symbol absent from the library");
-    let parse: ParseFn = unsafe { std::mem::transmute(sym) };
 
-    #[repr(C)]
-    struct Listing {
-        title: *const core::ffi::c_char,
-        price_cents: i64,
-        in_stock: u8,
-    }
-    type ParseFn = unsafe extern "C" fn(*const core::ffi::c_char) -> Listing;
+    type DoubleFn = unsafe extern "C" fn(i64) -> i64;
+    type GreetFn = unsafe extern "C" fn(*const core::ffi::c_char) -> *const core::ffi::c_char;
 
-    let title = std::ffi::CString::new("widget").unwrap();
-    // SAFETY: the symbol's signature is the one the generated header declares
-    // (`tallow_product_listing tallow_shop_parse(const char *)`), restated as
-    // the `#[repr(C)]` mirror above.
-    let listing = unsafe { parse(title.as_ptr()) };
-    assert_eq!(listing.price_cents, 4200, "i64 field misaligned: header/impl disagree");
-    assert_eq!(listing.in_stock, 1, "bool field wrong: header/impl disagree");
-    let got = unsafe { std::ffi::CStr::from_ptr(listing.title) }.to_str().unwrap();
-    assert_eq!(got, "widget", "String field wrong: header/impl disagree");
+    let d = unsafe { dlsym(lib, c"tallow_shop_double".as_ptr()) };
+    assert!(!d.is_null(), "tallow_shop_double absent");
+    let double: DoubleFn = unsafe { std::mem::transmute(d) };
+    assert_eq!(unsafe { double(21) }, 42, "i64 round-trip wrong");
+
+    let g = unsafe { dlsym(lib, c"tallow_shop_greet".as_ptr()) };
+    assert!(!g.is_null(), "tallow_shop_greet absent");
+    let greet: GreetFn = unsafe { std::mem::transmute(g) };
+    let name = std::ffi::CString::new("world").unwrap();
+    let got = unsafe { greet(name.as_ptr()) };
+    assert!(!got.is_null());
+    assert_eq!(unsafe { std::ffi::CStr::from_ptr(got) }.to_str().unwrap(), "hello, world");
+
+    // The header must name both symbols, with the C types the ABI table gives them.
+    let header = std::fs::read_to_string(dir.join("shop.h")).unwrap();
+    assert!(header.contains("int64_t tallow_shop_double(int64_t n);"), "{header}");
+    assert!(header.contains("const char * tallow_shop_greet(const char * name);"), "{header}");
 }
 
 #[test]
@@ -199,7 +192,10 @@ fn header_symbols_match_the_cdylib_exports() {
     // without a '.' is compiler-owned: `tallow_redact_private` is a helper
     // codegen injects into every module (privacy enforcement), so it is present
     // in every cdylib by design and is not part of this file's surface.
-    const COMPILER_OWNED: &[&str] = &["tallow_redact_private"];
+    const COMPILER_OWNED: &[&str] = &[
+        "tallow_redact_private", // privacy enforcement, injected by codegen
+        "tallow_abi_version",    // the ABI identity every cdylib carries
+    ];
     let mut c_names: Vec<&String> = exports
         .iter()
         .filter(|e| !e.contains('.') && !e.starts_with('_'))
