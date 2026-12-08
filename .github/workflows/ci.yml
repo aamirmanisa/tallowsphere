@@ -546,7 +546,12 @@ jobs:
         # A fixture the language rejects cannot be evidence about the compiler.
         # This target lives in the root crate because the generator cannot depend
         # on `tallow`; it is named here so check_test_coverage.py accounts for it.
-        run: cargo test --locked --test bindgen_fixtures_parse
+        run: |
+          cargo test --locked --test bindgen_fixtures_parse
+          # The C-ABI return convention, checked against clang's own lowering for
+          # both architectures — the rule differs between arm and x86_64, and a
+          # size test is right on one and wrong on the other.
+          cargo test --locked --test abi_return_convention
       - name: tallow build --emit=header on a clean and a refused surface
         # A refused surface exits COMPILE_ERROR (1) - measured against the built
         # binary, not assumed - and the check asserts nothing was written, so

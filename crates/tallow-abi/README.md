@@ -13,7 +13,7 @@ defines — this crate is the definition, the generated files are instances of i
 |---|---|---|
 | ABI version | `tallow_abi_version()` | Packed `major << 16 \| minor`, currently `0x00010000`. Resolve it first; refuse a library whose major differs. |
 | Buffer | `TallowBuf` / `tallow_buf` | `(ptr, len)`. Empty is `{NULL, 0}` — a valid value, not an error. |
-| Status | `TallowStatus` / `tallow_status` | `0` ok; every other named code is negative. |
+| Status | `TallowStatus` / `tallow_status` | `0` ok; every other named code is negative. `tallow_status` is a header-only alias — no generated symbol returns it today. |
 | Option | `TallowOption` / `tallow_option` | `{present, _pad[7], value}` — 16 bytes on every target. Absence is never a null pointer. |
 | Handle | `Handle` / `tallow_handle` | An opaque token. Never dereference it. |
 
@@ -22,9 +22,10 @@ Status codes: `INVALID_ARGUMENT -1`, `INVALID_UTF8 -2`, `PRIVACY_QUALIFIED -3`,
 
 ## Ownership
 
-1. A pointer a `tallow_*` function **returns** is owned by the caller and released
-   exactly once — `tallow_buf_own` for a buffer, the named `tallow_<obj>_free` for
-   a handle.
+1. A `tallow_buf` a `tallow_*` function **returns** is owned by the caller and
+   released exactly once with `tallow_buf_own`. A returned `const char *` is
+   **borrowed** — there is no free function for it, and none is promised. No
+   handle-free function is generated today.
 2. A pointer you **pass in** is borrowed for the call only.
 3. A handle is a token, not a pointer into Tallow memory.
 

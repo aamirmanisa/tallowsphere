@@ -11,9 +11,16 @@ $ tallow build mylib.tl --emit=header --out-dir bindings/
 header: bindings/shop.rs and bindings/shop.h
 ```
 
-Every exportable declaration becomes a symbol `tallow_<module>_<fn>`; a module
-with `module shop` at the top produces `tallow_shop_parse`, and the generated
-Rust file carries `#[link(name = "tallow_shop")]`.
+The C symbol is EXACTLY the `@export` string — `@export(name: "tallow_shop_price")`
+gives `tallow_shop_price`, and a bare `@export` uses the `.tl` function name.
+There is no `tallow_<module>_<fn>` mangling: a plain `pub fn` without `@export`
+exports nothing at all.
+
+The generated Rust file carries `#[link(name = "tallow_<module>")]`, where
+`<module>` comes from the `module` header in the `.tl` file — while
+`--emit=cdylib` names the library after the SOURCE FILE STEM
+(`libtallow_<stem>.so`). Keep the module name and the file stem the same, or the
+link name will not match the built library.
 
 ## What can cross
 

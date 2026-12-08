@@ -11,13 +11,19 @@ Three pieces, in this order:
 1. **The ABI contract.** `crates/tallow-abi` — `TallowBuf`, `TallowStatus`,
    `TallowOption`, `Handle`, and `tallow_abi_version()`. Read it before writing a
    single `extern "C"` by hand.
+
+   That crate is an **rlib**: it supplies the types and their layout guarantees,
+   but the `tallow_abi_version` symbol in a `.so` is emitted by
+   `--emit=cdylib` codegen, not linked from this crate. Do not expect to find the
+   ABI symbols by linking `tallow-abi` alone.
 2. **The generated bindings.** `tallow build mylib.tl --emit=header --out-dir
    bindings/` writes `bindings/<module>.rs` and `bindings/<module>.h` from the
    `.tl` public surface. The `.rs` file carries `#[link(name =
    "tallow_<module>")]`; add it to your crate and call the symbols. Nothing else
    is required.
 3. **The library.** `tallow build mylib.tl --emit=cdylib` produces
-   `libtallow_<module>.so` / `.dylib` / `.dll`. Point `-L` (or
+   `libtallow_<stem>.so` / `libtallow_<stem>.dylib` / `tallow_<stem>.dll`, where
+   `<stem>` is the input FILE name (not the `module` header). Point `-L` (or
    `cargo:rustc-link-search`) at the directory holding it.
 
 The generated header only carries declarations whose types are in the ABI's
@@ -77,4 +83,4 @@ runtime archive must follow `--lib`.
 ## C hosts
 
 Same seam, without Rust: include `crates/tallow-abi/include/tallow/tallow_abi.h`
-plus the generated `tallow_<module>.h`, link `libtallow_<module>.so`.
+plus the generated `tallow_<module>.h`, link `libtallow_<stem>.so` (stem = file name).

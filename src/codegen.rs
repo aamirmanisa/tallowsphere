@@ -4729,7 +4729,32 @@ void tallow_async_runtime_shutdown(void) {
     /// header (`tallow build --emit=header`) is the other half. This function
     /// checks nothing about the signature — that division is deliberate: codegen
     /// knows the IR types, the generator knows the C spellings.
-    /// The C-ABI field types of a struct, in DECLARATION order — the list the
+    /// Does the C ABI return this aggregate through a hidden pointer?
+    ///
+    /// The rule is NOT "bigger than two registers" — this used to apply AAPCS64's
+    /// threshold on every target. Measured with clang's own C frontend rather
+    /// than read from the spec:
+    ///
+    /// | struct                | aarch64        | x86_64 SysV |
+    /// |-----------------------|----------------|-------------|
+    /// | `{f64,f64,f64}` 24 B  | registers      | **sret**    |
+    /// | `{f64,f64,i64}` 24 B  | sret           | **sret**    |
+    /// | `{i64,f64}`     16 B  | registers      | registers   |
+    /// | `{i64,i64}`     16 B  | registers      | registers   |
+    ///
+    /// So SysV is stricter than AAPCS64 here: a 24-byte all-SSE aggregate comes
+    /// back in `xmm0-xmm2` on arm but through an sret pointer on x86_64. Deciding
+    /// by size alone on x86_64 happened to be right; deciding by size alone on
+    /// aarch64 was also right. The HFA special case is what differs, and it is
+    /// arm-only.
+    ///
+    fn abi_returns_via_sret(&self, fields: &[(LLType, LLType)]) -> bool {
+        let size: usize = fields.iter().map(|(_, abi)| abi_size(abi)).sum();
+        let all_f64 = fields.iter().all(|(_, abi)| matches!(abi, LLType::F64));
+        abi_returns_via_sret_for(&self.target.triple, size, all_f64, fields.len())
+    }
+
+    /// The C-ABI field types of a struct, in DECLARATION order    /// The C-ABI field types of a struct, in DECLARATION order — the list the
     /// header generator prints. Each entry is (internal type, C-ABI type); the
     /// two differ for `bool` (`i1` vs `i8`) and can differ for narrow integers.
     /// `None` when a field cannot cross, which the generator refuses too.
@@ -4834,8 +4859,7 @@ void tallow_async_runtime_shutdown(void) {
             // agree: clang emitted `fmov d0; mov w0; mov w1; ret` (registers)
             // for a 24-byte struct whose C caller passes an sret buffer in x8.
             // Size is computed from the ABI field types, not assumed.
-            let size: usize = fields.iter().map(|(_, abi)| abi_size(abi)).sum();
-            let use_sret = size > 16;
+            let use_sret = self.abi_returns_via_sret(&fields);
             let cty = format!("%abi.{struct_name}");
             let _ = &c_parts;
             if use_sret {
@@ -31914,6 +31938,21 @@ fn container_kind_of(ty: &TypeExpr) -> Option<String> {
 /// refuses the same set, so the two agree by construction.
 /// Size in bytes of a C-ABI field type, for the aggregate return rule (an
 /// aggregate over two eightbytes is returned through an sret pointer).
+/// The C-ABI return convention rule, as a free function so a test can check it
+/// against clang's own lowering for each target (see
+/// tests/abi_return_convention.rs). One rule, two callers.
+pub fn abi_returns_via_sret_for(triple: &str, size: usize, all_f64: bool, n_fields: usize) -> bool {
+    let is_windows = triple.contains("windows");
+    // AAPCS64 returns a homogeneous float aggregate of up to four members in
+    // v0-v3 — so a 24-byte `{f64,f64,f64}` comes back in REGISTERS on arm and
+    // through sret on x86_64. That asymmetry is the whole reason this is not a
+    // size test.
+    if triple.starts_with("aarch64") && !is_windows && all_f64 && n_fields > 0 && n_fields <= 4 {
+        return false;
+    }
+    size > 16
+}
+
 fn abi_size(ty: &LLType) -> usize {
     match ty {
         LLType::I1 | LLType::I8 => 1,

@@ -10,7 +10,7 @@
  *   - A pointer a tallow_* function RETURNS is owned by the caller: free a
  *     `tallow_buf` with `tallow_buf_own`, a `tallow_handle` with the release
  *     function named in the generated header, a returned C string with
- *     `tallow_str_own`.
+ *     `tallow_buf_own`.
  *   - A pointer you PASS IN is borrowed for the call only.
  *   - A `tallow_handle` is a token. Never dereference it.
  *
@@ -76,8 +76,11 @@ tallow_buf tallow_str_to_buf(const char *s, tallow_status *out_status);
 /* Free a buffer returned by any tallow_* function. */
 void tallow_buf_own(tallow_buf buf);
 
-/* Free a C string returned by any tallow_* function. */
-void tallow_str_own(const char *s);
+/* There is deliberately NO tallow_str_own: a `const char *` a Tallow
+ * @export function returns is BORROWED (it points into the library's own
+ * storage) and the host must not free it. Only a `tallow_buf` is owned by the
+ * caller. Declaring a free function here that nothing implements would be a
+ * promise the library cannot keep. */
 
 /* Static description of a status code. Never NULL. */
 const char *tallow_status_str(int32_t code);
