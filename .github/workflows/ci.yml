@@ -533,10 +533,17 @@ jobs:
         with:
           shared-key: tallow-ci
       - name: Install the C toolchain the e2e test links with
+        # clang is REQUIRED, not optional: `tallow build --emit=cdylib` shells out
+        # to it. build-essential alone installs gcc/cc, so the steps that only
+        # parse and emit headers passed while the first step that actually LINKS
+        # (the @export test) failed — measured on run 48159380091, step 9.
+        # liblzma/libbz2 are the runtime archive's transitive link deps, the same
+        # set the contract-cli job installs.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y build-essential
+          sudo apt-get install -y build-essential clang liblzma-dev libbz2-dev
           cc --version
+          clang --version | head -1
       - name: The ABI contract and the generator
         run: |
           set -euxo pipefail
