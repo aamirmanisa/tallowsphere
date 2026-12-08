@@ -353,6 +353,16 @@ enum Command {
         /// Output format: text, json, or sarif
         #[arg(long, default_value = "text")]
         format: String,
+
+        /// What to produce: nothing (the default, an executable), or `header` —
+        /// Rust (.rs) and C (.h) bindings for linking against the stable C ABI.
+        /// `header` writes into --out-dir and does not link.
+        #[arg(long, value_name = "KIND")]
+        emit: Option<String>,
+
+        /// Directory for `--emit=header` output (default: beside the source file)
+        #[arg(long, value_name = "DIR")]
+        out_dir: Option<PathBuf>,
     },
     /// Compile and run a .tl source file
     Run {
@@ -10214,6 +10224,62 @@ fn real_main() -> anyhow::Result<()> {
                 1
             });
         }
+        Command::Build { ref file, emit: Some(ref kind), ref out_dir, .. } if kind == "header" => {
+            // `--emit=header` is a surface query over the source: no dependency
+            // setup, no compile, no script staging. It returns here because the
+            // shared arm below would otherwise treat a `--emit` build as an
+            // ordinary compile and exit green for work it never did (measured:
+            // exit 0, no files, `--emit=foo` accepted).
+            //
+            // `--emit=cdylib` is NOT matched here: it needs the parsed program,
+            // which only the compile arm owns.
+            let source = match std::fs::read_to_string(file) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("build: {}: {e}", file.display());
+                    std::process::exit(exit_codes::IO_ERROR);
+                }
+            };
+            let dir = out_dir
+                .clone()
+                .unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
+            let module = tallow::abi_header::parse_module(&source, stem);
+            let refusals = module.refusals();
+            if !refusals.is_empty() {
+                for (decl, reason) in &refusals {
+                    eprintln!("refused  {decl}\n         {reason}");
+                }
+                eprintln!("build: {} declaration(s) refused; no bindings written.", refusals.len());
+                std::process::exit(exit_codes::COMPILE_ERROR);
+            }
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                eprintln!("build: cannot create {}: {e}", dir.display());
+                std::process::exit(exit_codes::IO_ERROR);
+            }
+            let rs_path = dir.join(format!("{}.rs", module.name));
+            let h_path = dir.join(format!("{}.h", module.name));
+            for (path, body) in [
+                (&rs_path, tallow::abi_header::render_rust(&module)),
+                (&h_path, tallow::abi_header::render_c(&module)),
+            ] {
+                if let Err(e) = std::fs::write(path, body) {
+                    eprintln!("build: cannot write {}: {e}", path.display());
+                    std::process::exit(exit_codes::IO_ERROR);
+                }
+            }
+            if !quiet {
+                println!("header: {} and {}", rs_path.display(), h_path.display());
+            }
+            return Ok(());
+        }
+        Command::Build { emit: Some(ref kind), .. } if kind != "cdylib" => {
+            // Any other --emit value is a usage error. `cdylib` deliberately does
+            // not match: it needs the parsed program, and is produced in the
+            // compile arm below.
+            eprintln!("build: unknown --emit value {kind:?} (supported: header, cdylib)");
+            std::process::exit(exit_codes::COMPILE_ERROR);
+        }
         Command::Build { ref file, .. }
         | Command::Run { ref file, .. }
         | Command::Check { ref file, .. }
@@ -10758,8 +10824,66 @@ fn real_main() -> anyhow::Result<()> {
                     file,
                     target,
                     format,
+                    emit,
+                    out_dir,
                     ..
                 } => {
+                    if emit.as_deref() == Some("cdylib") {
+                        // Shared library: same IR, no C `main`, linked `-shared
+                        // -fPIC`. Runs BEFORE the error/format branches, because
+                        // a refused parse must still be reported as a refused
+                        // build (measured: the branch placed after them exited 0
+                        // doing nothing).
+                        if errors > 0 {
+                            eprintln!("build: {errors} error(s); refusing to link a library");
+                            std::process::exit(exit_codes::COMPILE_ERROR);
+                        }
+                        let target_config = match &target {
+                            Some(t) => match tallow::codegen::TargetConfig::from_target_str(t) {
+                                Ok(tc) => tc,
+                                Err(e) => {
+                                    eprintln!("error: {e}");
+                                    std::process::exit(exit_codes::COMPILE_ERROR);
+                                }
+                            },
+                            None => tallow::codegen::TargetConfig::host(),
+                        };
+                        let dir = out_dir.clone().unwrap_or_else(|| {
+                            file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf()
+                        });
+                        if let Err(e) = std::fs::create_dir_all(&dir) {
+                            eprintln!("build: cannot create {}: {e}", dir.display());
+                            std::process::exit(exit_codes::IO_ERROR);
+                        }
+                        let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
+                        let lib_name = if target_config.is_windows {
+                            format!("tallow_{stem}.dll")
+                        } else if target_config.is_macos {
+                            format!("libtallow_{stem}.dylib")
+                        } else {
+                            format!("libtallow_{stem}.so")
+                        };
+                        let out_path = dir.join(lib_name);
+                        let src_dir = file.parent().and_then(|p| p.to_str()).map(|s| s.to_string());
+                        match tallow::codegen::CodeGen::compile_cdylib(
+                            &program,
+                            &env,
+                            &out_path,
+                            target_config,
+                            src_dir,
+                        ) {
+                            Ok(()) => {
+                                if !quiet {
+                                    println!("cdylib: {}", out_path.display());
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("build: cdylib failed: {e}");
+                                std::process::exit(exit_codes::COMPILE_ERROR);
+                            }
+                        }
+                        return Ok(());
+                    }
                     if format == "json" {
                         let diag_json: Vec<serde_json::Value> = all_diags
                             .items
@@ -10798,7 +10922,8 @@ fn real_main() -> anyhow::Result<()> {
                         std::process::exit(exit_codes::COMPILE_ERROR);
                     }
 
-                    // Resolve target configuration
+                    // Resolve target configuration (and, for --emit=cdylib, produce the
+                    // shared object here: this is the only arm that owns `program`).
                     let target_config = match &target {
                         Some(t) => match tallow::codegen::TargetConfig::from_target_str(t) {
                             Ok(tc) => tc,

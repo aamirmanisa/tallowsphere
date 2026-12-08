@@ -4,7 +4,7 @@ version = "1.7.3"
 edition = "2024"
 description = "The Tallow programming language — privacy-first systems language"
 license = "MIT"
-repository = "https://github.com/tallow-lang/tallow"
+repository = "https://github.com/aamirmanisa/tallowsphere"
 keywords = ["language", "compiler", "privacy", "systems"]
 categories = ["compilers", "development-tools"]
 
@@ -14,6 +14,8 @@ path = "src/lib.rs"
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
+# The C-ABI binding surface (`tallow build --emit=header`). In-workspace, no deps.
+tallow-bindgen = { version = "0.1.0", path = "crates/tallow-bindgen" }
 # Cross-platform terminal input for the masked credential prompt (already in the
 # lock via indicatif); the hand-rolled termios path could not build on Windows.
 console = "0.16"
@@ -422,6 +424,8 @@ members = [
     "crates/tallow-jobs",
     "crates/tallow-locator",
     "crates/tallow-advisory",
+    "crates/tallow-abi",
+    "crates/tallow-bindgen",
 ]
 # `fuzz/` is a detached crate: cargo-fuzz builds it with nightly and a
 # sanitizer, which must never be part of a normal workspace build.

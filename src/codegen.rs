@@ -764,6 +764,17 @@ pub struct CodeGen<'a> {
     /// body is being emitted.
     force_named_regs: bool,
 
+    /// Shared-library output: no C `main` is emitted, so the module is usable as
+    /// a `cdylib`. Set only by `compile_cdylib` (`--emit=cdylib`); every other
+    /// caller leaves it false and gets the executable shape.
+    pub cdylib: bool,
+
+    /// `@export` thunks, collected separately and appended AFTER every function
+    /// body. `self.body` holds the function currently being emitted, so writing a
+    /// thunk there lands it between `entry:` and the first real instruction
+    /// (measured: `error: expected instruction opcode`).
+    export_thunks: String,
+
     // Label counter (per-function)
     next_label: u32,
 
@@ -1076,6 +1087,8 @@ impl<'a> CodeGen<'a> {
             next_str: 0,
             next_reg: 0,
             force_named_regs: false,
+            cdylib: false,
+            export_thunks: String::new(),
             next_label: 0,
             variables: HashMap::new(),
             functions: HashMap::new(),
@@ -1368,6 +1381,52 @@ impl<'a> CodeGen<'a> {
     }
 
     /// Compile with a specific target and source directory for import resolution.
+    /// Compile to a shared library (`cdylib`) instead of an executable: the same
+    /// IR, built with `-shared -fPIC` and without a C `main`.
+    ///
+    /// The library exports `__tallow_entry` (runs `main`, returns its status) plus
+    /// whatever the program declares with `#[unsafe(no_mangle)] extern "C"`.
+    /// Binding a `.tl` `pub fn` to a C symbol is NOT done here — use
+    /// `tallow build --emit=header`, whose output must match `crates/tallow-abi`.
+    /// This function changes the artefact's shape only.
+    pub fn compile_cdylib(
+        program: &Program,
+        env: &TypeEnv,
+        output_path: &Path,
+        target: TargetConfig,
+        source_dir: Option<String>,
+    ) -> Result<(), String> {
+        let mut cg = CodeGen::new_with_target(program, env, target);
+        cg.cdylib = true;
+        if let Some(dir) = source_dir {
+            cg.set_source_dir(dir);
+        }
+        let mut ir = cg.emit_module()?;
+        ir.push_str(&cg.emit_callback_wrappers());
+
+        let ll_path = output_path.with_extension("ll");
+        std::fs::write(&ll_path, &ir).map_err(|e| format!("failed to write IR: {e}"))?;
+        let clang = find_clang().ok_or_else(clang_unavailable_reason)?;
+        let mut cmd = std::process::Command::new(&clang);
+        cmd.args(["-shared", "-fPIC", "-O2"]);
+        for arg in &cg.target.clang_extra_args {
+            cmd.arg(arg);
+        }
+        cmd.arg(ll_path.to_string_lossy().to_string());
+        cmd.arg("-o").arg(output_path.to_string_lossy().to_string());
+        link_platform_libs(&mut cmd, &cg.target);
+        let out = cmd.output().map_err(|e| format!("failed to run clang: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cdylib link failed ({:?}):\n{}\n{}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(())
+    }
+
     pub fn compile_with_target_and_source_dir(
         program: &Program,
         env: &TypeEnv,
@@ -1462,111 +1521,7 @@ impl<'a> CodeGen<'a> {
             cmd.arg(flag);
         }
 
-        // Link the Tallow runtime static library if available
-        if let Some(lib_path) = find_runtime_lib_for_target(&cg.target) {
-            cmd.arg(&lib_path);
-
-            // System libraries required by tokio, tungstenite, native-tls, etc.
-            if cg.target.is_windows {
-                // lld, not the MSVC linker: linking a 500 MB staticlib with
-                // link.exe on the release runner died with LNK1120 and printed
-                // no symbol names, which is not a diagnosable failure. lld names
-                // the unresolved symbol.
-                cmd.arg("-fuse-ld=lld");
-                cmd.args([
-                    "-lws2_32",
-                    "-lbcrypt",
-                    "-luserenv",
-                    "-lntdll",
-                    "-ladvapi32",
-                    "-lcrypt32",
-                    "-lsecur32",
-                    // Shell/UI/COM surface the archive's crates import:
-                    // dirs -> SHGetKnownFolderPath, notify/winreg -> advapi32,
-                    // windows-sys -> the rest. lld named SHGetKnownFolderPath as
-                    // the first unresolved symbol once the MSVC linker's bare
-                    // LNK1120 was replaced; the others are the same family and
-                    // exported by every Windows SDK. Naming a library the SDK
-                    // provides is free; omitting one costs a 45-minute CI round.
-                    "-lshell32",
-                    "-lshlwapi",
-                    "-luser32",
-                    "-lcomctl32",
-                    "-loleacc",
-                    "-luxtheme",
-                    "-ldwmapi",
-                    "-lwinmm",
-                    "-lwintrust",
-                    "-lrpcrt4",
-                    "-lkernel32",
-                    "-lole32",
-                    "-loleaut32",
-                    "-lncrypt",
-                    "-liphlpapi",
-                    "-lruntimeobject",
-                    "-lsynchronization",
-                    // MSVC CRT
-                    "-lmsvcrt",
-                    "-lvcruntime",
-                    "-lucrt",
-                    "-llegacy_stdio_definitions",
-                ]);
-            } else if cg.target.is_macos {
-                // Mach-O: libssl/libcrypto do not exist on the system (only
-                // through Homebrew, which a release cannot assume), and the C++
-                // runtime is libc++, not libstdc++. Naming the Linux libraries
-                // here failed the 1.1.4 release with "ld: library 'ssl' not
-                // found". They were never required: the archive defines its own
-                // OpenSSL, lzma and bz2 symbols -- measured on the shipped
-                // 1.1.3 libtallow.a, 1,545 defined OpenSSL symbols and 19
-                // lzma/bz2 symbols, with no member left unresolved by them.
-                // Mach-O has no -l flags for the system frameworks the
-                // archive's crates call into: security-framework (Sec*, CMS*,
-                // Authorization*), core-foundation (CF*), notify/fsevents
-                // (FSEventStream*), SystemConfiguration. Without them the link
-                // ends in "Undefined symbols for architecture arm64".
-                cmd.args([
-                    "-lpthread",
-                    "-lm",
-                    "-lc++",
-                    "-lz",
-                    "-framework",
-                    "Security",
-                    "-framework",
-                    "CoreFoundation",
-                    "-framework",
-                    "CoreServices",
-                    "-framework",
-                    "SystemConfiguration",
-                    "-framework",
-                    "IOKit",
-                ]);
-            } else if !cg.target.is_wasm {
-                // -lz: codegen emits zlib compress2/uncompress for compress.deflate/inflate.
-                // -llzma/-lbz2: the runtime staticlib transitively pulls in the
-                // xz2/bzip2 crates (via the zip archive stdlib), which need the
-                // native liblzma/libbz2.
-                // -lstdc++: the staticlib carries BoringSSL/btls-sys C++ objects
-                // (stealth-http → wreq); their vtables/exceptions need libstdc++.
-                cmd.args([
-                    "-lpthread",
-                    "-ldl",
-                    "-lm",
-                    "-lssl",
-                    "-lcrypto",
-                    "-lz",
-                    "-llzma",
-                    "-lbz2",
-                    "-lstdc++",
-                ]);
-            }
-        } else if cg.target.is_windows {
-            // No runtime lib on Windows — need legacy_stdio_definitions for printf on MSVC
-            cmd.arg("-llegacy_stdio_definitions");
-        } else if !cg.target.is_wasm {
-            // No runtime lib — just link math on non-Windows/non-WASM
-            cmd.arg("-lm");
-        }
+        link_platform_libs(&mut cmd, &cg.target);
 
         // Generate async stub runtime if program uses async
         let stub_path = if cg.has_async {
@@ -2637,6 +2592,12 @@ void tallow_async_runtime_shutdown(void) {
         // Function bodies
         ir.push_str(&self.body);
 
+        // `@export` thunks: top level, after every body (see `export_thunks`).
+        if !self.export_thunks.is_empty() {
+            ir.push_str("\n; ── @export symbols ──\n");
+            ir.push_str(&self.export_thunks);
+        }
+
         // Compiled `spawn` task thunks (E-3-04): `<name>.task` + `<name>.spawn_thunk`
         // pairs for every sync spawn target, emitted top-level after the bodies in
         // deterministic (BTreeSet) order.
@@ -2730,12 +2691,16 @@ void tallow_async_runtime_shutdown(void) {
             ir.push_str("  ret i32 0\n");
             ir.push_str("}\n\n");
 
-            // The actual C main
+            // The actual C main. Omitted for a shared library: a host that links
+            // this carries its own `main`, and `__tallow_entry` is the entry a
+            // host calls either way.
+            if !self.cdylib {
             ir.push_str("define i32 @main(i32 %argc, ptr %argv) #0 {\n");
             ir.push_str("entry:\n");
             ir.push_str("  %ret = call i32 @__tallow_entry()\n");
             ir.push_str("  ret i32 %ret\n");
             ir.push_str("}\n");
+            }
         }
 
         // Hardening attributes. `sspstrong` is x86-oriented: on aarch64 the
@@ -4611,6 +4576,91 @@ void tallow_async_runtime_shutdown(void) {
 
     // ── Phase 2: Emit Functions ─────────────────────────────────────────────
 
+    /// Emit an `@export` thunk: `@<symbol>` forwards to `@tallow.<name>.body`.
+    ///
+    /// `@export` (no args) exports the function under its own name;
+    /// `@export(name: "tallow_x_parse")` renames the symbol. Only `cdylib`
+    /// output needs this — an executable's symbols are not consumed — so the
+    /// thunk is emitted only when `self.cdylib` is set, and a non-cdylib build
+    /// accepts the annotation silently rather than emitting dead symbols.
+    ///
+    /// The ABI the caller must speak is `crates/tallow-abi`; the generated
+    /// header (`tallow build --emit=header`) is the other half. This function
+    /// checks nothing about the signature — that division is deliberate: codegen
+    /// knows the IR types, the generator knows the C spellings.
+    fn emit_export_thunk(&mut self, func: &FnDecl, sig: &FnSig) {
+        if !self.cdylib {
+            return;
+        }
+        let Some(ann) = func.annotations.iter().find(|a| a.name == "export") else {
+            return;
+        };
+        let symbol = ann
+            .args
+            .iter()
+            .find(|a| a.name == "name")
+            .and_then(|a| match &a.value {
+                Expr { kind: ExprKind::StringLit(s), .. } => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| func.name.replace("::", "_"));
+        // A leading '@' or a '.' is legal in LLVM identifiers only when quoted,
+        // and neither is legal in C. Refuse by name instead of emitting a symbol
+        // the host's linker cannot spell.
+        if symbol.is_empty() || !symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            eprintln!(
+                "warning: @export on `{}` names {symbol:?}, which is not a C identifier; \
+                 the symbol is not emitted",
+                func.name
+            );
+            return;
+        }
+        // The body of a SYNC function is the function itself (`@tallow.<name>`);
+        // only the async path has a separate `@tallow.<name>.body`.
+        let body_mangled = if func.is_async {
+            mangle_name(&format!("{}.body", func.name))
+        } else {
+            mangle_name(&func.name)
+        };
+        let params_ir: Vec<String> = sig
+            .params
+            .iter()
+            .map(|(name, ty)| format!("{} %p.{name}", ty.to_ir()))
+            .collect();
+        let fwd: Vec<String> = sig
+            .params
+            .iter()
+            .map(|(name, ty)| format!("{} %p.{name}", ty.to_ir()))
+            .collect();
+        let ret_ir = sig.ret.to_ir();
+        let call_args: Vec<String> = sig
+            .params
+            .iter()
+            .map(|(name, ty)| format!("{} %p.{name}", ty.to_ir()))
+            .collect();
+        self.export_thunks.push_str(&format!(
+            "\n; @export {symbol} -> {body_mangled}\n"
+        ));
+        if sig.ret == LLType::Void {
+            self.export_thunks.push_str(&format!(
+                "define void @\"{symbol}\"({}) #0 {{\n",
+                params_ir.join(", ")
+            ));
+            self.export_thunks.push_str(&format!("  call void @{body_mangled}({})\n", call_args.join(", ")));
+            self.export_thunks.push_str("  ret void\n}\n");
+        } else {
+            self.export_thunks.push_str(&format!(
+                "define {ret_ir} @\"{symbol}\"({}) #0 {{\n",
+                params_ir.join(", ")
+            ));
+            self.export_thunks.push_str(&format!(
+                "  %r = call {ret_ir} @{body_mangled}({})\n  ret {ret_ir} %r\n}}\n",
+                call_args.join(", ")
+            ));
+        }
+        let _ = fwd;
+    }
+
     fn emit_function(&mut self, func: &FnDecl) -> Result<(), String> {
         let is_async_fn = self.async_functions.contains(&func.name);
 
@@ -5329,6 +5379,15 @@ void tallow_async_runtime_shutdown(void) {
         }
 
         self.body.push_str("entry:\n");
+
+        // ── @export: a second, unmangled entry into the same body ───────────
+        //
+        // The exported symbol is a thin thunk that forwards to
+        // `@tallow.<name>.body`; the mangled symbol every internal call site
+        // already uses is untouched. Emitting the thunk (rather than aliasing the
+        // body) keeps one definition per name, so a program that also mentions
+        // the function internally cannot produce a duplicate symbol.
+        self.emit_export_thunk(func, &sig);
 
         // If this is an impl method (name contains "::"), register `self` → struct type
         if let Some(struct_name) = func.name.split("::").next() {
@@ -32044,6 +32103,118 @@ fn find_clang() -> Option<String> {
 /// 3. `target/release/` relative to CWD (development mode)
 /// 4. `target/debug/` relative to CWD (development mode)
 #[allow(dead_code)]
+/// Add the runtime archive and every platform library a Tallow program links
+/// against. Shared by the executable path and `compile_cdylib`: two copies of
+/// these lists drift, and a missing `-l` is a link failure in one artefact only.
+fn link_platform_libs(cmd: &mut std::process::Command, target: &TargetConfig) {
+    // Link the Tallow runtime static library if available
+    if let Some(lib_path) = find_runtime_lib_for_target(target) {
+        cmd.arg(&lib_path);
+
+        // System libraries required by tokio, tungstenite, native-tls, etc.
+        if target.is_windows {
+            // lld, not the MSVC linker: linking a 500 MB staticlib with
+            // link.exe on the release runner died with LNK1120 and printed
+            // no symbol names, which is not a diagnosable failure. lld names
+            // the unresolved symbol.
+            cmd.arg("-fuse-ld=lld");
+            cmd.args([
+                "-lws2_32",
+                "-lbcrypt",
+                "-luserenv",
+                "-lntdll",
+                "-ladvapi32",
+                "-lcrypt32",
+                "-lsecur32",
+                // Shell/UI/COM surface the archive's crates import:
+                // dirs -> SHGetKnownFolderPath, notify/winreg -> advapi32,
+                // windows-sys -> the rest. lld named SHGetKnownFolderPath as
+                // the first unresolved symbol once the MSVC linker's bare
+                // LNK1120 was replaced; the others are the same family and
+                // exported by every Windows SDK. Naming a library the SDK
+                // provides is free; omitting one costs a 45-minute CI round.
+                "-lshell32",
+                "-lshlwapi",
+                "-luser32",
+                "-lcomctl32",
+                "-loleacc",
+                "-luxtheme",
+                "-ldwmapi",
+                "-lwinmm",
+                "-lwintrust",
+                "-lrpcrt4",
+                "-lkernel32",
+                "-lole32",
+                "-loleaut32",
+                "-lncrypt",
+                "-liphlpapi",
+                "-lruntimeobject",
+                "-lsynchronization",
+                // MSVC CRT
+                "-lmsvcrt",
+                "-lvcruntime",
+                "-lucrt",
+                "-llegacy_stdio_definitions",
+            ]);
+        } else if target.is_macos {
+            // Mach-O: libssl/libcrypto do not exist on the system (only
+            // through Homebrew, which a release cannot assume), and the C++
+            // runtime is libc++, not libstdc++. Naming the Linux libraries
+            // here failed the 1.1.4 release with "ld: library 'ssl' not
+            // found". They were never required: the archive defines its own
+            // OpenSSL, lzma and bz2 symbols -- measured on the shipped
+            // 1.1.3 libtallow.a, 1,545 defined OpenSSL symbols and 19
+            // lzma/bz2 symbols, with no member left unresolved by them.
+            // Mach-O has no -l flags for the system frameworks the
+            // archive's crates call into: security-framework (Sec*, CMS*,
+            // Authorization*), core-foundation (CF*), notify/fsevents
+            // (FSEventStream*), SystemConfiguration. Without them the link
+            // ends in "Undefined symbols for architecture arm64".
+            cmd.args([
+                "-lpthread",
+                "-lm",
+                "-lc++",
+                "-lz",
+                "-framework",
+                "Security",
+                "-framework",
+                "CoreFoundation",
+                "-framework",
+                "CoreServices",
+                "-framework",
+                "SystemConfiguration",
+                "-framework",
+                "IOKit",
+            ]);
+        } else if !target.is_wasm {
+            // -lz: codegen emits zlib compress2/uncompress for compress.deflate/inflate.
+            // -llzma/-lbz2: the runtime staticlib transitively pulls in the
+            // xz2/bzip2 crates (via the zip archive stdlib), which need the
+            // native liblzma/libbz2.
+            // -lstdc++: the staticlib carries BoringSSL/btls-sys C++ objects
+            // (stealth-http → wreq); their vtables/exceptions need libstdc++.
+            cmd.args([
+                "-lpthread",
+                "-ldl",
+                "-lm",
+                "-lssl",
+                "-lcrypto",
+                "-lz",
+                "-llzma",
+                "-lbz2",
+                "-lstdc++",
+            ]);
+        }
+    } else if target.is_windows {
+        // No runtime lib on Windows — need legacy_stdio_definitions for printf on MSVC
+        cmd.arg("-llegacy_stdio_definitions");
+    } else if !target.is_wasm {
+        // No runtime lib — just link math on non-Windows/non-WASM
+        cmd.arg("-lm");
+    }
+
+}
+
 fn find_runtime_lib() -> Option<String> {
     find_runtime_lib_for_target(&TargetConfig::host())
 }
@@ -32697,12 +32868,17 @@ mod tests {
     use crate::typeck::TypeChecker;
 
     fn compile_to_ir(source: &str) -> String {
+        compile_to_cg(source).emit_module().expect("codegen error")
+    }
+
+    /// A built `CodeGen`, for tests that must set a mode before emitting (e.g.
+    /// `cdylib`). Leaked program/env keep the borrow alive for the test's scope.
+    fn compile_to_cg(source: &str) -> CodeGen<'static> {
         let (tokens, errors) = lexer::tokenize(source);
         assert!(errors.is_empty(), "lex errors: {errors:?}");
-        let program = parser::Parser::parse(tokens).expect("parse error");
-        let (env, _) = TypeChecker::new(&program).check();
-        let mut cg = CodeGen::new(&program, &env);
-        cg.emit_module().expect("codegen error")
+        let program: &'static Program = Box::leak(Box::new(parser::Parser::parse(tokens).expect("parse error")));
+        let env: &'static TypeEnv = Box::leak(Box::new(TypeChecker::new(program).check().0));
+        CodeGen::new(program, env)
     }
 
     /// The invariant behind the `open_graph` fix, checked against the real stdlib surface.
@@ -32971,6 +33147,83 @@ mod tests {
         // Should have multiple if blocks
         assert!(ir.contains("if.then"));
         assert!(ir.contains("if.merge"));
+    }
+
+    #[test]
+    fn export_thunk_names_the_symbol_and_forwards_to_the_body() {
+        // `@export(name: "...")` must produce a top-level symbol that forwards to
+        // the real body, and must NOT appear inside another function (measured:
+        // emitting into `self.body` put it between `entry:` and the first
+        // instruction — "expected instruction opcode").
+        let mut cg = compile_to_cg(
+            r#"
+            @export(name: "tallow_shop_answer")
+            fn answer() -> i64 {
+                42
+            }
+
+            @export
+            fn add(a: i64, b: i64) -> i64 {
+                a + b
+            }
+
+            fn main() {
+                print(answer())
+            }
+        "#,
+        );
+        cg.cdylib = true;
+        let ir = cg.emit_module().expect("cdylib IR");
+        assert!(ir.contains("define i64 @\"tallow_shop_answer\"() #0"), "renamed export missing:\n{ir}");
+        assert!(ir.contains("define i64 @\"add\"(i64 %p.a, i64 %p.b) #0"), "default-named export missing");
+        assert!(ir.contains("call i64 @tallow.answer()"), "thunk must forward to the sync body");
+        // The thunk must not sit between `entry:` and the body's instructions.
+        let fpos = ir.find("define i64 @tallow.answer()").expect("body");
+        let thunk = ir.find("define i64 @\"tallow_shop_answer\"").expect("thunk");
+        assert!(thunk > fpos, "thunk emitted before its body");
+    }
+
+    #[test]
+    fn export_thunk_is_not_emitted_for_an_executable() {
+        // An executable consumes no such symbol; emitting one would be dead code.
+        let mut cg = compile_to_cg(
+            r#"
+            @export(name: "x")
+            fn f() -> i64 { 1 }
+            fn main() { print(f()) }
+        "#,
+        );
+        let ir = cg.emit_module().expect("IR");
+        assert!(!ir.contains("define i64 @\"x\""), "executable must not carry @export symbols");
+    }
+
+    #[test]
+    fn cdylib_omits_c_main_but_keeps_the_host_entry() {
+        // A shared library carries no C `main` (the host has one); the entry a
+        // host calls is `__tallow_entry`. Both properties are asserted on the
+        // emitted IR, because a lingering `main` only fails at the host's link.
+        let mut exe = compile_to_cg(
+            r#"
+            fn main() {
+                print(42)
+            }
+        "#,
+        );
+        let exe_ir = exe.emit_module().expect("executable IR");
+        assert!(exe_ir.contains("define i32 @main(i32 %argc, ptr %argv) #0"), "baseline lost its main");
+
+        let mut lib = compile_to_cg(
+            r#"
+            fn main() {
+                print(42)
+            }
+        "#,
+        );
+        lib.cdylib = true;
+        let lib_ir = lib.emit_module().expect("cdylib IR");
+        assert!(!lib_ir.contains("define i32 @main("), "cdylib must not define main:\n{lib_ir}");
+        assert!(lib_ir.contains("define i32 @__tallow_entry() #0"), "cdylib lost __tallow_entry");
+        assert!(lib_ir.contains("define void @tallow.main() #0"), "cdylib lost the Tallow main body");
     }
 
     #[test]

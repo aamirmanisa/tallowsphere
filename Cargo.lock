@@ -7502,6 +7502,7 @@ dependencies = [
  "sp800-185",
  "spake2",
  "streebog",
+ "tallow-bindgen",
  "tallow-crypto",
  "tallow-net",
  "tallow-protocol",
@@ -7539,6 +7540,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tallow-abi"
+version = "0.1.0"
+
+[[package]]
 name = "tallow-admission"
 version = "0.1.0"
 dependencies = [
@@ -7564,6 +7569,13 @@ dependencies = [
  "serde_json",
  "tallow-registry",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tallow-bindgen"
+version = "0.1.0"
+dependencies = [
+ "tallow-abi",
 ]
 
 [[package]]

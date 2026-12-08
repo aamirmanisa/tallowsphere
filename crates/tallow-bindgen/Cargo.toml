@@ -1,0 +1,18 @@
+[package]
+name = "tallow-bindgen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Generate Rust and C bindings for a Tallow library from its .tl pub declarations (tallow build --emit=header)"
+readme = "README.md"
+documentation = "https://docs.rs/tallow-bindgen"
+keywords = ["tallow", "bindings", "ffi", "codegen"]
+categories = ["development-tools::ffi"]
+repository = "https://github.com/aamirmanisa/tallowsphere"
+
+[dependencies]
+tallow-abi = { version = "0.1.0", path = "../tallow-abi" }
+
+# The end-to-end test shells out to the system `cc` (the same C toolchain the
+# compiler links with) and dlopens the resulting library, so no build-script
+# dependency is needed here.

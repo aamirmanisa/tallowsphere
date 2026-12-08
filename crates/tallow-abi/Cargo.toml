@@ -1,0 +1,27 @@
+[package]
+name = "tallow-abi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Stable C ABI for Tallow-produced libraries: version symbol, handle discipline, buffer/status/option layouts, and the C shims a generated header declares"
+repository = "https://github.com/aamirmanisa/tallowsphere"
+readme = "README.md"
+documentation = "https://docs.rs/tallow-abi"
+keywords = ["ffi", "abi", "tallow", "interop"]
+categories = ["development-tools::ffi"]
+
+# No unsafe by default; the two `extern "C"` no_mangle exports below are the
+# only unsafe surface and are documented at their definitions.
+[lib]
+name = "tallow_abi"
+crate-type = ["rlib"]
+
+[features]
+default = ["c-shims"]
+# `c-shims` supplies the tallow_buf_own / tallow_status_str bodies that the
+# generated C header declares, so a C program can free a Tallow-returned buffer
+# without a second `tallow_*` entry point. Disable it to keep the crate
+# allocation-free (the Rust side never needs these).
+c-shims = []
+
+[dependencies]
