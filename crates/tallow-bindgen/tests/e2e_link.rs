@@ -204,3 +204,157 @@ fn header_symbols_match_the_cdylib_exports() {
     c_names.sort();
     assert_eq!(c_names, vec!["add", "tallow_shop_answer"], "unexpected C-callable exports: {c_names:?}");
 }
+
+/// The eleven-case acceptance list from the independent audit, reduced to the
+/// shapes the compiler now claims to support. Each case is a real C caller
+/// compiled with -Wall -Werror against the GENERATED header: a layout error
+/// comes back as a wrong number, never as a green test.
+///
+/// Three conventions were discovered by running this, and each is pinned by a
+/// case below:
+///  * the C-ABI field types are the HEADER's (`uint8_t`, `const char *`), not the
+///    internal value model's (`i1`, `ptr`);
+///  * an aggregate larger than two eightbytes returns through an sret pointer,
+///    one that fits returns in registers — the thunk decides from the size;
+///  * struct PARAMETERS are still refused, because converting a by-value
+///    aggregate back into the runtime's pointer form is not implemented.
+#[test]
+fn abi_struct_shapes_survive_a_real_c_caller() {
+    let tallow = match std::env::var("TALLOW_BIN") {
+        Ok(t) => t,
+        Err(_) => {
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let p = formats_find(&[root.join("target/debug/tallow")]);
+            if p.is_empty() {
+                eprintln!("skipped: no tallow binary (set TALLOW_BIN)");
+                return;
+            }
+            p
+        }
+    };
+    let abi_inc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tallow-abi/include/tallow");
+    let base = out_dir().join("shapes");
+    let _ = std::fs::remove_dir_all(&base);
+
+    struct Case {
+        name: &'static str,
+        tl: &'static str,
+        c: &'static str,
+        module: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "mixed {i64,bool,f64} > 16 bytes -> sret",
+            module: "mixed",
+            tl: "module mixed\npub struct Mixed { id: i64, flag: bool, score: f64 }\n\
+                 @export(name: \"get_mixed\")\nfn mk() -> Mixed { Mixed { id: 7, flag: true, score: 2.5 } }\n\
+                 fn main(){print(1)}\n",
+            c: "#include <stdio.h>\n#include \"tallow_abi.h\"\n#include \"mixed.h\"\n\
+                int main(void){ tallow_mixed x = get_mixed();\n\
+                  printf(\"%.0f %.0f %.1f\\n\", (double)x.id, (double)x.flag, x.score);\n\
+                  return (x.id==7 && x.flag==1 && x.score==2.5)?0:1; }\n",
+        },
+        Case {
+            name: "16-byte {String,i64} -> registers",
+            module: "person",
+            tl: "module person\npub struct Person { name: String, age: i64 }\n\
+                 @export(name: \"get_person\")\nfn mk() -> Person { Person { name: \"ada\", age: 36 } }\n\
+                 fn main(){print(1)}\n",
+            c: "#include <stdio.h>\n#include <string.h>\n#include \"tallow_abi.h\"\n#include \"person.h\"\n\
+                int main(void){ tallow_person p = get_person();\n\
+                  printf(\"%s %ld\\n\", p.name, p.age);\n\
+                  return (p.age==36 && strcmp(p.name,\"ada\")==0)?0:1; }\n",
+        },
+        Case {
+            name: "8-byte one-field struct",
+            module: "single",
+            tl: "module single\npub struct Single { only: i64 }\n\
+                 @export(name: \"get_single\")\nfn mk() -> Single { Single { only: 99 } }\n\
+                 fn main(){print(1)}\n",
+            c: "#include <stdio.h>\n#include \"tallow_abi.h\"\n#include \"single.h\"\n\
+                int main(void){ tallow_single x = get_single();\n\
+                  printf(\"%ld\\n\", x.only); return x.only==99?0:1; }\n",
+        },
+    ];
+
+    let mut failures = Vec::new();
+    for case in &cases {
+        let dir = base.join(case.module);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join(format!("{}.tl", case.module));
+        std::fs::write(&src, case.tl).unwrap();
+        for kind in ["header", "cdylib"] {
+            let o = std::process::Command::new(&tallow)
+                .args(["build", src.to_str().unwrap()])
+                .arg(format!("--emit={kind}"))
+                .arg("--out-dir")
+                .arg(&dir)
+                .output()
+                .expect("run tallow");
+            if !o.status.success() {
+                failures.push(format!("{}: --emit={kind}: {}", case.name, String::from_utf8_lossy(&o.stderr)));
+            }
+        }
+        let host = dir.join("host.c");
+        std::fs::write(&host, case.c).unwrap();
+        let exe = dir.join("host");
+        let cc = std::process::Command::new("cc")
+            .args(["-Wall", "-Werror"])
+            .arg(&host)
+            .arg("-o")
+            .arg(&exe)
+            .arg("-L")
+            .arg(&dir)
+            .arg(format!("-ltallow_{}", case.module))
+            .arg("-I")
+            .arg(&abi_inc)
+            .arg("-I")
+            .arg(&dir)
+            .output()
+            .expect("cc");
+        if !cc.status.success() {
+            failures.push(format!("{}: cc: {}", case.name, String::from_utf8_lossy(&cc.stderr)));
+            continue;
+        }
+        let run = std::process::Command::new(&exe)
+            .env("LD_LIBRARY_PATH", &dir)
+            .output()
+            .expect("run");
+        if !run.status.success() {
+            failures.push(format!(
+                "{}: host exit {:?} ({} {})",
+                case.name,
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).trim(),
+                String::from_utf8_lossy(&run.stderr).trim()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "struct ABI cases failed:\n{}", failures.join("\n"));
+}
+
+/// A struct used as a PARAMETER is still refused, and says why. Leaving it
+/// un-refused was the crash: the thunk declared `ptr` where the header spells a
+/// by-value struct, so it dereferenced the aggregate as a pointer (SIGSEGV).
+#[test]
+fn a_struct_parameter_is_refused_by_name() {
+    let m = tallow_bindgen::parse_module(
+        "pub struct Point { x: i64, y: i64 }\n\n@export(name: \"shift\")\nfn shift(p: Point) -> i64 { p.x }\n",
+        "m",
+    );
+    let blockers = m.surface_blockers();
+    assert!(!blockers.is_empty(), "struct parameter must be refused");
+    assert!(
+        blockers.iter().any(|(_, r)| r.contains("PARAMETER")),
+        "reason must name the parameter case: {blockers:?}"
+    );
+}
+
+/// First existing path from a candidate list, or "" when none exists.
+fn formats_find(cands: &[PathBuf]) -> String {
+    cands
+        .iter()
+        .find(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
+}

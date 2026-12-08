@@ -287,10 +287,18 @@ impl Module {
                     "T? does not yet have its documented C layout: the compiler lowers it to a bare pointer, \
                      not the 16-byte TallowOption, so a host reading `present`/`value` reads garbage",
                 )),
-                Ty::Struct(name) => out.push((
+                // Structs now cross by value: the @export thunk builds the
+                // C-shaped aggregate from the C-ABI field types, so the header's
+                // declaration and the emitted function agree. A struct PARAMETER
+                // is still refused (see below): the thunk would have to split a
+                // by-value aggregate back into the runtime's pointer form.
+                // A PARAMETER label reads `fn shift(p: Point)`; a return reads
+                // `fn f -> Point`. Only the former is refused.
+                Ty::Struct(name) if label.contains(": ") => out.push((
                     format!("{label} ({name})"),
-                    "a struct does not yet cross by value: the compiler returns a pointer to its internal \
-                     layout, not the #[repr(C)] fields the header declares",
+                    "a struct passed as a PARAMETER does not cross yet: the exported function \
+                     takes the caller's aggregate by value, and converting it back into the runtime's \
+                     representation is not implemented. Return a struct, or pass its fields",
                 )),
                 _ => {}
             };

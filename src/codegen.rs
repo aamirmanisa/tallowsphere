@@ -2043,6 +2043,19 @@ void tallow_async_runtime_shutdown(void) {
         if !self.struct_layouts.is_empty() {
             ir.push('\n');
         }
+        // C-ABI view of every struct an @export touches: the field types the
+        // GENERATED HEADER prints, in declaration order. Declared by name so
+        // clang decides the return convention (sret vs registers) identically
+        // for the definition and its callers.
+        if self.cdylib {
+            for (name, _) in self.struct_layouts.clone() {
+                if let Some(fields) = self.abi_struct_fields(&name) {
+                    let parts: Vec<&str> = fields.iter().map(|(_, abi)| abi.to_ir()).collect();
+                    ir.push_str(&format!("%abi.{name} = type {{ {} }}\n", parts.join(", ")));
+                }
+            }
+            ir.push('\n');
+        }
 
         // Vtable type definitions and globals
         ir.push_str(&self.emit_vtable_ir());
@@ -4716,6 +4729,25 @@ void tallow_async_runtime_shutdown(void) {
     /// header (`tallow build --emit=header`) is the other half. This function
     /// checks nothing about the signature — that division is deliberate: codegen
     /// knows the IR types, the generator knows the C spellings.
+    /// The C-ABI field types of a struct, in DECLARATION order — the list the
+    /// header generator prints. Each entry is (internal type, C-ABI type); the
+    /// two differ for `bool` (`i1` vs `i8`) and can differ for narrow integers.
+    /// `None` when a field cannot cross, which the generator refuses too.
+    fn abi_struct_fields(&self, name: &str) -> Option<Vec<(LLType, LLType)>> {
+        let decl = self.merged_items.iter().find_map(|i| match i {
+            Item::Struct(s) if s.name == name => Some(s),
+            _ => None,
+        })?;
+        let layout = self.struct_layouts.get(name)?;
+        let mut out = Vec::new();
+        for field in &decl.fields {
+            let abi = abi_ll_type(&field.ty)?;
+            let internal = layout.field_map.get(&field.name)?.1.clone();
+            out.push((internal, abi));
+        }
+        Some(out)
+    }
+
     fn emit_export_thunk(&mut self, func: &FnDecl, sig: &FnSig) {
         if !self.cdylib {
             return;
@@ -4769,7 +4801,111 @@ void tallow_async_runtime_shutdown(void) {
         self.export_thunks.push_str(&format!(
             "\n; @export {symbol} -> {body_mangled}\n"
         ));
-        if sig.ret == LLType::Void {
+        // A struct return crosses BY VALUE, built from the C-ABI field types (not
+        // the internal `to_ir()` ones: `bool` is `i1` internally and `uint8_t`
+        // in the header, and returning the internal shape made C read the wrong
+        // registers for {i64, bool, f64}).
+        let ret_struct = match &func.return_type {
+            Some(t) => match &t.kind {
+                crate::ast::TypeExprKind::Named(n) if self.struct_layouts.contains_key(n) => {
+                    Some(n.clone())
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        if let Some(struct_name) = ret_struct {
+            // A struct whose size exceeds two eightbytes is returned through a
+            // hidden pointer in the C ABI; a smaller one comes back in
+            // registers. Emitting the aggregate type inline made clang pick the
+            // REGISTER form for a 24-byte struct that C returns via sret —
+            // measured: `fmov d0; mov w0; mov w1; ret` whereas C's own frontend
+            // emits `void @mk(ptr noalias sret(%struct.M) %0)`. Declaring the
+            // type by name and letting clang lower it keeps both sides on one
+            // decision.
+            // Build the C-shaped value field by field. Registers are named, not
+            // numbered: this text is appended after the module body, where
+            // unnamed SSA slots would collide with the function they follow.
+            let fields = self.abi_struct_fields(&struct_name).unwrap_or_default();
+            let c_parts: Vec<&str> = fields.iter().map(|(_, abi)| abi.to_ir()).collect();
+            // The C ABI returns an aggregate LARGER THAN TWO EIGHTBYTES through a
+            // hidden pointer, and anything smaller in registers. Deciding this
+            // here, explicitly, is what makes the definition and a C caller
+            // agree: clang emitted `fmov d0; mov w0; mov w1; ret` (registers)
+            // for a 24-byte struct whose C caller passes an sret buffer in x8.
+            // Size is computed from the ABI field types, not assumed.
+            let size: usize = fields.iter().map(|(_, abi)| abi_size(abi)).sum();
+            let use_sret = size > 16;
+            let cty = format!("%abi.{struct_name}");
+            let _ = &c_parts;
+            if use_sret {
+                // sret puts the buffer in x8, which a C caller DOES set for an
+                // aggregate this size — the ABI's own rule, not ours.
+                let sep = if params_ir.is_empty() { "" } else { ", " };
+                self.export_thunks.push_str(&format!(
+                    "define void @\"{symbol}\"(ptr noalias sret({cty}) %abi_ret{sep}{}) #0 {{\n\
+                     entry:\n  %src = call ptr @{body_mangled}({})\n",
+                    params_ir.join(", "),
+                    call_args.join(", ")
+                ));
+            } else {
+                self.export_thunks.push_str(&format!(
+                    "define {cty} @\"{symbol}\"({}) #0 {{\n\
+                     entry:\n  %src = call ptr @{body_mangled}({})\n",
+                    params_ir.join(", "),
+                    call_args.join(", ")
+                ));
+            }
+            let mut agg = "undef".to_string();
+            for (i, (internal, abi)) in fields.iter().enumerate() {
+                self.export_thunks.push_str(&format!(
+                    "  %fp{i} = getelementptr inbounds %struct.{struct_name}, ptr %src, i32 0, i32 {i}\n\
+                     %fv{i} = load {irt}, ptr %fp{i}\n",
+                    irt = internal.to_ir()
+                ));
+                // Only the representations that actually differ need a convert.
+                let converted = match (internal, abi) {
+                    (LLType::I1, LLType::I8) => {
+                        self.export_thunks
+                            .push_str(&format!("  %cv{i} = zext i1 %fv{i} to i8\n"));
+                        format!("%cv{i}")
+                    }
+                    (LLType::I64, LLType::I32) => {
+                        self.export_thunks
+                            .push_str(&format!("  %cv{i} = trunc i64 %fv{i} to i32\n"));
+                        format!("%cv{i}")
+                    }
+                    (LLType::I32, LLType::I64) => {
+                        self.export_thunks
+                            .push_str(&format!("  %cv{i} = sext i32 %fv{i} to i64\n"));
+                        format!("%cv{i}")
+                    }
+                    _ => format!("%fv{i}"),
+                };
+                if use_sret {
+                    // Write straight into the caller's buffer.
+                    self.export_thunks.push_str(&format!(
+                        "  %sp{i} = getelementptr inbounds {cty}, ptr %abi_ret, i32 0, i32 {i}\n\
+                         store {abi_t} {converted}, ptr %sp{i}\n",
+                        abi_t = abi.to_ir()
+                    ));
+                } else {
+                    self.export_thunks.push_str(&format!(
+                        "  {next} = insertvalue {cty} {prev}, {abi_t} {converted}, {i}\n",
+                        next = format!("%ag{i}"),
+                        prev = if i == 0 { "undef".to_string() } else { format!("%ag{}", i - 1) },
+                        abi_t = abi.to_ir()
+                    ));
+                }
+                agg = format!("%ag{i}");
+            }
+            if use_sret {
+                self.export_thunks.push_str("  ret void\n}\n");
+            } else {
+                self.export_thunks
+                    .push_str(&format!("  ret {cty} {agg}\n}}\n"));
+            }
+        } else if sig.ret == LLType::Void {
             self.export_thunks.push_str(&format!(
                 "define void @\"{symbol}\"({}) #0 {{\n",
                 params_ir.join(", ")
@@ -31759,6 +31895,45 @@ fn container_kind_of(ty: &TypeExpr) -> Option<String> {
             _ => None,
         },
         TypeExprKind::Generic { name, .. } if name == "Map" => Some("Map".to_string()),
+        _ => None,
+    }
+}
+
+/// The C-ABI LLVM type for a `.tl` field/parameter type.
+///
+/// This is a SECOND mapping, deliberately separate from `type_expr_to_lltype`,
+/// because the two answer different questions. The internal mapping follows
+/// Tallow's value model: `bool` is `i1` (one bit, what the native backend
+/// branches on) and `String` is a `ptr`. The C ABI must follow the HEADER's
+/// spelling: `uint8_t` and `const char *`. Emitting the internal type in an
+/// exported struct's declaration is exactly the defect that made a
+/// `{i64, bool, f64}` return read back as `id=268429157109496 flag=32 score=0.0`
+/// — the callee wrote `i1`/`double` in registers while C read `uint8_t`.
+///
+/// `None` means the type cannot appear in an exported struct; the generator
+/// refuses the same set, so the two agree by construction.
+/// Size in bytes of a C-ABI field type, for the aggregate return rule (an
+/// aggregate over two eightbytes is returned through an sret pointer).
+fn abi_size(ty: &LLType) -> usize {
+    match ty {
+        LLType::I1 | LLType::I8 => 1,
+        LLType::I32 => 4,
+        LLType::I64 | LLType::F64 | LLType::I8Ptr => 8,
+        _ => 8,
+    }
+}
+
+fn abi_ll_type(ty: &TypeExpr) -> Option<LLType> {
+    use crate::ast::TypeExprKind;
+    match &ty.kind {
+        TypeExprKind::Named(name) => match name.as_str() {
+            "i8" | "u8" | "bool" => Some(LLType::I8),
+            "i16" | "i32" | "u16" | "u32" => Some(LLType::I32),
+            "i64" | "u64" | "isize" | "usize" | "i128" | "u128" => Some(LLType::I64),
+            "f32" | "f64" => Some(LLType::F64),
+            "String" | "Bytes" => Some(LLType::I8Ptr),
+            _ => None,
+        },
         _ => None,
     }
 }
