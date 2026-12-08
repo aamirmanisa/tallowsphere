@@ -139,6 +139,33 @@ ignore = [
     # the 2026-10-25 refresh. It had been deleted as genuinely absent on
     # 2026-10-23; the crate the refresh pulled in reintroduced it.
     "RUSTSEC-2024-0436",
+    # ── curve25519-dalek 4.1.3 — RUSTSEC-2026-0620, added 2026-12-08 ─────────
+    # "Scalar Multiplication Arithmetic Bug in AVX-512 Backend". The fix is
+    # curve25519-dalek 5.1.0, reachable only through ed25519-dalek 3.0. That
+    # upgrade was ATTEMPTED and reverted: the workspace holds one crate on
+    # ed25519-dalek 2.2, so moving the root to 3.0 links BOTH majors and the
+    # build dies with 15 type mismatches ("expected
+    # ed25519_dalek::signing::SigningKey, found ed25519_dalek::SigningKey") plus
+    # an OsRng trait break. It is a coordinated migration, not a version bump.
+    #
+    # EXPOSURE IS REAL, NOT THEORETICAL: the AVX-512 backend is selected at
+    # RUNTIME by cpuid (src/backend/mod.rs:58-60 of the crate), so any x86_64
+    # machine with avx512ifma takes the affected path. Ed25519 signing is used
+    # in src/kt_log.rs, src/supply_chain.rs, src/stdlib/crypto.rs and the
+    # keypair/crypto runtime arms. On this box (aarch64) the path is not
+    # compiled; on an Ice Lake+ runner it would be.
+    #
+    # Time-boxed: (1) port the workspace to ed25519-dalek 3.0 / curve25519-dalek
+    # 5.1 in one change, or (2) re-decide by the deadline.
+    "RUSTSEC-2026-0620",
+    # ── pqcrypto-falcon 0.4.1 — RUSTSEC-2026-0651, added 2026-12-08 ─────────
+    # "Deserialised DetachedSignature length is unchecked, out-of-bounds read in
+    # the Falcon verifier". The advisory itself says "No fixed upgrade is
+    # available!", so there is nothing to move to. Mitigation: the crate is
+    # behind the optional `pq-legacy` feature, which is NOT in `default`; a
+    # default build does not compile it. Anyone enabling pq-legacy accepts an
+    # unpatched verifier until upstream ships one.
+    "RUSTSEC-2026-0651",
 ]
 
 [licenses]
