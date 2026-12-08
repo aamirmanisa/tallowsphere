@@ -23,8 +23,9 @@ Rust file carries `#[link(name = "tallow_shop")]`.
 | `bool` | `uint8_t` | `u8` |
 | `String` | `const char *` (UTF-8, NUL-terminated) | `*const c_char` |
 | `Bytes` | `tallow_buf` | `TallowBuf` |
-| `T?` | `tallow_option` | `TallowOption` |
-| struct of the above | `tallow_<name>` | `#[repr(C)] struct` |
+| struct of the above, **returned** | `tallow_<name>` by value | `#[repr(C)] struct` |
+| struct of the above, **as a parameter** | — | refused (not implemented) |
+| `T?` | — | refused (not implemented) |
 | `@handle` struct | `typedef tallow_handle tallow_<name>` | `Handle` |
 
 A struct is always passed and returned **by value as a C struct**, never as a

@@ -53,21 +53,27 @@ appears in the header. `@export` also only produces anything under
 | `bool` | `uint8_t` (0 or 1) | works |
 | `String` | `const char *`, borrowed | works |
 | `Bytes` | `tallow_buf` | declared, exercised by the crate tests |
-| a struct | `#[repr(C)]` by value | **not yet** |
+| a struct, **returned** | `tallow_<name>` by value | works |
+| a struct, **as a parameter** | `tallow_<name>` by value | **not yet** |
 | `T?` | `tallow_option`, 16 bytes | **not yet** |
 
-**The last two are the honest gap.** `crates/tallow-abi` documents a struct that
-crosses by value and a 16-byte option with an explicit `present` byte. The
-compiler does not emit either yet: it lowers a struct return and a `T?` return to
-a bare pointer to its own internal layout. A host reading the documented field
-offsets out of that pointer gets garbage — measured, before the generator refused
-these shapes.
+**Structs returned by value now work, and the two conventions differ.** A C
+caller returns an aggregate over two eightbytes (16 bytes) through a hidden
+`sret` pointer, and one that fits in registers. The compiler decides from the
+actual field types — the ones the header prints, `uint8_t` for `bool`, not the
+internal `i1` — so both sides agree. Three shapes are pinned by tests:
+`{i64,bool,f64}` (24 bytes, sret), `{String,i64}` (16 bytes, registers) and a
+single-field struct.
 
-So `tallow build --emit=header` now **refuses** an `@export` whose signature uses
-a struct or `T?`, with that reason, instead of writing a header that promises a
-layout the library does not produce. `Module::codegen_gaps` is the list; closing
-it means teaching codegen the `#[repr(C)]` layout, at which point the refusal
-comes out and the example can grow those cases.
+**A struct PARAMETER is refused by name.** Handing a by-value aggregate back
+into the runtime's pointer representation is not implemented, and leaving it
+unrefused produced a segfault rather than a wrong value: the exported function
+took `tallow_point p` while the thunk dereferenced it as a `ptr`.
+
+`T?` is also refused: the runtime's optional is a nullable box, and its mapping
+onto the 16-byte `tallow_option` was reverted with the rest of a change that was
+only verified against one shape. `Module::codegen_gaps` is the list; each entry
+comes out only when a C caller proves it.
 
 ## What the host must always do
 
