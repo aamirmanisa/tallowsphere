@@ -358,3 +358,41 @@ fn formats_find(cands: &[PathBuf]) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_default()
 }
+
+/// The generated header must be usable on Windows: an explicit export
+/// decoration (without it the symbol never reaches the DLL export table, and a
+/// consumer's dllimport cannot bind), and C99 `bool` rather than `uint8_t` for a
+/// bool field or return — under MSVC a by-value bool is passed as a full word,
+/// so a `uint8_t` prototype makes the two sides disagree about width.
+#[test]
+fn the_header_carries_the_windows_export_contract() {
+    let m = tallow_bindgen::parse_module(
+        "module win\n\npub struct Flag { on: bool, n: i64 }\n\n\
+         @export(name: \"win_get\")\nfn get() -> Flag { Flag { on: true, n: 1 } }\n\n\
+         @export(name: \"win_neg\")\nfn neg(x: i64) -> bool { x < 0 }\n",
+        "win",
+    );
+    assert!(m.surface_blockers().is_empty(), "{:?}", m.surface_blockers());
+    let h = tallow_bindgen::render_c(&m);
+
+    // The decoration exists and is guarded so a consumer sees dllimport.
+    assert!(h.contains("TALLOW_API"), "no export decoration:\n{h}");
+    assert!(h.contains("__declspec(dllexport)"), "no dllexport branch");
+    assert!(h.contains("__declspec(dllimport)"), "no dllimport branch");
+    assert!(h.contains("TALLOW_BUILDING_DLL"), "no build-side guard");
+
+    // Every declaration is decorated.
+    for decl in ["win_get", "win_neg"] {
+        let line = h
+            .lines()
+            .find(|l| l.contains(decl) && l.trim_end().ends_with(';'))
+            .unwrap_or_else(|| panic!("no declaration for {decl}"));
+        assert!(line.starts_with("TALLOW_API "), "undecorated: {line}");
+    }
+
+    // bool, not uint8_t, in both positions, and stdbool.h is included.
+    assert!(h.contains("#include <stdbool.h>"), "no stdbool.h:\n{h}");
+    assert!(h.contains("bool on;"), "bool field should be `bool`:\n{h}");
+    assert!(h.contains("TALLOW_API bool win_neg("), "bool return should be `bool`");
+    assert!(!h.contains("uint8_t"), "uint8_t must not appear for a bool anywhere:\n{h}");
+}
