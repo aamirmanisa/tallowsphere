@@ -218,6 +218,11 @@ pub struct Func {
     pub legal: bool,
     /// One-line doc comment carried onto both headers.
     pub doc: Option<String>,
+    /// Set when `@export(...)` was given a name that is not a string literal
+    /// (`@export(name: 42)`, a bare identifier). The function is NOT exported:
+    /// falling back to the `.tl` name would export a symbol under a name the
+    /// author did not ask for, silently.
+    pub export_name_error: Option<String>,
     /// The `@export` symbol this function is linked under, when the `.tl` says
     /// `@export`. `None` means the function is *not* part of the C surface and
     /// must not appear in a generated header — its name is a Tallow symbol, not
@@ -297,6 +302,51 @@ impl Module {
         out
     }
 
+    /// Symbol names that would collide with what the compiler itself emits, or
+    /// with libc. An `@export` under one of these produces a header that either
+    /// clashes with the host's own declarations or dies in the linker with a
+    /// clang message about generated `.ll` (measured: `tallow_abi_version`,
+    /// `printf`, `__tallow_entry`, `tallow_redact_private`).
+    pub const RESERVED_SYMBOLS: &'static [&'static str] = &[
+        "tallow_abi_version",
+        "tallow_abi_build_info",
+        "__tallow_entry",
+        "tallow_redact_private",
+        "main",
+        "printf",
+        "malloc",
+        "free",
+        "memcpy",
+        "strlen",
+        "exit",
+    ];
+
+    /// A symbol name that is not a legal C identifier, or is reserved.
+    pub fn symbol_problems(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for f in &self.funcs {
+            let Some(sym) = &f.export else { continue };
+            if sym.is_empty()
+                || !sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || sym.chars().next().is_some_and(|c| c.is_ascii_digit())
+            {
+                out.push((
+                    format!("fn {}", f.name),
+                    format!("@export names {sym:?}, which is not a C identifier"),
+                ));
+            } else if Self::RESERVED_SYMBOLS.contains(&sym.as_str()) {
+                out.push((
+                    format!("fn {}", f.name),
+                    format!(
+                        "@export names {sym:?}, which the compiler or the C library already \
+                         provides; a shared library cannot define it twice"
+                    ),
+                ));
+            }
+        }
+        out
+    }
+
     /// Collect every declaration that cannot be exported, as
     /// `(declaration, reason)`.
     pub fn refusals(&self) -> Vec<(String, &'static str)> {
@@ -335,9 +385,23 @@ impl Module {
 
     /// Everything that blocks a usable C surface: illegal types, and legal ones
     /// the compiler cannot yet lay out. The CLI checks this, not `refusals`.
-    pub fn surface_blockers(&self) -> Vec<(String, &'static str)> {
-        let mut all = self.refusals();
-        all.extend(self.codegen_gaps());
+    pub fn surface_blockers(&self) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = self
+            .refusals()
+            .into_iter()
+            .map(|(d, r)| (d, r.to_string()))
+            .collect();
+        all.extend(self.codegen_gaps().into_iter().map(|(d, r)| (d, r.to_string())));
+        all.extend(self.symbol_problems());
+        for f in &self.funcs {
+            if let Some(err) = &f.export_name_error {
+                all.push((
+                    format!("fn {}", f.name),
+                    format!("@export({err}) does not name a symbol with a string literal; \
+                             write @export(name: \"sym\") or drop the argument"),
+                ));
+            }
+        }
         all
     }
 }
@@ -440,6 +504,7 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
     // Pass 2: build the surface.
     let mut pending_legal = false;
     let mut pending_export: Option<Option<String>> = None;
+    let mut pending_export_nonstring: Option<String> = None;
     let mut pending_doc: Option<String> = None;
     for item in &items {
         if let Some(doc) = item.strip_prefix("///") {
@@ -457,17 +522,24 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
             pending_legal = true;
             continue;
         }
-        if item == "@export" {
-            pending_export = Some(None);
-            continue;
-        }
+        // The parenthesised form must be tested BEFORE the bare one: `@export`
+        // and `@export(` share a prefix, and matching bare first made every
+        // `@export(name: 42)` fall through as a plain `@export` and export the
+        // `.tl` name.
         if let Some(rest) = item.strip_prefix("@export(") {
-            // `@export(name: "sym")` — the quoted string is the symbol.
             let sym = rest
                 .split_once('"')
                 .and_then(|(_, after)| after.split_once('"'))
                 .map(|(sym, _)| sym.to_string());
+            if sym.is_none() {
+                pending_export_nonstring = Some(rest.trim_end_matches(')').to_string());
+            }
             pending_export = Some(sym);
+            continue;
+        }
+        if item == "@export" {
+            pending_export = Some(None);
+            pending_export_nonstring = None;
             continue;
         }
         if item == "@handle" {
@@ -487,14 +559,30 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
             continue;
         }
         if let Some(sig) = item.strip_prefix("pub fn ").or_else(|| item.strip_prefix("fn ")) {
+            // Belt and braces: a function without any @export clears the marker.
+            if pending_export.is_none() {
+                pending_export_nonstring = None;
+            }
             if let Some(f) = parse_signature(sig, &struct_names, &handle_names, &qualified_aliases) {
+                // `Some(None)` means a bare `@export` — unless a non-string name
+                // was parsed, which must NOT fall back to the .tl name (that was
+                // the silent-rename defect: `@export(name: 42)` exported `num`).
+                let nonstring = pending_export_nonstring.take();
                 let export = match pending_export.take() {
+                    _ if nonstring.is_some() => None,
                     // `@export` with no name exports under the .tl name.
                     Some(None) => Some(f.name.clone()),
                     Some(Some(sym)) => Some(sym),
                     None => None,
                 };
-                m.funcs.push(Func { legal: pending_legal, doc: pending_doc.take(), export, ..f });
+                let export_name_error = nonstring;
+                m.funcs.push(Func {
+                    legal: pending_legal,
+                    doc: pending_doc.take(),
+                    export,
+                    export_name_error,
+                    ..f
+                });
             }
             pending_legal = false;
             pending_doc = None;
@@ -510,6 +598,11 @@ pub fn parse_module(text: &str, fallback_name: &str) -> Module {
 }
 
 fn strip_comments(text: &str) -> String {
+    // Normalise line endings FIRST: `lines()` drops the terminator, but the
+    // joined text is rebuilt with "\n", and a stray "\r" survived into a type
+    // spelling as `i64\r 4200 }` — which made a CRLF file refuse to emit a header
+    // while the same file compiled fine to a cdylib.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     text.lines()
         .map(|l| {
             if l.trim_start().starts_with("///") {
@@ -678,7 +771,7 @@ fn parse_signature(
     } else {
         Ty::Refused { spelling: "nil".into(), reason: "no return type: a C ABI function must return a value or TallowStatus" }
     };
-    Some(Func { name, params, ret, legal: false, doc: None, export: None })
+    Some(Func { name, params, ret, legal: false, doc: None, export: None, export_name_error: None })
 }
 
 fn split_top_level(s: &str) -> Vec<&str> {
@@ -927,8 +1020,9 @@ mod tests {
                     legal: false,
                     doc: Some("Parse one listing.".into()),
                     export: Some("tallow_shop_parse".into()),
+                    export_name_error: None,
                 },
-                Func { name: "session_open".into(), params: vec![], ret: Ty::Handle("Session".into()), legal: false, doc: None, export: Some("tallow_shop_session_open".into()) },
+                Func { name: "session_open".into(), params: vec![], ret: Ty::Handle("Session".into()), legal: false, doc: None, export: Some("tallow_shop_session_open".into()), export_name_error: None },
             ],
         }
     }
@@ -1007,6 +1101,47 @@ mod tests {
         assert!(rs.contains("pub fn tallow_shop_parse(html: ::tallow_abi::TallowBuf) -> ::tallow_abi::TallowOption;"));
         assert!(rs.contains("pub fn tallow_shop_session_open() -> ::tallow_abi::Handle;"));
         assert!(rs.contains("#[repr(C)]"));
+    }
+
+    #[test]
+    fn a_non_string_export_name_is_an_error_not_a_fallback() {
+        // Measured: `@export(name: 42)` silently fell back to the .tl name, so
+        // cdylib exported `num` while the author asked for something else. With
+        // -q that was completely silent.
+        for src in [
+            "@export(name: 42)\nfn num() -> i64 { 1 }\n",
+            "@export(name: true)\nfn boo() -> i64 { 1 }\n",
+            "@export(name: sym)\nfn ident() -> i64 { 1 }\n",
+        ] {
+            let m = parse_module(src, "m");
+            assert_eq!(m.funcs.len(), 1, "{src:?}");
+            assert!(
+                m.funcs[0].export.is_none(),
+                "must not fall back to the .tl name: {:?}",
+                m.funcs[0]
+            );
+            assert!(
+                !m.surface_blockers().is_empty(),
+                "must be reported as a blocker: {src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_and_malformed_symbols_are_blockers() {
+        for (src, what) in [
+            ("@export(name: \"tallow_abi_version\")\nfn v() -> i64 { 1 }\n", "already provides"),
+            ("@export(name: \"main\")\nfn m() -> i64 { 1 }\n", "main"),
+            ("@export(name: \"not-a-c-name\")\nfn b() -> i64 { 1 }\n", "identifier"),
+        ] {
+            let m = parse_module(src, "m");
+            let blockers = m.surface_blockers();
+            assert!(!blockers.is_empty(), "{what} must be a blocker");
+            assert!(
+                blockers.iter().any(|(_, r)| r.contains(what)),
+                "{what}: got {blockers:?}"
+            );
+        }
     }
 
     #[test]

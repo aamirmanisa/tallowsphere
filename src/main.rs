@@ -10233,13 +10233,38 @@ fn real_main() -> anyhow::Result<()> {
             //
             // `--emit=cdylib` is NOT matched here: it needs the parsed program,
             // which only the compile arm owns.
+            // Same exit code as the cdylib path for the same cause (a missing
+            // input): the two `--emit` kinds disagreeing here made a CI gate
+            // unable to key on the code alone.
             let source = match std::fs::read_to_string(file) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("build: {}: {e}", file.display());
-                    std::process::exit(exit_codes::IO_ERROR);
+                    std::process::exit(exit_codes::COMPILE_ERROR);
                 }
             };
+            // LEX + PARSE before generating anything. The header generator reads
+            // `.tl` text with its own tolerant scanner, so without this gate it
+            // happily wrote a header for a file `tallow check` rejects (measured:
+            // a syntax error at line 8 gave exit 0 and a full header). A header
+            // describes a program; if there is no program, there is no header.
+            {
+                let (tokens, lex_errors) = tallow::lexer::tokenize(&source);
+                if !lex_errors.is_empty() {
+                    for e in &lex_errors {
+                        eprintln!("error: {e}");
+                    }
+                    eprintln!("build: {} lex error(s); no bindings written", lex_errors.len());
+                    std::process::exit(exit_codes::COMPILE_ERROR);
+                }
+                if let Err(e) = tallow::parser::Parser::parse(tokens) {
+                    eprintln!("error: {e}");
+                    eprintln!("build: parse failed; no bindings written");
+                    std::process::exit(exit_codes::COMPILE_ERROR);
+                }
+            }
+            // One output directory for both artifacts, so a failed write of the
+            // second cannot leave the first behind.
             let dir = out_dir
                 .clone()
                 .unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
@@ -10259,13 +10284,18 @@ fn real_main() -> anyhow::Result<()> {
             }
             let rs_path = dir.join(format!("{}.rs", module.name));
             let h_path = dir.join(format!("{}.h", module.name));
-            for (path, body) in [
-                (&rs_path, tallow::abi_header::render_rust(&module)),
-                (&h_path, tallow::abi_header::render_c(&module)),
-            ] {
+            // Render BOTH first, then write both. Rendering cannot fail; writing
+            // can, and writing in a loop left the first artifact on disk when the
+            // second failed (measured: `shop.rs` present, `shop.h` a directory,
+            // exit 5) — a partial pair is worse than none.
+            let rs_body = tallow::abi_header::render_rust(&module);
+            let h_body = tallow::abi_header::render_c(&module);
+            for (path, body) in [(&rs_path, &rs_body), (&h_path, &h_body)] {
                 if let Err(e) = std::fs::write(path, body) {
                     eprintln!("build: cannot write {}: {e}", path.display());
-                    std::process::exit(exit_codes::IO_ERROR);
+                    // Remove the partner too, so a failure never leaves half a pair.
+                    let _ = std::fs::remove_file(if std::ptr::eq(path, &rs_path) { &h_path } else { &rs_path });
+                    std::process::exit(exit_codes::COMPILE_ERROR);
                 }
             }
             if !quiet {

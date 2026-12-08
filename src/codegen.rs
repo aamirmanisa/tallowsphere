@@ -4624,6 +4624,26 @@ void tallow_async_runtime_shutdown(void) {
     fn check_cdylib_surface(&self) -> Result<(), String> {
         let mut problems: Vec<String> = Vec::new();
         let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+        // Symbols the compiler or libc already provide. An @export under one of
+        // these dies in the C linker with a clang message aimed at generated
+        // `.ll` (measured: `invalid redefinition of function 'tallow_abi_version'`),
+        // or ships a `T main` that collides with the host's own entry point.
+        const RESERVED: &[&str] = &[
+            "tallow_abi_version",
+            "tallow_abi_build_info",
+            "__tallow_entry",
+            "tallow_redact_private",
+            "main",
+            // libc names a host links against. Declaring one in a header makes a
+            // C program fail to compile (`conflicting types for 'printf'`), and
+            // defining it in the library fails at link.
+            "printf",
+            "malloc",
+            "free",
+            "memcpy",
+            "strlen",
+            "exit",
+        ];
         for item in &self.merged_items {
             let Item::Fn(f) = item else { continue };
             for reason in self.export_refusals(f) {
@@ -4632,15 +4652,43 @@ void tallow_async_runtime_shutdown(void) {
             let Some(ann) = f.annotations.iter().find(|a| a.name == "export") else {
                 continue;
             };
-            let symbol = ann
-                .args
-                .iter()
-                .find(|a| a.name == "name")
-                .and_then(|a| match &a.value {
-                    Expr { kind: ExprKind::StringLit(s), .. } => Some(s.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| f.name.replace("::", "_"));
+            // A `name:` argument that is not a string literal is an ERROR, not a
+            // fallback: exporting under the .tl name when the author asked for
+            // something else is the one outcome they cannot see (measured:
+            // `@export(name: 42)` shipped `T num`, silently with -q).
+            let name_arg = ann.args.iter().find(|a| a.name == "name");
+            let symbol = match name_arg {
+                Some(a) => match &a.value {
+                    Expr { kind: ExprKind::StringLit(s), .. } => s.clone(),
+                    _ => {
+                        problems.push(format!(
+                            "`{}` has @export(name: ...) that is not a string literal; \
+                             write @export(name: \"sym\") or drop the argument",
+                            f.name
+                        ));
+                        continue;
+                    }
+                },
+                None => f.name.replace("::", "_"),
+            };
+            if symbol.is_empty()
+                || !symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || symbol.chars().next().is_some_and(|c| c.is_ascii_digit())
+            {
+                problems.push(format!(
+                    "`{}` exports {symbol:?}, which is not a C identifier",
+                    f.name
+                ));
+                continue;
+            }
+            if RESERVED.contains(&symbol.as_str()) {
+                problems.push(format!(
+                    "`{}` exports {symbol:?}, which the compiler or the C library already \
+                     provides",
+                    f.name
+                ));
+                continue;
+            }
             if let Some(prev) = seen.insert(symbol.clone(), &f.name) {
                 problems.push(format!(
                     "`{prev}` and `{}` both export the symbol `{symbol}`; a shared library has \
