@@ -1,8 +1,8 @@
 {
   "format": "tallow-sbom-min/1",
   "generator": "scripts/sbom-gen.py",
-  "lockfileSha256": "84372ff4cb3aa016f533db0eb3012023349286693cabf87da24831080417c899",
-  "packageCount": 751,
+  "lockfileSha256": "a6b054a68dbd5e40cf3b0fd45b80af9a9fb99c0e68878b55b4af3ae628dfe7db",
+  "packageCount": 753,
   "packages": [
     {"license":"0BSD OR MIT OR Apache-2.0","name":"adler2","source":"registry+https://github.com/rust-lang/crates.io-index","version":"2.0.1"},
     {"license":"MIT OR Apache-2.0","name":"aead","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.5.2"},
@@ -570,8 +570,10 @@
     {"license":"MIT OR Apache-2.0","name":"system-configuration-sys","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.6.0"},
     {"license":"MIT/Apache-2.0","name":"tagptr","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.2.0"},
     {"license":"MIT","name":"tallow","source":"workspace-path","version":"1.7.3"},
+    {"license":"MIT","name":"tallow-abi","source":"workspace-path","version":"0.1.0"},
     {"license":"MIT","name":"tallow-admission","source":"workspace-path","version":"0.1.0"},
     {"license":"MIT","name":"tallow-advisory","source":"workspace-path","version":"0.1.0"},
+    {"license":"MIT","name":"tallow-bindgen","source":"workspace-path","version":"0.1.0"},
     {"license":"MIT","name":"tallow-crypto","source":"workspace-path","version":"0.1.0"},
     {"license":"MIT","name":"tallow-daemon","source":"workspace-path","version":"0.1.0"},
     {"license":"MIT","name":"tallow-egress","source":"workspace-path","version":"0.1.0"},
