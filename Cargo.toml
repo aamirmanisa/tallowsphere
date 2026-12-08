@@ -36,7 +36,7 @@ base64 = "0.22"
 rand = "0.9"
 tower-lsp = "0.20"
 tokio = { version = "1", features = ["full"] }
-serde_json = "1"
+serde_json = "1.0.157"
 rusqlite = { version = "0.43", features = ["bundled"] }
 ml-kem = "0.2"
 kem = "0.3.0-pre.0"
@@ -100,7 +100,7 @@ hkdf = "0.12"
 aes-kw = { version = "0.2", features = ["alloc"] }
 pbkdf2 = "0.12"
 spake2 = "0.4"
-snow = "0.10"
+snow = "0.10.2"
 rcgen = "0.13"
 reed-solomon-simd = "3.0"
 indicatif = "0.18"
