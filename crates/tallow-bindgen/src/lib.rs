@@ -83,7 +83,7 @@ impl Ty {
         qualified: &[(String, String)],
     ) -> Ty {
         let t = raw.trim();
-        if let Some((name, q)) = qualified.iter().find(|(n, _)| n == t) {
+        if let Some((_, q)) = qualified.iter().find(|(n, _)| n == t) {
             return Ty::Refused {
                 spelling: t.into(),
                 reason: if q == "secret" {
