@@ -6775,6 +6775,20 @@ void tallow_async_runtime_shutdown(void) {
                 } else {
                     self.string_variables.remove(name);
                 }
+                // A literal whose FIRST element is a string or a composite
+                // (array/map literal) stores pointers in its slots: the producer
+                // `ptrtoint`s them, so every later `m[i]` must `inttoptr` back.
+                // Without this record the binding lost the shape and `m[1][0]`
+                // on `[[10,20],[30,40]]` read an integer (`p01`).
+                if let ExprKind::Array(items) = &value.kind {
+                    if items
+                        .first()
+                        .is_some_and(|i| self.expr_is_string_like(i) || self.expr_composite_tag(i).is_some())
+                    {
+                        self.variable_array_elem_is_ptr.insert(name.clone(), true);
+                        self.variable_is_array.insert(name.clone(), true);
+                    }
+                }
                 // Methods that return arrays. The registry decides which (BP22): this
                 // block used to name five methods by hand, so `let c = a.chunk(2)` did
                 // not track `c` as an array and `c.len()` strlen'd the count word.
@@ -13395,9 +13409,15 @@ void tallow_async_runtime_shutdown(void) {
                 .get(v)
                 .copied()
                 .unwrap_or(false),
+            // A literal's slot holds a pointer when the element is string-like
+            // OR is itself a composite (array / map / struct literal). The
+            // composite case was missing: `[[10,20],[30,40]][1]` stored the inner
+            // buffer through `ptrtoint` and nothing said the slot was
+            // pointer-shaped, so `[0]` on it read an integer and printed 0 while
+            // the interpreter printed 30 (`p01`/`p02` in the parity probe set).
             ExprKind::Array(items) => items
                 .first()
-                .map(|i| self.expr_is_string_like(i))
+                .map(|i| self.expr_is_string_like(i) || self.expr_composite_tag(i).is_some())
                 .unwrap_or(false),
             // `split` always yields strings; every other array-returning method the
             // registry records (BP22) keeps the receiver's element layout, or — for
@@ -23160,15 +23180,67 @@ void tallow_async_runtime_shutdown(void) {
         // Count = 1 + 2*count (the trailing tag array offset base) — not needed for the
         // search, which walks the interleaved key/value slots (offsets 1+2i / 2+2i).
 
-        // Only proceed with the map search if the tag is 5 (map).
+        // Only proceed with the map search if the tag is 5 (map); if it is 6 the
+        // payload is an ARRAY buffer, so index it. The array branch was promised
+        // by this function's doc comment but never written: a map value holding
+        // an array (`{"a": [1,2]}`) fell straight to the nil default, so
+        // `m["b"][1]` printed nil where the interpreter printed 4 (probe p10).
+        //
+        // Tagged-box tag table, measured from the consumer's own dispatch in the
+        // emitted IR: 0=int, 1=str (inttoptr'd), 2=float (bitcast), 3=bool,
+        // 4=nil, 5=map, 6=array. A scalar array slot is tag 0 — writing 1 here
+        // tagged an integer as a string and the consumer inttoptr'd `4` into a
+        // pointer (rc=139, SIGSEGV) before this was measured.
         let do_search = self.fresh_reg();
         self.emit_line(&format!("{do_search} = icmp eq i64 {otag}, 5"));
+        let is_arr = self.fresh_reg();
+        self.emit_line(&format!("{is_arr} = icmp eq i64 {otag}, 6"));
         let do_l = self.fresh_label("nested.do");
+        let arr_l = self.fresh_label("nested.array");
         let skip_l = self.fresh_label("nested.skip");
         let end_l = self.fresh_label("nested.end");
+        let arr_go = self.fresh_label("nested.arrgo");
         self.emit_line(&format!(
-            "br i1 {do_search}, label %{do_l}, label %{skip_l}"
+            "br i1 {do_search}, label %{do_l}, label %{arr_go}"
         ));
+
+        // ── array index on the unwrapped payload ──
+        // The buffer is `[count, slot0, slot1, …]` with i64 slots. A literal's
+        // slot holds an integer (tag 0) or a float bit pattern (tag 2); a
+        // string/inner-array slot is pointer-shaped and keeps its own tag, which
+        // the static shape decides — this branch reports the scalar case.
+        self.body.push_str(&format!("{arr_go}:\n"));
+        self.emit_line(&format!(
+            "br i1 {is_arr}, label %{arr_l}, label %{skip_l}"
+        ));
+        self.body.push_str(&format!("{arr_l}:\n"));
+        let arr_base = self.fresh_reg();
+        self.emit_line(&format!("{arr_base} = inttoptr i64 {opay} to ptr"));
+        let arr_count = self.fresh_reg();
+        self.emit_line(&format!("{arr_count} = load i64, ptr {arr_base}"));
+        let arr_in = self.fresh_reg();
+        self.emit_line(&format!(
+            "{arr_in} = icmp slt i64 {key_val}, {arr_count}"
+        ));
+        let arr_ok = self.fresh_label("nested.arrin");
+        let arr_out = self.fresh_label("nested.arrbail");
+        self.emit_line(&format!(
+            "br i1 {arr_in}, label %{arr_ok}, label %{arr_out}"
+        ));
+        self.body.push_str(&format!("{arr_out}:\n"));
+        self.emit_line(&format!("br label %{end_l}"));
+        self.body.push_str(&format!("{arr_ok}:\n"));
+        let arr_slot = self.fresh_reg();
+        self.emit_line(&format!("{arr_slot} = add i64 {key_val}, 1"));
+        let arr_ptr = self.fresh_reg();
+        self.emit_line(&format!(
+            "{arr_ptr} = getelementptr i64, ptr {arr_base}, i64 {arr_slot}"
+        ));
+        let arr_val = self.fresh_reg();
+        self.emit_line(&format!("{arr_val} = load i64, ptr {arr_ptr}"));
+        self.emit_line(&format!("store i64 {arr_val}, ptr {box_payload}"));
+        self.emit_line(&format!("store i64 0, ptr {box_tag}"));
+        self.emit_line(&format!("br label %{end_l}"));
 
         // ── map search on the unwrapped payload ──
         self.body.push_str(&format!("{do_l}:\n"));
