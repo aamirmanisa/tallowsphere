@@ -3,7 +3,6 @@ name = "tallow-bindgen"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-license-file = "LICENSE"
 include = ["src/**", "tests/**", "README.md", "LICENSE", "Cargo.toml"]
 description = "Generate Rust and C bindings for a Tallow library from its .tl pub declarations (tallow build --emit=header)"
 readme = "README.md"
