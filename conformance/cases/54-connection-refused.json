@@ -1,0 +1,5 @@
+{
+  "kind": "accept",
+  "stdout": "refused: handled\ntrue\nafter\n",
+  "requires_env": "TALLOW_SCOPE_REGISTER"
+}
