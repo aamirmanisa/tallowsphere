@@ -261,7 +261,7 @@ tls_codec = { version = "0.4", optional = true }
 # ureq/rustls path (whose rustls ClientHello is flagged by Akamai/Cloudflare).
 # To force the pure-rustls fallback, build with --no-default-features.
 # NOTE: enabling this requires `cmake` (BoringSSL via boring-sys2).
-default = ["stealth-http"]
+default = ["stealth-http", "circumvention"]
 # MLS (RFC 9420) via openmls — opt-in. It pulls ml-kem 0.3, which conflicts
 # with the tree's pinned ml-kem 0.2 / kem 0.3.0-pre.0 stack; enabling this
 # requires migrating the ML-KEM arms first. See docs/security/crypto-*.md.
@@ -311,6 +311,16 @@ aegis = ["dep:aegis"]
 # (src/stdlib/crypto.rs); OFF they return honest "not enabled" errors.
 pq-legacy = ["dep:pqcrypto-traits", "dep:pqcrypto-sphincsplus", "dep:pqcrypto-falcon", "dep:pqcrypto-frodo", "dep:pqcrypto-classicmceliece"]
 stealth-http = ["dep:wreq", "dep:wreq-util"]
+# CAPTCHA-solving, bot-protection-bypass and paywall-bypass functions
+# (turnstile.solve_turnstile, captcha::solve_captcha, Page.bypass_wordfence,
+# Page.resolve_antibot, medium.*, cxense.*, wordpress.*, ...). Compiled in by
+# default but still OFF at run time: each use is refused until the run opts in
+# (TALLOW_ALLOW_CIRCUMVENTION=1, `tallow run --allow-circumvention`, or
+# legal.allow_circumvention("I accept responsibility")), and prints a legal
+# warning when it runs. Build with --no-default-features (re-adding what you
+# need) to drop the opt-in entirely: every gated surface then refuses.
+# See docs/compliance/circumvention.md.
+circumvention = []
 # Enables the real `h2` HTTP/2 client in `src/browser/http2_fingerprint.rs`
 # that emits browser-accurate SETTINGS frames, pseudo-header ordering, and
 # the connection WINDOW_UPDATE delta. OFF by default so the ureq HTTP/1.1

@@ -1,5 +1,13 @@
 // beehiiv.tl — Type declarations for the tallow.beehiiv module
 //
+// LEGAL WARNING: the solving / bypass functions in this module are OFF by
+// default and print a warning when used. Circumventing CAPTCHAs, bot
+// protection or paywalls may violate site terms, the DMCA anti-circumvention
+// provisions (Reddit v. SerpApi, July 2026) and the CFAA; you are responsible.
+// Opt in with TALLOW_ALLOW_CIRCUMVENTION=1, `tallow run --allow-circumvention`
+// or legal.allow_circumvention("I accept responsibility").
+// See docs/compliance/circumvention.md.
+//
 // Beehiiv publication API client. Interfaces with Beehiiv-powered
 // Nuxt 3 sites to extract post metadata, content, and handle auth.
 

@@ -18416,6 +18416,16 @@ impl Interpreter {
                 let rt = get_browser_runtime();
                 if bh.kind == "Page" {
                     self.pump_page_handlers(bh)?;
+                    // Bot-challenge bypass / anti-bot resolution are opt-in and
+                    // print a legal warning (src/browser/compliance.rs).
+                    if let Some(kind) = crate::browser::compliance::classify_page_method(method) {
+                        if let Err(refusal) = crate::browser::compliance::require_circumvention_opt_in(
+                            kind,
+                            &format!("Page.{method}"),
+                        ) {
+                            return Ok(Value::Err(Box::new(Value::String(refusal))));
+                        }
+                    }
                 }
                 match (bh.kind.as_str(), method) {
                     // ── Browser methods ──
@@ -18599,6 +18609,14 @@ impl Interpreter {
                                     }
                                     std::thread::sleep(std::time::Duration::from_millis(500));
                                     waited += 500;
+                                }
+                                // A challenge that never cleared is reported, not
+                                // returned as success (bypass_wordfence does the same).
+                                if waited >= 30_000 {
+                                    return Ok(Value::Err(Box::new(Value::String(
+                                        "navigate_bypass_wordfence: the challenge did not clear within 30 s"
+                                            .to_string(),
+                                    ))));
                                 }
                                 let final_url = rt.block_on(page.url()).unwrap_or_default();
                                 Ok(Value::Ok(Box::new(Value::String(final_url))))
@@ -19882,44 +19900,9 @@ impl Interpreter {
                         }
                     }
 
-                    // ── Wordfence Bypass ──
-                    ("Page", "is_wordfence_challenge") => {
-                        let page = bh
-                            .handle
-                            .downcast_ref::<crate::browser::Page>()
-                            .ok_or_else(|| {
-                                RuntimeError::TypeError("invalid page handle".to_string())
-                            })?;
-                        match rt.block_on(crate::browser::wordfence_bypass::is_wordfence_challenge(page)) {
-                            Ok(is_challenge) => Ok(Value::Ok(Box::new(Value::Bool(is_challenge)))),
-                            Err(e) => Ok(Value::Err(Box::new(Value::String(e.to_string())))),
-                        }
-                    }
-                    ("Page", "bypass_wordfence") => {
-                        let page = bh
-                            .handle
-                            .downcast_ref::<crate::browser::Page>()
-                            .ok_or_else(|| {
-                                RuntimeError::TypeError("invalid page handle".to_string())
-                            })?;
-                        match rt.block_on(crate::browser::wordfence_bypass::bypass_wordfence_challenge(page)) {
-                            Ok(url) => Ok(Value::Ok(Box::new(Value::String(url)))),
-                            Err(e) => Ok(Value::Err(Box::new(Value::String(e.to_string())))),
-                        }
-                    }
-                    ("Page", "navigate_bypass_wordfence") => {
-                        let page = bh
-                            .handle
-                            .downcast_ref::<crate::browser::Page>()
-                            .ok_or_else(|| {
-                                RuntimeError::TypeError("invalid page handle".to_string())
-                            })?;
-                        let url = args.first().map(|v| v.as_string()).unwrap_or_default();
-                        match rt.block_on(crate::browser::wordfence_bypass::navigate_bypass_wordfence(page, &url)) {
-                            Ok(final_url) => Ok(Value::Ok(Box::new(Value::String(final_url)))),
-                            Err(e) => Ok(Value::Err(Box::new(Value::String(e.to_string())))),
-                        }
-                    }
+                    // (The duplicate Wordfence arms that used to sit here, routing to
+                    // crate::browser::wordfence_bypass, were unreachable: the arms above
+                    // match first. rustc reported them as unreachable patterns.)
 
                     // ── WordPress Auth Automation ──
                     ("Page", "wp_extract_rest_nonce") => {

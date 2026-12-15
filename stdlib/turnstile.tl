@@ -1,5 +1,13 @@
 // tallow.turnstile — Cloudflare Turnstile detection and solve chain
 //
+// LEGAL WARNING: the solving / bypass functions in this module are OFF by
+// default and print a warning when used. Circumventing CAPTCHAs, bot
+// protection or paywalls may violate site terms, the DMCA anti-circumvention
+// provisions (Reddit v. SerpApi, July 2026) and the CFAA; you are responsible.
+// Opt in with TALLOW_ALLOW_CIRCUMVENTION=1, `tallow run --allow-circumvention`
+// or legal.allow_circumvention("I accept responsibility").
+// See docs/compliance/circumvention.md.
+//
 // Detects and automatically solves Cloudflare Turnstile challenges using
 // a tiered approach: external solving API, pre-warmed cookie injection,
 // and fresh proxy + stealth profile rotation.

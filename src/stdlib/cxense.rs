@@ -1,5 +1,14 @@
 //! Standard library: `tallow.cxense` — Cxense-metered paywall bypass client.
 //!
+//! **Off by default; legal warning.** The solving / bypass entry points here are
+//! gated by `crate::browser::compliance::require_circumvention_opt_in`: refused
+//! until the run opts in (`TALLOW_ALLOW_CIRCUMVENTION=1`, `tallow run
+//! --allow-circumvention`, or `legal.allow_circumvention("I accept responsibility")`),
+//! and a warning is printed when they run. Circumventing CAPTCHAs, bot protection
+//! or paywalls may violate site terms, the DMCA anti-circumvention provisions
+//! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
+//! `docs/compliance/circumvention.md`.
+//!
 //! Cxense (Piano) meters news paywalls (WSJ, Barron's, MarketWatch, The Atlantic,
 //! The New Yorker, Foreign Policy, etc.) with a CLIENT-SIDE meter: the full
 //! article is already in the served HTML, but Cxense JS (cdn.cxense.com) gates it

@@ -1,5 +1,14 @@
 //! Slider CAPTCHA trajectory generation for Chinese anti-bot systems.
 //!
+//! **Off by default; legal warning.** The solving / bypass entry points here are
+//! gated by `crate::browser::compliance::require_circumvention_opt_in`: refused
+//! until the run opts in (`TALLOW_ALLOW_CIRCUMVENTION=1`, `tallow run
+//! --allow-circumvention`, or `legal.allow_circumvention("I accept responsibility")`),
+//! and a warning is printed when they run. Circumventing CAPTCHAs, bot protection
+//! or paywalls may violate site terms, the DMCA anti-circumvention provisions
+//! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
+//! `docs/compliance/circumvention.md`.
+//!
 //! Generates human-like mouse trajectories that pass behavioral analysis
 //! from Alibaba (Taobao/Tmall), Tencent (QQ/WeChat), JD.com, and NetEase
 //! slider CAPTCHA systems.
@@ -601,6 +610,11 @@ pub async fn solve_slider_with_cdp(
     target_x: f64,
     speed: SliderSpeed,
 ) -> Result<SliderTrajectory, BrowserError> {
+    super::compliance::require_circumvention_opt_in(
+        super::compliance::Circumvention::CaptchaSolving,
+        "slider_captcha::solve_slider_with_cdp",
+    )
+    .map_err(BrowserError::CaptchaError)?;
     let config = SliderConfig {
         start_x,
         start_y,
