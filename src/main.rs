@@ -383,6 +383,8 @@ enum Command {
 
         /// Refuse the interpreter fallback: exit non-zero when the native
         /// build is unavailable instead of silently interpreting the program.
+        /// `TALLOW_REQUIRE_NATIVE=1` in the environment makes this the default
+        /// (unless --interpret or --backend is given).
         /// (The one-line engine marker is printed to stderr either way and is
         /// never suppressed by -q — see E-2-02 §5.)
         #[arg(long)]
@@ -11054,6 +11056,21 @@ fn real_main() -> anyhow::Result<()> {
                     sandbox,
                     ..
                 } => {
+                    // PAR-5: `TALLOW_REQUIRE_NATIVE=1` makes --require-native the
+                    // default for every `tallow run` that did not explicitly ask
+                    // for the interpreter or a JIT backend. A failed native build
+                    // used to fall back to the interpreter and still exit 0 —
+                    // the notice was on stderr only — so a script meant to
+                    // measure the compiler could pass without ever running it.
+                    // CI and measurement scripts set this; interactive use keeps
+                    // the documented fallback.
+                    let require_native_env = matches!(
+                        std::env::var("TALLOW_REQUIRE_NATIVE").as_deref(),
+                        Ok("1") | Ok("true") | Ok("yes")
+                    );
+                    let require_native_effective =
+                        *require_native || (require_native_env && !*interpret && backend.is_empty());
+                    let require_native = &require_native_effective;
                     // ── Cranelift JIT tier ────────────────────────────────────────────
                     // Deliberately BEFORE the native path: the whole value is skipping its
                     // compile+link. src/codegen_cranelift.rs has existed and been tested

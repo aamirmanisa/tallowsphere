@@ -466,12 +466,11 @@ fn connection_refused_measured_values() {
         "interp refused print moved: {:?}",
         interp_print.stdout
     );
-    // UPDATED 2026-10-31 after the egress-register merge (86d44a5): the compiled
-    // plane no longer returns -1/(null) with exit 0 for a transport failure. The
-    // null handle now goes through tallow_check_string, so the program aborts with
-    // `runtime error: fetch: io: Connection refused (os error 111)` and exit 1.
-    // Loud instead of silent — still not parity, because the interpreter returns
-    // the Err as a value (measured above, exit 0).
+    // UPDATED for PAR-3 (decision recorded in docs/egress-gate-open-defects.md,
+    // Defect 2): the compiled plane returns the same `Err` value as the
+    // interpreter. This program reads `r.status` off that Err, which is a loud
+    // runtime error on both planes (exit 1, the message names the Err), so the
+    // assertions below still hold for the native plane.
     assert_ne!(
         native_fields.code, 0,
         "native plane exited 0 on a refused connection: \n{}{}",
@@ -609,7 +608,9 @@ fn http_get_500_planes_agree() {
     assert_eq!(interp.stdout, native.stdout);
 }
 
-#[ignore = "DISAGREE: interp Err(connection refused) vs native status=-1 body=(null)"]
+/// PAR-3 (decided): a refused connection is an `Err` value on both planes.
+/// Reading it as a response (`r.status`) is a loud runtime error on both —
+/// exit 1, nothing printed.
 #[test]
 fn connection_refused_planes_agree() {
     let prog = write_prog("fields", &fields_program());
@@ -617,8 +618,31 @@ fn connection_refused_planes_agree() {
     let interp = run(&prog, &["--interpret"], "GET", &url);
     let native = run(&prog, &["--require-native"], "GET", &url);
     let _ = std::fs::remove_file(&prog);
+    assert_native_ran(&native);
     assert_eq!(interp.code, native.code);
+    assert_eq!(interp.code, 1);
     assert_eq!(interp.stdout, native.stdout);
+}
+
+/// PAR-3: printing the result shows the same `Err("http.get: …")` value on
+/// both planes, and the program continues (exit 0) — the native plane used
+/// to abort here.
+#[test]
+fn connection_refused_print_planes_agree() {
+    let prog = write_prog("print", &print_program());
+    let url = closed_url();
+    for method in ["GET", "POST"] {
+        let interp = run(&prog, &["--interpret"], method, &url);
+        let native = run(&prog, &["--require-native"], method, &url);
+        assert_native_ran(&native);
+        assert_eq!(interp.code, 0, "{method}: {}", interp.stderr);
+        assert_eq!(native.code, 0, "{method}: {}", native.stderr);
+        assert_eq!(interp.stdout, native.stdout, "{method}");
+        let prefix = format!("Err(\"http.{}: ", method.to_lowercase());
+        assert!(native.stdout.starts_with(&prefix), "{method}: {:?}", native.stdout);
+        assert!(native.stdout.contains("Connection refused"), "{:?}", native.stdout);
+    }
+    let _ = std::fs::remove_file(&prog);
 }
 
 #[ignore = "DISAGREE: interp Err(\"http.post: http status: 404\") vs native status=-1 body=(null); native POST /ok is also null"]
