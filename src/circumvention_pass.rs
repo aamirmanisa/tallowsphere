@@ -121,6 +121,25 @@ fn main() {
     }
 
     #[test]
+    fn plain_read_helpers_in_bypass_modules_do_not_warn() {
+        let d = diags(
+            r#"
+fn main() {
+    let a = wordpress.get_posts("https://example.org/")
+    let b = wordpress.get_sitemap("https://example.org/")
+    let c = cxense.extract_jsonld("https://example.org/a")
+    let m = cxense.referrer_map()
+    let t = medium.get_twitter_card("https://example.org/p")
+    let r = cxense.get_with_referrer("https://example.org/a", "drudge")
+}
+"#,
+        );
+        let msgs: Vec<String> = d.items.iter().map(|x| format!("{x:?}")).collect();
+        assert_eq!(d.warning_count(), 1, "only the referrer-spoofing call warns: {msgs:#?}");
+        assert!(msgs.join("\n").contains("cxense.get_with_referrer"), "{msgs:#?}");
+    }
+
+    #[test]
     fn warns_on_page_bypass_methods() {
         let d = diags(
             r#"

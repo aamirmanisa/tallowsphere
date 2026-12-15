@@ -7,6 +7,8 @@
 // Opt in with TALLOW_ALLOW_CIRCUMVENTION=1, `tallow run --allow-circumvention`
 // or legal.allow_circumvention("I accept responsibility").
 // See docs/compliance/circumvention.md.
+// Gated: get_article, get_with_referrer, reset_meter. Not gated: extract_jsonld,
+// referrer_map.
 //
 // Cxense (Piano) meters news paywalls client-side: the full article IS in the
 // served HTML but Cxense JS (cdn.cxense.com) gates it with a CSS overlay after a

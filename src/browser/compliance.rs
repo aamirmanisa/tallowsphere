@@ -450,8 +450,20 @@ pub fn require_circumvention_opt_in(kind: Circumvention, surface: &str) -> Resul
 pub fn classify_stdlib_call(module: &str, function: &str) -> Option<Circumvention> {
     use Circumvention::*;
     match (module, function) {
-        // Modules whose stated purpose is paywall bypass (see their module docs).
-        ("medium", _) | ("cxense", _) | ("wordpress", _) => Some(PaywallBypass),
+        // Paywall bypass: only the functions that defeat a meter or overlay.
+        // Plain reads of what a site serves to everyone (Medium's GraphQL /
+        // Twitter-card meta / Jina reader, Cxense JSON-LD, every wordpress.*
+        // REST/RSS/sitemap helper) are ordinary scraping and stay ungated.
+        (
+            "medium",
+            // referrer spoofing, meter reset, CSS-overlay extraction, bypass
+            // proxies (freedium) and cached copies fetched because they skip
+            // the paywall; get_article chains all of them.
+            "get_article" | "get_with_twitter_referrer" | "reset_meter" | "get_metered_content"
+            | "get_by_freedium" | "get_cached",
+        ) => Some(PaywallBypass),
+        // whitelisted-referrer spoofing and meter-cookie reset
+        ("cxense", "get_article" | "get_with_referrer" | "reset_meter") => Some(PaywallBypass),
         ("substack", "cookie_bypass_info") => Some(PaywallBypass),
         // JWT injection / premium content without a subscription.
         ("beehiiv", "set_jwt" | "get_premium_posts") => Some(PaywallBypass),
@@ -476,6 +488,62 @@ pub fn classify_page_method(method: &str) -> Option<Circumvention> {
 #[cfg(test)]
 mod circumvention_tests {
     use super::*;
+
+    /// Only the actual bypass functions are gated; the plain-read helpers in the
+    /// same modules run without an opt-in. Every dispatch name is listed so a new
+    /// function has to be classified on purpose.
+    #[test]
+    fn only_bypass_functions_in_medium_cxense_wordpress_are_gated() {
+        let gated = [
+            ("medium", "get_article"),
+            ("medium", "get_with_twitter_referrer"),
+            ("medium", "reset_meter"),
+            ("medium", "get_metered_content"),
+            ("medium", "get_by_freedium"),
+            ("medium", "get_cached"),
+            ("cxense", "get_article"),
+            ("cxense", "get_with_referrer"),
+            ("cxense", "reset_meter"),
+        ];
+        let ungated = [
+            ("medium", "get_by_graphql"),
+            ("medium", "get_twitter_card"),
+            ("medium", "get_by_jina"),
+            ("cxense", "extract_jsonld"),
+            ("cxense", "referrer_map"),
+            ("wordpress", "discover"),
+            ("wordpress", "get_posts"),
+            ("wordpress", "get_post"),
+            ("wordpress", "get_rss"),
+            ("wordpress", "detect_plugins"),
+            ("wordpress", "get_sitemap"),
+        ];
+        for (m, f) in gated {
+            assert_eq!(classify_stdlib_call(m, f), Some(Circumvention::PaywallBypass), "{m}.{f} must be gated");
+        }
+        for (m, f) in ungated {
+            assert_eq!(classify_stdlib_call(m, f), None, "{m}.{f} is a plain read and must not be gated");
+        }
+        // Every name each module dispatches is in exactly one of the lists above.
+        for (m, names) in [
+            ("medium", crate::stdlib::medium::FUNCTIONS),
+            ("cxense", crate::stdlib::cxense::FUNCTIONS),
+            ("wordpress", crate::stdlib::wordpress::FUNCTIONS),
+        ] {
+            for f in names {
+                // the list mirrors dispatch (empty args fail argument checks
+                // before any request, so this makes no network call)
+                let dispatched = match m {
+                    "medium" => crate::stdlib::medium::dispatch(f, vec![]),
+                    "cxense" => crate::stdlib::cxense::dispatch(f, vec![]),
+                    _ => crate::stdlib::wordpress::dispatch(f, vec![]),
+                };
+                assert!(dispatched.is_some(), "{m}::FUNCTIONS lists {f} but dispatch does not answer it");
+                let listed = gated.iter().chain(ungated.iter()).any(|&(gm, gf)| gm == m && gf == *f);
+                assert!(listed, "{m}.{f} is dispatched but not classified in this test");
+            }
+        }
+    }
 
     // One test owns the process-global flag so parallel tests cannot race it.
     #[test]

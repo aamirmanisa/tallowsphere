@@ -2,7 +2,7 @@
 //!
 //! CAPTCHA-solving / bot-challenge / paywall-bypass surfaces are refused until
 //! the run opts in, print a legal warning when they do run, and `tallow check`
-//! warns (W0960) at the call site. The probe is `cxense.referrer_map()`: a
+//! warns (W0960) at the call site. The probe is `cxense.reset_meter()`: a
 //! gated module (paywall bypass) whose function is pure, so no request is ever
 //! made and no third-party site is touched.
 
@@ -10,7 +10,7 @@ use std::process::Command;
 
 const PROGRAM: &str = r#"@legal(basis: .research, purpose: "circumvention gate test", personal_data: false)
 fn main() {
-    let m = cxense.referrer_map()
+    let m = cxense.reset_meter()
     print("RAN")
 }
 "#;
@@ -18,7 +18,7 @@ fn main() {
 const ACK_PROGRAM: &str = r#"@legal(basis: .research, purpose: "circumvention gate test", personal_data: false)
 fn main() {
     let w = legal.allow_circumvention("I accept responsibility")
-    let m = cxense.referrer_map()
+    let m = cxense.reset_meter()
     print("RAN")
 }
 "#;
@@ -50,7 +50,7 @@ fn refused_by_default_with_the_legal_warning() {
     let (_ok, text) = tallow(&["run", "--interpret"], &p, false);
     let _ = std::fs::remove_file(&p);
     assert!(!text.contains("RAN"), "a gated call ran without an opt-in:\n{text}");
-    assert!(text.contains("cxense.referrer_map") && text.contains("OFF by default"), "{text}");
+    assert!(text.contains("cxense.reset_meter") && text.contains("OFF by default"), "{text}");
     assert!(text.contains("Reddit v. SerpApi") && text.contains("CFAA"), "{text}");
     assert!(text.contains("TALLOW_ALLOW_CIRCUMVENTION"), "refusal must say how to opt in:\n{text}");
 
@@ -85,5 +85,24 @@ fn check_warns_w0960_at_the_call_site() {
     let p = write("check", PROGRAM);
     let (_ok, text) = tallow(&["check"], &p, false);
     let _ = std::fs::remove_file(&p);
-    assert!(text.contains("W0960") && text.contains("cxense.referrer_map"), "{text}");
+    assert!(text.contains("W0960") && text.contains("cxense.reset_meter"), "{text}");
+}
+
+/// The narrowing: plain-read helpers in the same modules run with no opt-in and
+/// no W0960. The probe is the pure `cxense.referrer_map()` (no request).
+#[test]
+fn plain_read_helpers_run_without_opt_in_or_warning() {
+    let src = r#"@legal(basis: .research, purpose: "circumvention gate test", personal_data: false)
+fn main() {
+    let m = cxense.referrer_map()
+    print("RAN")
+}
+"#;
+    let p = write("helper", src);
+    let (ok, text) = tallow(&["run", "--interpret"], &p, false);
+    assert!(ok && text.contains("RAN"), "an ungated helper was refused:\n{text}");
+    assert!(!text.contains("W0960") && !text.contains("WARNING"), "an ungated helper warned:\n{text}");
+    let (_ok, text) = tallow(&["check"], &p, false);
+    let _ = std::fs::remove_file(&p);
+    assert!(!text.contains("W0960"), "tallow check warned on an ungated helper:\n{text}");
 }

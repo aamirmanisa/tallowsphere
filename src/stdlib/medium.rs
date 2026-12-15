@@ -9,6 +9,11 @@
 //! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
 //! `docs/compliance/circumvention.md`.
 //!
+//! Gated: `get_article`, `get_with_twitter_referrer`, `reset_meter`,
+//! `get_metered_content`, `get_by_freedium`, `get_cached`. Not gated (plain
+//! reads of what Medium serves to everyone): `get_by_graphql`,
+//! `get_twitter_card`, `get_by_jina`.
+//!
 //! Medium uses a metered paywall: N free articles/month tracked via cookies
 //! (uid, sid, ob). After the limit, premium articles show a truncated preview.
 //!
@@ -35,6 +40,10 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 });
 
 // ─── Dispatch ────────────────────────────────────────────────────
+
+/// Every function name `dispatch` answers (the circumvention classification
+/// test in `browser::compliance` checks each one is classified on purpose).
+pub const FUNCTIONS: &[&str] = &["get_article", "get_by_graphql", "get_cached", "get_by_freedium", "get_twitter_card", "get_by_jina", "reset_meter", "get_with_twitter_referrer", "get_metered_content"];
 
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {

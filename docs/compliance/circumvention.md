@@ -19,8 +19,11 @@ needs an explicit opt-in and prints a legal warning.
 | CAPTCHA solving | `slider_captcha::solve_slider_with_cdp` (Rust) | `src/browser/slider_captcha.rs` |
 | bot-protection bypass | `Page.bypass_wordfence`, `Page.navigate_bypass_wordfence`, `wordfence_bypass::*` (Rust) | `src/interp.rs`, `src/browser/wordfence_bypass.rs` |
 | bot-protection bypass | `Page.resolve_antibot`, `browser.resolve_antibot` (interpreter and native) | `src/interp.rs`, `src/stdlib/browser.rs`, `src/runtime/browser.rs` |
-| paywall / access-control bypass | `medium.*`, `cxense.*`, `wordpress.*` (whole modules: that is their stated purpose) | `src/stdlib/{medium,cxense,wordpress}.rs` |
+| paywall / access-control bypass | `medium.get_article`, `medium.get_with_twitter_referrer`, `medium.reset_meter`, `medium.get_metered_content`, `medium.get_by_freedium`, `medium.get_cached` (referrer spoofing, meter reset, overlay extraction, bypass proxies and cached copies) | `src/stdlib/medium.rs` |
+| paywall / access-control bypass | `cxense.get_article`, `cxense.get_with_referrer`, `cxense.reset_meter` (whitelisted-referrer spoofing, meter-cookie reset) | `src/stdlib/cxense.rs` |
 | paywall / access-control bypass | `substack.cookie_bypass_info`, `beehiiv.set_jwt`, `beehiiv.get_premium_posts` | `src/stdlib/{substack,beehiiv}.rs` |
+
+**Not gated: plain reads.** These run without an opt-in: `medium.get_by_graphql`, `medium.get_twitter_card`, `medium.get_by_jina`, `cxense.extract_jsonld` (now one plain GET with no spoofed referrer or Googlebot identity), `cxense.referrer_map`, and all of `wordpress.*` (REST API, RSS, sitemap and plugin detection, which now identify as Tallow instead of Googlebot). They fetch what the site serves to any anonymous client. Site terms and the egress scope check still apply. The `browser::compliance` test `only_bypass_functions_in_medium_cxense_wordpress_are_gated` lists every function in these modules, so a new one has to be classified on purpose.
 
 **Not gated:** detection, such as `captcha.detect`/`classify`/`is_blocked`,
 `Page.is_wordfence_challenge` and `Page.detect_captcha`. Knowing you hit a
