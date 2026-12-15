@@ -3334,7 +3334,8 @@ fn crypto_hsm_sign(args: &[Value]) -> StdlibResult {
 
 /// Hsm.encrypt(session_id, data, key?) -- AES-CBC-PAD under a token AES key
 /// named by CKA_ID (hex) or CKA_LABEL (optional only when exactly one AES
-/// encryption key exists on the token).
+/// encryption key exists on the token). The returned ciphertext is the hex of
+/// IV (16 bytes) || AES-CBC-PAD(data).
 fn crypto_hsm_encrypt(args: &[Value]) -> StdlibResult {
     use cryptoki::object::{Attribute, KeyType, ObjectClass};
     let session_id = match args.first() {
@@ -3372,11 +3373,20 @@ fn crypto_hsm_encrypt(args: &[Value]) -> StdlibResult {
         .map_err(|e| format!("crypto.hsm_encrypt: C_Encrypt: {e}"))?;
     drop(session);
     drop(pkcs11);
+    // The random IV is required to decrypt. It used to be generated and then
+    // dropped, so nothing this call produced could ever be decrypted. The
+    // ciphertext is now IV || C (the usual CBC framing), and the IV is also
+    // reported on its own.
+    let mut framed = Vec::with_capacity(iv.len() + ct.len());
+    framed.extend_from_slice(&iv);
+    framed.extend_from_slice(&ct);
     Ok(Value::Struct {
         name: "EncryptedData".into(),
         fields: vec![
-            ("ciphertext".into(), Value::String(hex_encode(&ct))),
+            ("ciphertext".into(), Value::String(hex_encode(&framed))),
+            ("iv".into(), Value::String(hex_encode(&iv))),
             ("algo".into(), Value::String("pkcs11-aes-cbc-pad".into())),
+            ("format".into(), Value::String("iv||ciphertext".into())),
             ("session_id".into(), Value::String(session_id)),
         ],
     })
@@ -12875,6 +12885,62 @@ mod tests {
             );
         }
         crypto_hsm_destroy_key(&[Value::String(sid), Value::String(id)]).expect("cleanup");
+    }
+
+    #[test]
+    fn hsm_encrypt_output_carries_its_iv_and_decrypts() {
+        if !softhsm_enabled() {
+            return;
+        }
+        use cryptoki::object::Attribute;
+        let sid = hsm_test_session();
+        let key = crypto_hsm_import_key(&[
+            Value::String(sid.clone()),
+            Value::String("22".repeat(32)),
+            Value::String("AES".into()),
+            Value::String("audit-encrypt-iv".into()),
+        ])
+        .expect("import AES key");
+        let key_id = hsm_field(&key, "id");
+        let plaintext = "attack at dawn, then again at dusk";
+        let out = crypto_hsm_encrypt(&[
+            Value::String(sid.clone()),
+            Value::String(plaintext.into()),
+            Value::String(key_id.clone()),
+        ])
+        .expect("encrypt");
+        let framed = super::hex_decode(&hsm_field(&out, "ciphertext")).unwrap();
+        let iv = super::hex_decode(&hsm_field(&out, "iv")).unwrap();
+        assert_eq!(iv.len(), 16);
+        assert_eq!(&framed[..16], iv.as_slice(), "ciphertext must start with the IV");
+        assert_eq!((framed.len() - 16) % 16, 0);
+
+        // Decrypt on the token with the IV taken from the output.
+        let slot_id = super::hsm_session_slot("t", &sid).unwrap();
+        let recovered = {
+            let (pkcs11, slot, _m, _g) = super::hsm_open(Some(slot_id)).unwrap();
+            let session = pkcs11.open_rw_session(slot).unwrap();
+            super::hsm_login(&session).unwrap();
+            let h = session
+                .find_objects(&[Attribute::Id(super::hex_decode(&key_id).unwrap())])
+                .unwrap();
+            assert_eq!(h.len(), 1);
+            let iv16: [u8; 16] = framed[..16].try_into().unwrap();
+            session
+                .decrypt(&Mechanism::AesCbcPad(iv16), h[0], &framed[16..])
+                .expect("C_Decrypt with the reported IV")
+        };
+        assert_eq!(recovered, plaintext.as_bytes());
+
+        // Two encryptions of the same plaintext use different IVs.
+        let again = crypto_hsm_encrypt(&[
+            Value::String(sid.clone()),
+            Value::String(plaintext.into()),
+            Value::String(key_id.clone()),
+        ])
+        .expect("encrypt again");
+        assert_ne!(hsm_field(&again, "iv"), hsm_field(&out, "iv"));
+        crypto_hsm_destroy_key(&[Value::String(sid), Value::String(key_id)]).expect("cleanup");
     }
 
     #[test]
