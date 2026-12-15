@@ -17,8 +17,16 @@ use super::{cstr_to_str, set_last_error, string_to_cstr};
 /// Open a SQLite database. `dsn` may be a file path or `:memory:`.
 /// Returns an opaque connection handle, or null on error.
 /// The caller must free the handle with `tallow_db_close`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_db_connect(dsn: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_db_connect(dsn: *const c_char) -> *mut c_void {
     let dsn_str = match unsafe { cstr_to_str(dsn) } {
         Some(s) => s,
         None => {
@@ -43,8 +51,16 @@ pub extern "C" fn tallow_db_connect(dsn: *const c_char) -> *mut c_void {
 /// Run a SQL query and return the result set as a JSON array of row objects,
 /// e.g. `[{"id":1,"name":"alice"}, ...]` (values: null / number / string).
 /// Returns a heap C string; free with `tallow_free_string`. Null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_db_query(conn: *mut c_void, sql: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_db_query(conn: *mut c_void, sql: *const c_char) -> *mut c_char {
     let sql_str = match unsafe { cstr_to_str(sql) } {
         Some(s) => s,
         None => {
@@ -66,8 +82,16 @@ pub extern "C" fn tallow_db_query(conn: *mut c_void, sql: *const c_char) -> *mut
 
 /// Execute a non-query SQL statement. Returns the number of affected rows,
 /// or -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_db_execute(conn: *mut c_void, sql: *const c_char) -> i64 {
+pub unsafe extern "C" fn tallow_db_execute(conn: *mut c_void, sql: *const c_char) -> i64 {
     let sql_str = match unsafe { cstr_to_str(sql) } {
         Some(s) => s,
         None => {
@@ -89,8 +113,16 @@ pub extern "C" fn tallow_db_execute(conn: *mut c_void, sql: *const c_char) -> i6
 
 /// Close a connection previously returned by `tallow_db_connect`.
 /// Safe to call with null. The handle must not be used afterwards.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_db_close(conn: *mut c_void) {
+pub unsafe extern "C" fn tallow_db_close(conn: *mut c_void) {
     if !conn.is_null() {
         unsafe {
             drop(Box::from_raw(conn as *mut rusqlite::Connection));
@@ -149,30 +181,30 @@ mod tests {
     #[test]
     fn db_roundtrip_via_ffi() {
         let dsn = CString::new(":memory:").unwrap();
-        let conn = tallow_db_connect(dsn.as_ptr());
+        let conn = unsafe { tallow_db_connect(dsn.as_ptr()) };
         assert!(!conn.is_null());
 
         let create = CString::new("CREATE TABLE t (id INTEGER, name TEXT)").unwrap();
-        assert_eq!(tallow_db_execute(conn, create.as_ptr()), 0);
+        assert_eq!(unsafe { tallow_db_execute(conn, create.as_ptr()) }, 0);
 
         let insert = CString::new("INSERT INTO t (id, name) VALUES (1, 'alice')").unwrap();
-        assert_eq!(tallow_db_execute(conn, insert.as_ptr()), 1);
+        assert_eq!(unsafe { tallow_db_execute(conn, insert.as_ptr()) }, 1);
 
         let q = CString::new("SELECT id, name FROM t").unwrap();
-        let json = tallow_db_query(conn, q.as_ptr());
+        let json = unsafe { tallow_db_query(conn, q.as_ptr()) };
         assert!(!json.is_null());
         let text = unsafe { std::ffi::CStr::from_ptr(json).to_str().unwrap() };
         assert!(text.contains("alice"), "query result missing row: {text}");
         unsafe { super::super::tallow_free_string(json) };
 
-        tallow_db_close(conn);
-        tallow_db_close(std::ptr::null_mut()); // null-safe
+        unsafe { tallow_db_close(conn) };
+        unsafe { tallow_db_close(std::ptr::null_mut()) }; // null-safe
     }
 
     #[test]
     fn db_connect_bad_path_fails_honestly() {
         let dsn = CString::new("/nonexistent/dir/that/cannot/exist/x.db").unwrap();
-        let conn = tallow_db_connect(dsn.as_ptr());
+        let conn = unsafe { tallow_db_connect(dsn.as_ptr()) };
         assert!(conn.is_null());
     }
 }

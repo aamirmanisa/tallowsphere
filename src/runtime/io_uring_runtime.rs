@@ -229,8 +229,16 @@ use std::ffi::c_char;
 /// Binary content is rejected with an explicit error — the codegen string
 /// model is C-string based, and silently truncating at a NUL would corrupt
 /// the data.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_iouring_read_file(path: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_iouring_read_file(path: *const c_char) -> *mut c_char {
     let path_str = match unsafe { super::cstr_to_str(path) } {
         Some(s) => s,
         None => {
@@ -260,8 +268,16 @@ pub extern "C" fn tallow_iouring_read_file(path: *const c_char) -> *mut c_char {
 /// Write `data_len` bytes of `data` to `path` through the io_uring/tokio
 /// backend (creates/truncates the file). Returns 0 on success, -1 on error
 /// (check `tallow_last_error`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_iouring_write_file(
+pub unsafe extern "C" fn tallow_iouring_write_file(
     path: *const c_char,
     data: *const c_char,
     data_len: i64,

@@ -93,8 +93,16 @@ pub(crate) fn string_array(items: Vec<String>) -> *mut c_void {
 // ── Document ─────────────────────────────────────────────────────────────
 
 /// `html.parse(input)` -> document handle. Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_parse(html: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_html_parse(html: *const c_char) -> *mut c_void {
     let h = match unsafe { cstr_to_str(html) } {
         Some(s) => s,
         None => {
@@ -106,13 +114,28 @@ pub extern "C" fn tallow_html_parse(html: *const c_char) -> *mut c_void {
 }
 
 /// `html.parse_bytes(input)` -> document handle (input treated as UTF-8 lossy).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_parse_bytes(bytes: *const c_char) -> *mut c_void {
-    tallow_html_parse(bytes)
+pub unsafe extern "C" fn tallow_html_parse_bytes(bytes: *const c_char) -> *mut c_void {
+    unsafe { tallow_html_parse(bytes) }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_doc_free(doc: *mut c_void) {
+pub unsafe extern "C" fn tallow_html_doc_free(doc: *mut c_void) {
     if !doc.is_null() {
         unsafe {
             drop(Box::from_raw(doc as *mut HtmlDocBox));
@@ -121,8 +144,16 @@ pub extern "C" fn tallow_html_doc_free(doc: *mut c_void) {
 }
 
 /// `doc.select(selector)` -> array handle of elements (never null; empty on no match).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_doc_select(doc: *mut c_void, selector: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_html_doc_select(doc: *mut c_void, selector: *const c_char) -> *mut c_void {
     if doc.is_null() {
         set_last_error("html.select: null document handle".to_string());
         return std::ptr::null_mut();
@@ -142,8 +173,16 @@ pub extern "C" fn tallow_html_doc_select(doc: *mut c_void, selector: *const c_ch
 }
 
 /// `doc.select_one(selector)` -> element handle, or null when nothing matches.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_doc_select_one(
+pub unsafe extern "C" fn tallow_html_doc_select_one(
     doc: *mut c_void,
     selector: *const c_char,
 ) -> *mut c_void {
@@ -169,8 +208,16 @@ pub extern "C" fn tallow_html_doc_select_one(
 }
 
 /// `doc.text()` -> all text nodes of the document, tags stripped.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_doc_text(doc: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_doc_text(doc: *mut c_void) -> *mut c_char {
     if doc.is_null() {
         set_last_error("html.text: null document handle".to_string());
         return std::ptr::null_mut();
@@ -181,8 +228,16 @@ pub extern "C" fn tallow_html_doc_text(doc: *mut c_void) -> *mut c_char {
 }
 
 /// `doc.title()` -> contents of `<title>`, or the empty string.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_doc_title(doc: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_doc_title(doc: *mut c_void) -> *mut c_char {
     if doc.is_null() {
         set_last_error("html.title: null document handle".to_string());
         return std::ptr::null_mut();
@@ -200,8 +255,16 @@ pub extern "C" fn tallow_html_doc_title(doc: *mut c_void) -> *mut c_char {
 }
 
 /// `doc.links()` -> array handle of href strings, in document order.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_doc_links(doc: *mut c_void) -> *mut c_void {
+pub unsafe extern "C" fn tallow_html_doc_links(doc: *mut c_void) -> *mut c_void {
     if doc.is_null() {
         set_last_error("html.links: null document handle".to_string());
         return std::ptr::null_mut();
@@ -220,8 +283,15 @@ pub extern "C" fn tallow_html_doc_links(doc: *mut c_void) -> *mut c_void {
 
 // ── Element ──────────────────────────────────────────────────────────────
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_free(el: *mut c_void) {
+pub unsafe extern "C" fn tallow_html_el_free(el: *mut c_void) {
     if !el.is_null() {
         unsafe {
             drop(Box::from_raw(el as *mut HtmlElementBox));
@@ -231,8 +301,16 @@ pub extern "C" fn tallow_html_el_free(el: *mut c_void) {
 
 /// Free a NATIVE-layout array produced by `tallow_html_*` (elements OR
 /// strings). `is_string_array` selects which element type to drop.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_array_free(arr: *mut c_void, is_string_array: i32) {
+pub unsafe extern "C" fn tallow_html_array_free(arr: *mut c_void, is_string_array: i32) {
     if arr.is_null() {
         return;
     }
@@ -255,8 +333,15 @@ pub extern "C" fn tallow_html_array_free(arr: *mut c_void, is_string_array: i32)
     drop(slots);
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_text(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_el_text(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         return string_to_cstr("");
     }
@@ -264,8 +349,15 @@ pub extern "C" fn tallow_html_el_text(el: *mut c_void) -> *mut c_char {
     string_to_cstr(&el_ref.text)
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_tag_name(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_el_tag_name(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         return string_to_cstr("");
     }
@@ -273,8 +365,15 @@ pub extern "C" fn tallow_html_el_tag_name(el: *mut c_void) -> *mut c_char {
     string_to_cstr(&el_ref.tag)
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_inner_html(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_el_inner_html(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         return string_to_cstr("");
     }
@@ -282,8 +381,15 @@ pub extern "C" fn tallow_html_el_inner_html(el: *mut c_void) -> *mut c_char {
     string_to_cstr(&el_ref.inner_html)
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_outer_html(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_el_outer_html(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         return string_to_cstr("");
     }
@@ -292,8 +398,16 @@ pub extern "C" fn tallow_html_el_outer_html(el: *mut c_void) -> *mut c_char {
 }
 
 /// `el.attr(name)` / `el.attribute(name)` -> attribute value, or the empty string.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_attribute(el: *mut c_void, name: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_el_attribute(el: *mut c_void, name: *const c_char) -> *mut c_char {
     if el.is_null() {
         return std::ptr::null_mut();
     }
@@ -315,8 +429,16 @@ pub extern "C" fn tallow_html_el_attribute(el: *mut c_void, name: *const c_char)
 /// how the compiled value model represents the interpreter's `nil` (codegen
 /// renders a NULL string as `nil`), so an absent id prints exactly like the
 /// interpreter. A present-but-empty `id=""` stays an empty string.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_id(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_html_el_id(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         return std::ptr::null_mut();
     }
@@ -328,8 +450,16 @@ pub extern "C" fn tallow_html_el_id(el: *mut c_void) -> *mut c_char {
 }
 
 /// `el.has_attr(name)` -> 1/0 (the i64 the emitted code narrows to a bool).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_has_attr(el: *mut c_void, name: *const c_char) -> i64 {
+pub unsafe extern "C" fn tallow_html_el_has_attr(el: *mut c_void, name: *const c_char) -> i64 {
     if el.is_null() {
         return 0;
     }
@@ -343,8 +473,16 @@ pub extern "C" fn tallow_html_el_has_attr(el: *mut c_void, name: *const c_char) 
 
 /// `el.classes()` -> native array of the `class` attribute's tokens, in order.
 /// Mirrors `element_classes`: an element with no `class` yields an empty array.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_classes(el: *mut c_void) -> *mut c_void {
+pub unsafe extern "C" fn tallow_html_el_classes(el: *mut c_void) -> *mut c_void {
     if el.is_null() {
         return string_array(Vec::new());
     }
@@ -361,8 +499,16 @@ pub extern "C" fn tallow_html_el_classes(el: *mut c_void) -> *mut c_void {
 /// `el.children()` -> native array of child ELEMENTS, mirroring
 /// `element_children`: the element's own HTML is re-parsed as a fragment (the
 /// handle holds no document borrow) and its element children are materialised.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_html_el_children(el: *mut c_void) -> *mut c_void {
+pub unsafe extern "C" fn tallow_html_el_children(el: *mut c_void) -> *mut c_void {
     if el.is_null() {
         return string_array(Vec::new());
     }
@@ -386,8 +532,16 @@ fn first_content_element(fragment: &Html) -> Option<scraper::ElementRef<'_>> {
 // ── Extract ──────────────────────────────────────────────────────────────
 
 /// `Extract.pattern(html, pattern)` -> array handle of capture-group matches.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_extract_pattern(html: *const c_char, pattern: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_extract_pattern(html: *const c_char, pattern: *const c_char) -> *mut c_void {
     let h = match unsafe { cstr_to_str(html) } {
         Some(s) => s,
         None => {
@@ -433,8 +587,16 @@ pub extern "C" fn tallow_extract_pattern(html: *const c_char, pattern: *const c_
 /// would print pointers as numbers, and `Map`'s value slots are strings. So a
 /// multi-valued extraction fails closed with the field named — the caller gets
 /// a message, not a wrong value. `Extract.pattern` is the multi-valued API.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_extract_schema(
+pub unsafe extern "C" fn tallow_extract_schema(
     html: *const c_char,
     schema_name: *const c_char,
 ) -> *mut i64 {
@@ -509,10 +671,10 @@ mod tests {
     /// Read the NATIVE array layout these FFI functions return:
     /// `[count: i64][elem0: i64]...` (see `native_array`).
     unsafe fn nat_len(arr: *mut c_void) -> i64 {
-        *(arr as *const i64)
+        unsafe { *(arr as *const i64) }
     }
     unsafe fn nat_get(arr: *mut c_void, i: usize) -> *mut c_void {
-        *((arr as *const i64).add(i + 1)) as *mut c_void
+        (unsafe { *((arr as *const i64).add(i + 1)) }) as *mut c_void
     }
 
     fn sel(s: &str) -> *mut c_char {
@@ -522,44 +684,44 @@ mod tests {
     #[test]
     fn parse_and_select_one_roundtrip() {
         let html = sel("<html><head><title>Hello World</title></head><body><h1>Heads</h1></body></html>");
-        let doc = tallow_html_parse(html);
+        let doc = unsafe { tallow_html_parse(html) };
         assert!(!doc.is_null());
-        let h1 = tallow_html_doc_select_one(doc, sel("h1"));
+        let h1 = unsafe { tallow_html_doc_select_one(doc, sel("h1")) };
         assert!(!h1.is_null());
-        let text = tallow_html_el_text(h1);
+        let text = unsafe { tallow_html_el_text(h1) };
         let text = unsafe { cstr_to_str(text) }.unwrap();
         assert_eq!(text, "Heads");
-        tallow_html_el_free(h1);
-        tallow_html_doc_free(doc);
+        unsafe { tallow_html_el_free(h1) };
+        unsafe { tallow_html_doc_free(doc) };
         unsafe { drop(std::ffi::CString::from_raw(html)) };
     }
 
     #[test]
     fn title_and_links_and_text() {
         let html = sel("<html><head><title> T </title></head><body><a href=\"/a\">A</a><a href=\"/b\">B</a>hi</body></html>");
-        let doc = tallow_html_parse(html);
+        let doc = unsafe { tallow_html_parse(html) };
         let title = unsafe { cstr_to_str(tallow_html_doc_title(doc)) }.unwrap().to_string();
         // The interpreter's `html.title()` does NOT trim, so neither does this.
         assert_eq!(title, " T ");
-        let links = tallow_html_doc_links(doc);
+        let links = unsafe { tallow_html_doc_links(doc) };
         assert_eq!(unsafe { nat_len(links) }, 2);
-        tallow_html_array_free(links, 1);
+        unsafe { tallow_html_array_free(links, 1) };
         let text = unsafe { cstr_to_str(tallow_html_doc_text(doc)) }.unwrap().to_string();
         assert!(text.contains("hi"));
-        tallow_html_doc_free(doc);
+        unsafe { tallow_html_doc_free(doc) };
         unsafe { drop(std::ffi::CString::from_raw(html)) };
     }
 
     #[test]
     fn select_returns_element_array_and_attribute() {
         let html = sel("<ul><li>x</li><li>y</li></ul>");
-        let doc = tallow_html_parse(html);
-        let arr = tallow_html_doc_select(doc, sel("li"));
+        let doc = unsafe { tallow_html_parse(html) };
+        let arr = unsafe { tallow_html_doc_select(doc, sel("li")) };
         assert_eq!(unsafe { nat_len(arr) }, 2);
         let first = unsafe { nat_get(arr, 0) };
         assert_eq!(unsafe { cstr_to_str(tallow_html_el_text(first)) }.unwrap(), "x");
-        tallow_html_array_free(arr, 0);
-        tallow_html_doc_free(doc);
+        unsafe { tallow_html_array_free(arr, 0) };
+        unsafe { tallow_html_doc_free(doc) };
         unsafe { drop(std::ffi::CString::from_raw(html)) };
     }
 
@@ -571,17 +733,17 @@ mod tests {
         let src = r#"<div id="lead" class="a b"><span>x</span><span>y</span></div>"#;
 
         let html = sel(src);
-        let doc = tallow_html_parse(html);
-        let el = tallow_html_doc_select_one(doc, sel("div"));
+        let doc = unsafe { tallow_html_parse(html) };
+        let el = unsafe { tallow_html_doc_select_one(doc, sel("div")) };
         assert!(!el.is_null());
 
         let n_id = unsafe { cstr_to_str(tallow_html_el_id(el)) }
             .unwrap()
             .to_string();
-        let n_has_id = tallow_html_el_has_attr(el, sel("id")) != 0;
-        let n_has_nope = tallow_html_el_has_attr(el, sel("nope")) != 0;
+        let n_has_id = unsafe { tallow_html_el_has_attr(el, sel("id")) } != 0;
+        let n_has_nope = unsafe { tallow_html_el_has_attr(el, sel("nope")) } != 0;
 
-        let n_classes = tallow_html_el_classes(el);
+        let n_classes = unsafe { tallow_html_el_classes(el) };
         let n_class_list: Vec<String> = (0..unsafe { nat_len(n_classes) } as usize)
             .map(|i| {
                 unsafe { cstr_to_str(nat_get(n_classes, i) as *const c_char) }
@@ -590,7 +752,7 @@ mod tests {
             })
             .collect();
 
-        let n_children = tallow_html_el_children(el);
+        let n_children = unsafe { tallow_html_el_children(el) };
         let n_kid_count = unsafe { nat_len(n_children) };
         let n_kid0 = unsafe { cstr_to_str(tallow_html_el_text(nat_get(n_children, 0))) }
             .unwrap()
@@ -643,30 +805,30 @@ mod tests {
         assert_eq!(i_kid_count, n_kid_count);
         assert_eq!(n_kid0, "x");
 
-        tallow_html_array_free(n_classes, 1);
-        tallow_html_array_free(n_children, 0);
-        tallow_html_el_free(el);
-        tallow_html_doc_free(doc);
+        unsafe { tallow_html_array_free(n_classes, 1) };
+        unsafe { tallow_html_array_free(n_children, 0) };
+        unsafe { tallow_html_el_free(el) };
+        unsafe { tallow_html_doc_free(doc) };
         unsafe { drop(std::ffi::CString::from_raw(html)) };
     }
 
     #[test]
     fn null_handles_are_safe() {
-        assert!(tallow_html_parse(std::ptr::null()).is_null());
-        assert!(tallow_html_doc_select(std::ptr::null_mut(), sel("p")).is_null());
-        assert!(tallow_html_doc_text(std::ptr::null_mut()).is_null());
-        tallow_html_doc_free(std::ptr::null_mut());
-        tallow_html_el_free(std::ptr::null_mut());
+        assert!(unsafe { tallow_html_parse(std::ptr::null()) }.is_null());
+        assert!(unsafe { tallow_html_doc_select(std::ptr::null_mut(), sel("p")) }.is_null());
+        assert!(unsafe { tallow_html_doc_text(std::ptr::null_mut()) }.is_null());
+        unsafe { tallow_html_doc_free(std::ptr::null_mut()) };
+        unsafe { tallow_html_el_free(std::ptr::null_mut()) };
     }
 
     #[test]
     fn extract_pattern_matches() {
         let html = sel("<title>Hello World</title>");
-        let arr = tallow_extract_pattern(html, sel("<title>(.*?)</title>"));
+        let arr = unsafe { tallow_extract_pattern(html, sel("<title>(.*?)</title>")) };
         assert_eq!(unsafe { nat_len(arr) }, 1);
         let first = unsafe { cstr_to_str(nat_get(arr, 0) as *const c_char) }.unwrap();
         assert_eq!(first, "Hello World");
-        tallow_html_array_free(arr, 1);
+        unsafe { tallow_html_array_free(arr, 1) };
         unsafe { drop(std::ffi::CString::from_raw(html)) };
     }
 
@@ -682,7 +844,7 @@ mod tests {
             "<html>\n<body>\n<p>hi</p>\n</body>\n</html>\n",
         ] {
             let c = string_to_cstr(html);
-            let doc = tallow_html_parse(c);
+            let doc = unsafe { tallow_html_parse(c) };
             let mine = unsafe { cstr_to_str(tallow_html_doc_text(doc)) }
                 .unwrap()
                 .to_string();
@@ -698,7 +860,7 @@ mod tests {
                 other => panic!("interp html.text failed: {other:?}"),
             };
             assert_eq!(mine, theirs, "doc.text() diverged for {html:?}");
-            tallow_html_doc_free(doc);
+            unsafe { tallow_html_doc_free(doc) };
             unsafe { drop(std::ffi::CString::from_raw(c)) };
         }
     }

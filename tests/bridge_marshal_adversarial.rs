@@ -351,12 +351,12 @@ fn invalid_utf8_string_arg_is_refused_at_the_abi() {
     let bad = CString::new(vec![b'x', 0xff, 0xfe]).unwrap();
     let argv = [bad.as_ptr()];
 
-    let result = tallow_stdlib_call(
+    let result = unsafe { tallow_stdlib_call(
         module.as_ptr(),
         method.as_ptr(),
         1,
         argv.as_ptr() as *const *const c_char,
-    );
+    ) };
     let error = last_error();
     assert!(
         result.is_null(),
@@ -455,19 +455,19 @@ fn int_extremes_survive_the_abi() {
         let arg = tallow_json_i64(value);
         assert!(!arg.is_null(), "tallow_json_i64 returned NULL for {value}");
         let argv = [arg as *const c_char, arg as *const c_char];
-        let result = tallow_stdlib_call(
+        let result = unsafe { tallow_stdlib_call(
             module.as_ptr(),
             method.as_ptr(),
             2,
             argv.as_ptr() as *const *const c_char,
-        );
+        ) };
         assert!(
             !result.is_null(),
             "math.min_i({value}, {value}) failed at the ABI: {}",
             last_error()
         );
-        let back = tallow_json_as_i64(result, what.as_ptr());
-        tallow_free_string(arg);
+        let back = unsafe { tallow_json_as_i64(result, what.as_ptr()) };
+        unsafe { tallow_free_string(arg) };
         assert_eq!(back, value, "an i64 did not survive the ABI round trip");
     }
 }
@@ -807,7 +807,7 @@ fn an_unknown_method_is_refused_by_name_on_both_planes() {
 fn an_unknown_module_is_refused_by_name_at_the_abi() {
     let module = CString::new("definitely_not_a_module").unwrap();
     let method = CString::new("anything").unwrap();
-    let result = tallow_stdlib_call(module.as_ptr(), method.as_ptr(), 0, std::ptr::null());
+    let result = unsafe { tallow_stdlib_call(module.as_ptr(), method.as_ptr(), 0, std::ptr::null()) };
     let error = last_error();
 
     assert!(

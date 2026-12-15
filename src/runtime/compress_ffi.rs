@@ -33,8 +33,16 @@ fn algo_arg(algo: *const c_char) -> Option<String> {
 /// `compress.compress_with(data, algo, level)` — base64 in, base64 out.
 /// A negative `level` means "use the algorithm's default", matching the
 /// interpreter's fallback when `level` is not supplied.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_compress_with(
+pub unsafe extern "C" fn tallow_compress_with(
     data: *const c_char,
     algo: *const c_char,
     level: i32,
@@ -68,8 +76,16 @@ pub extern "C" fn tallow_compress_with(
 }
 
 /// `compress.decompress_with(data, algo)` — base64 in, base64 out.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_decompress_with(data: *const c_char, algo: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_decompress_with(data: *const c_char, algo: *const c_char) -> *mut c_char {
     let Some(encoded) = (unsafe { cstr_to_str(data) }) else {
         set_last_error("decompress_with requires a string argument".to_string());
         return std::ptr::null_mut();
@@ -118,8 +134,16 @@ pub extern "C" fn tallow_decompress_with(data: *const c_char, algo: *const c_cha
 /// brotli decodes (a raw deflate stream, say) fails closed with
 /// `tallow_last_error` — the emitted code turns null into a message-bearing
 /// `exit(1)`, never into a plausible-looking empty buffer.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_decompress_auto(data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_decompress_auto(data: *const c_char) -> *mut c_char {
     let Some(encoded) = (unsafe { cstr_to_str(data) }) else {
         set_last_error("compress.decompress requires a string argument".to_string());
         return std::ptr::null_mut();
@@ -176,18 +200,18 @@ mod tests {
         let raw: Vec<u8> = vec![0x00, 0x01, 0xfe, 0xff, b'h', b'i'];
         let payload = compress::b64_encode(&raw);
         for algo in ["zstd", "gzip", "brotli"] {
-            let compressed = tallow_compress_with(
+            let compressed = unsafe { tallow_compress_with(
                 c(&payload).as_ptr(),
                 c(algo).as_ptr(),
                 -1, // default level
-            );
+            ) };
             assert!(!compressed.is_null(), "{algo}: compress returned null");
             let compressed = unsafe { std::ffi::CStr::from_ptr(compressed) }
                 .to_str()
                 .unwrap()
                 .to_string();
 
-            let back = tallow_decompress_with(c(&compressed).as_ptr(), c(algo).as_ptr());
+            let back = unsafe { tallow_decompress_with(c(&compressed).as_ptr(), c(algo).as_ptr()) };
             assert!(!back.is_null(), "{algo}: decompress returned null");
             let back = unsafe { std::ffi::CStr::from_ptr(back) }
                 .to_str()
@@ -201,8 +225,8 @@ mod tests {
     #[test]
     fn unknown_algorithm_fails_closed() {
         let payload = compress::b64_encode(b"x");
-        assert!(tallow_compress_with(c(&payload).as_ptr(), c("lzma").as_ptr(), -1).is_null());
-        assert!(tallow_decompress_with(c(&payload).as_ptr(), c("lzma").as_ptr()).is_null());
+        assert!(unsafe { tallow_compress_with(c(&payload).as_ptr(), c("lzma").as_ptr(), -1) }.is_null());
+        assert!(unsafe { tallow_decompress_with(c(&payload).as_ptr(), c("lzma").as_ptr()) }.is_null());
     }
 
     /// Algorithm names are lowercased for parity with the interpreter's
@@ -210,7 +234,7 @@ mod tests {
     #[test]
     fn algorithm_names_are_case_insensitive() {
         let payload = compress::b64_encode(b"hello");
-        let upper = tallow_compress_with(c(&payload).as_ptr(), c("ZSTD").as_ptr(), -1);
+        let upper = unsafe { tallow_compress_with(c(&payload).as_ptr(), c("ZSTD").as_ptr(), -1) };
         assert!(!upper.is_null(), "uppercase algorithm should be accepted");
     }
 
@@ -222,13 +246,13 @@ mod tests {
         let raw: Vec<u8> = vec![0x00, 0x01, 0xfe, 0xff, b'h', b'i'];
         let payload = compress::b64_encode(&raw);
         for algo in ["zstd", "gzip", "brotli"] {
-            let compressed = tallow_compress_with(c(&payload).as_ptr(), c(algo).as_ptr(), -1);
+            let compressed = unsafe { tallow_compress_with(c(&payload).as_ptr(), c(algo).as_ptr(), -1) };
             assert!(!compressed.is_null(), "{algo}: compress returned null");
             let compressed = unsafe { std::ffi::CStr::from_ptr(compressed) }
                 .to_str()
                 .unwrap()
                 .to_string();
-            let back = tallow_decompress_auto(c(&compressed).as_ptr());
+            let back = unsafe { tallow_decompress_auto(c(&compressed).as_ptr()) };
             assert!(!back.is_null(), "{algo}: auto-decompress returned null");
             let back = unsafe { std::ffi::CStr::from_ptr(back) }
                 .to_str()
@@ -243,9 +267,9 @@ mod tests {
     #[test]
     fn decompress_auto_fails_closed_on_undetectable_input() {
         let garbage = compress::b64_encode(b"definitely not a container");
-        assert!(tallow_decompress_auto(c(&garbage).as_ptr()).is_null());
+        assert!(unsafe { tallow_decompress_auto(c(&garbage).as_ptr()) }.is_null());
         let empty = compress::b64_encode(b"");
-        assert!(tallow_decompress_auto(c(&empty).as_ptr()).is_null());
-        assert!(tallow_decompress_auto(std::ptr::null()).is_null());
+        assert!(unsafe { tallow_decompress_auto(c(&empty).as_ptr()) }.is_null());
+        assert!(unsafe { tallow_decompress_auto(std::ptr::null()) }.is_null());
     }
 }

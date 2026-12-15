@@ -190,8 +190,16 @@ pub extern "C" fn tallow_browser_launch(headless: i32) -> *mut c_void {
 
 /// Close a browser and free its handle.
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_browser_close(handle: *mut c_void) {
+pub unsafe extern "C" fn tallow_browser_close(handle: *mut c_void) {
     if handle.is_null() {
         return;
     }
@@ -245,8 +253,16 @@ pub extern "C" fn tallow_page_is_current(page: *mut std::ffi::c_void) -> i32 {
 /// Create a new page (tab) in the browser. Returns an opaque page handle.
 /// Returns null on error. Free with `tallow_page_free`, NOT `tallow_browser_close`
 /// (which only frees Browser handles — calling it on a Page would corrupt memory).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_browser_new_page(handle: *mut c_void) -> *mut c_void {
+pub unsafe extern "C" fn tallow_browser_new_page(handle: *mut c_void) -> *mut c_void {
     if handle.is_null() {
         set_last_error("new_page: null browser handle".to_string());
         return std::ptr::null_mut();
@@ -295,8 +311,16 @@ pub extern "C" fn tallow_browser_new_page(handle: *mut c_void) -> *mut c_void {
 // ── Page Navigation ─────────────────────────────────────────────────────────
 
 /// Navigate a page to a URL. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_goto(page: *mut c_void, url: *const c_char) -> i32 {
+pub unsafe extern "C" fn tallow_page_goto(page: *mut c_void, url: *const c_char) -> i32 {
     if page.is_null() {
         set_last_error("goto: null page handle".to_string());
         return -1;
@@ -377,8 +401,16 @@ pub(crate) fn settle_page(rt: &tokio::runtime::Runtime, page: &Page) {
 }
 
 /// Get the page title. Returns a C string (caller must free) or null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_title(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_title(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("title: null page handle".to_string());
         return std::ptr::null_mut();
@@ -396,8 +428,16 @@ pub extern "C" fn tallow_page_title(page: *mut c_void) -> *mut c_char {
 }
 
 /// Get the current page URL. Returns a C string (caller must free) or null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_url(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_url(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("url: null page handle".to_string());
         return std::ptr::null_mut();
@@ -433,8 +473,16 @@ pub struct NetworkThrottleRaw {
 /// Apply a named network profile, writing the result into `out`. Returns 0 when
 /// a profile was applied, -1 otherwise (out then carries ok = 0). The preset
 /// table is `browser::network_preset`, shared with the interpreter.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_throttle_network_preset(
+pub unsafe extern "C" fn tallow_page_throttle_network_preset(
     page: *mut c_void,
     preset: *mut c_char,
     out: *mut NetworkThrottleRaw,
@@ -488,8 +536,16 @@ pub extern "C" fn tallow_page_throttle_network_preset(
 
 /// `Emulation.setEmulatedVisionDeficiency`. Empty means "none", matching the
 /// interpreter. Returns 0 on success.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_emulate_vision(page: *mut c_void, deficiency: *mut c_char) -> i32 {
+pub unsafe extern "C" fn tallow_page_emulate_vision(page: *mut c_void, deficiency: *mut c_char) -> i32 {
     if page.is_null() {
         set_last_error("emulate_vision: null page handle".to_string());
         return -1;
@@ -514,8 +570,16 @@ pub extern "C" fn tallow_page_emulate_vision(page: *mut c_void, deficiency: *mut
 
 /// `Emulation.setEmulatedMedia`. Empty strings take the same defaults the
 /// interpreter uses ("screen", "light", "no-preference"). Returns 0 on success.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_emulate_media(
+pub unsafe extern "C" fn tallow_page_emulate_media(
     page: *mut c_void,
     media_type: *mut c_char,
     color_scheme: *mut c_char,
@@ -561,8 +625,16 @@ pub struct WaitUrlRaw {
 
 /// Wait until the page URL matches `pattern`. `timeout_ms <= 0` means 30 s, the
 /// stdlib default.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_url(
+pub unsafe extern "C" fn tallow_page_wait_for_url(
     page: *mut c_void,
     pattern: *mut c_char,
     timeout_ms: i64,
@@ -621,8 +693,16 @@ pub struct WaitFnRaw {
 }
 
 /// Wait until `js_expression` evaluates truthy. `timeout_ms <= 0` means 30 s.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_function(
+pub unsafe extern "C" fn tallow_page_wait_for_function(
     page: *mut c_void,
     js_expression: *mut c_char,
     timeout_ms: i64,
@@ -680,8 +760,16 @@ pub struct WaitEventRaw {
 }
 
 /// Wait for a CDP event on this page. `timeout_ms <= 0` means 30 s.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_event(
+pub unsafe extern "C" fn tallow_page_wait_for_event(
     page: *mut c_void,
     event_name: *mut c_char,
     timeout_ms: i64,
@@ -795,8 +883,16 @@ fn wait_net(
 }
 
 /// Wait for a request whose URL matches `pattern`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_request(
+pub unsafe extern "C" fn tallow_page_wait_for_request(
     page: *mut c_void,
     pattern: *mut c_char,
     timeout_ms: i64,
@@ -806,8 +902,16 @@ pub extern "C" fn tallow_page_wait_for_request(
 }
 
 /// Wait for a response whose URL matches `pattern`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_response(
+pub unsafe extern "C" fn tallow_page_wait_for_response(
     page: *mut c_void,
     pattern: *mut c_char,
     timeout_ms: i64,
@@ -818,8 +922,16 @@ pub extern "C" fn tallow_page_wait_for_response(
 
 /// Opt this page into console/error capture (`Runtime.enable`). Returns 0 on
 /// success. Idempotent per session.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_capture_console(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_capture_console(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("capture_console: null page handle".to_string());
         return -1;
@@ -836,8 +948,16 @@ pub extern "C" fn tallow_page_capture_console(page: *mut c_void) -> i32 {
 }
 
 /// `Emulation.setCPUThrottlingRate`. Returns 0 on success.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_throttle_cpu(page: *mut c_void, rate: f64) -> i32 {
+pub unsafe extern "C" fn tallow_page_throttle_cpu(page: *mut c_void, rate: f64) -> i32 {
     if page.is_null() {
         set_last_error("throttle_cpu: null page handle".to_string());
         return -1;
@@ -855,8 +975,16 @@ pub extern "C" fn tallow_page_throttle_cpu(page: *mut c_void, rate: f64) -> i32 
 
 /// Add a `<style>` (URL or inline CSS). Returns the tag id; the CSS itself is
 /// not part of `StyleTag`, which carries only id and kind.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_add_style_tag(page: *mut c_void, source: *mut c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_add_style_tag(page: *mut c_void, source: *mut c_char) -> *mut c_char {
     if page.is_null() || source.is_null() {
         set_last_error("add_style_tag: null handle or argument".to_string());
         return std::ptr::null_mut();
@@ -876,8 +1004,16 @@ pub extern "C" fn tallow_page_add_style_tag(page: *mut c_void, source: *mut c_ch
 }
 
 /// Inject a `<script>` (URL or inline source). Returns the tag id.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_add_script_tag(page: *mut c_void, source: *mut c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_add_script_tag(page: *mut c_void, source: *mut c_char) -> *mut c_char {
     if page.is_null() || source.is_null() {
         set_last_error("add_script_tag: null handle or argument".to_string());
         return std::ptr::null_mut();
@@ -897,8 +1033,16 @@ pub extern "C" fn tallow_page_add_script_tag(page: *mut c_void, source: *mut c_c
 }
 
 /// Register a script that runs before every document load. Returns its identifier.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_add_init_script(page: *mut c_void, script: *mut c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_add_init_script(page: *mut c_void, script: *mut c_char) -> *mut c_char {
     if page.is_null() || script.is_null() {
         set_last_error("add_init_script: null handle or argument".to_string());
         return std::ptr::null_mut();
@@ -918,8 +1062,16 @@ pub extern "C" fn tallow_page_add_init_script(page: *mut c_void, script: *mut c_
 }
 
 /// Close this page's target. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_close(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_close(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("close: null page handle".to_string());
         return -1;
@@ -949,8 +1101,16 @@ pub extern "C" fn tallow_page_close(page: *mut c_void) -> i32 {
 /// `Page.goto` returns `NavigationResult { url, frame_id, status_code }`; the
 /// native lowering builds that struct from this and `tallow_page_url` rather
 /// than inventing values.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_frame_id(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_frame_id(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("frame_id: null page handle".to_string());
         return std::ptr::null_mut();
@@ -960,8 +1120,16 @@ pub extern "C" fn tallow_page_frame_id(page: *mut c_void) -> *mut c_char {
 }
 
 /// Reload the current page. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_reload(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_reload(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("reload: null page handle".to_string());
         return -1;
@@ -985,8 +1153,16 @@ pub extern "C" fn tallow_page_reload(page: *mut c_void) -> i32 {
 
 /// Query a single element by CSS selector. Returns an opaque element handle.
 /// Returns null if no element matches or on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_query_selector(
+pub unsafe extern "C" fn tallow_page_query_selector(
     page: *mut c_void,
     selector: *const c_char,
 ) -> *mut c_void {
@@ -1065,8 +1241,16 @@ pub struct AntibotReportRaw {
 /// Driven on `get_runtime()`: the runtime that owns the CDP reader and every
 /// other native browser FFI. `get_browser_runtime()` (the interpreter's) writes
 /// commands the reader never polls — register #105, measured as a 30 s timeout.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_resolve_antibot(
+pub unsafe extern "C" fn tallow_page_resolve_antibot(
     page: *mut c_void,
     url: *const c_char,
 ) -> *mut AntibotReportRaw {
@@ -1160,8 +1344,16 @@ pub struct CdpCookieRaw {
 }
 
 /// `page.get_cookies()` → NATIVE array of `CdpCookie` pointers.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_get_cookies_array(page: *mut c_void) -> *mut c_void {
+pub unsafe extern "C" fn tallow_page_get_cookies_array(page: *mut c_void) -> *mut c_void {
     if page.is_null() {
         set_last_error("get_cookies: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1207,8 +1399,16 @@ pub struct PageEventRaw {
 /// `page.drain_events(kind, limit)` → NATIVE array of `PageEvent` pointers.
 /// Same `[count][slot…]` shape as every other native array, so `.len` and
 /// `arr[i]` work without a new calling convention.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_drain_events_array(
+pub unsafe extern "C" fn tallow_page_drain_events_array(
     page: *mut c_void,
     kind: *const c_char,
     limit: i64,
@@ -1238,8 +1438,16 @@ pub extern "C" fn tallow_page_drain_events_array(
 /// Query all elements matching a CSS selector. Returns a NATIVE array of
 /// element handles (`[count][handle…]`, see `native_array`).
 /// Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_query_selector_all(
+pub unsafe extern "C" fn tallow_page_query_selector_all(
     page: *mut c_void,
     selector: *const c_char,
 ) -> *mut c_void {
@@ -1279,8 +1487,16 @@ pub extern "C" fn tallow_page_query_selector_all(
 
 /// Get the text content of an element. Caller must free with tallow_free_string().
 /// Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_text(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_element_text(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         set_last_error("text: null element handle".to_string());
         return std::ptr::null_mut();
@@ -1299,8 +1515,16 @@ pub extern "C" fn tallow_element_text(el: *mut c_void) -> *mut c_char {
 
 /// Get the inner HTML of an element. Caller must free with tallow_free_string().
 /// Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_inner_html(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_element_inner_html(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         set_last_error("inner_html: null element handle".to_string());
         return std::ptr::null_mut();
@@ -1319,8 +1543,16 @@ pub extern "C" fn tallow_element_inner_html(el: *mut c_void) -> *mut c_char {
 
 /// Get an attribute value from an element. Caller must free with tallow_free_string().
 /// Returns null if the attribute doesn't exist or on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_attribute(
+pub unsafe extern "C" fn tallow_element_attribute(
     el: *mut c_void,
     name: *const c_char,
 ) -> *mut c_char {
@@ -1349,8 +1581,16 @@ pub extern "C" fn tallow_element_attribute(
 }
 
 /// Click an element. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_click(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_click(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("click: null element handle".to_string());
         return -1;
@@ -1370,8 +1610,16 @@ pub extern "C" fn tallow_element_click(el: *mut c_void) -> i32 {
 /// Type text into an element character by character.
 /// `delay_ms`: delay between keystrokes in milliseconds (0 = no delay).
 /// Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_type_text(
+pub unsafe extern "C" fn tallow_element_type_text(
     el: *mut c_void,
     text: *const c_char,
     delay_ms: i32,
@@ -1405,8 +1653,16 @@ pub extern "C" fn tallow_element_type_text(
 }
 
 /// Free an element handle. Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_free(el: *mut c_void) {
+pub unsafe extern "C" fn tallow_element_free(el: *mut c_void) {
     if !el.is_null() {
         unsafe {
             drop(Box::from_raw(el as *mut ElementHandle));
@@ -1424,8 +1680,16 @@ pub extern "C" fn tallow_element_free(el: *mut c_void) {
 
 /// Get the length of an element array handle (`Box<Vec<*mut c_void>>`).
 /// Returns -1 if the handle is null. NOT valid on native arrays.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_array_len(arr: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_array_len(arr: *mut c_void) -> i32 {
     if arr.is_null() {
         return -1;
     }
@@ -1435,8 +1699,16 @@ pub extern "C" fn tallow_array_len(arr: *mut c_void) -> i32 {
 
 /// Get an element at index from an array. Does NOT remove it.
 /// Returns null if index is out of bounds or array is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_array_get(arr: *mut c_void, index: i32) -> *mut c_void {
+pub unsafe extern "C" fn tallow_array_get(arr: *mut c_void, index: i32) -> *mut c_void {
     if arr.is_null() || index < 0 {
         return std::ptr::null_mut();
     }
@@ -1450,8 +1722,16 @@ pub extern "C" fn tallow_array_get(arr: *mut c_void, index: i32) -> *mut c_void 
 
 /// Free an element array and all elements it contains.
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_array_free(arr: *mut c_void) {
+pub unsafe extern "C" fn tallow_array_free(arr: *mut c_void) {
     if arr.is_null() {
         return;
     }
@@ -1471,8 +1751,16 @@ pub extern "C" fn tallow_array_free(arr: *mut c_void) {
 
 /// Get the full page HTML content. Caller must free with tallow_free_string().
 /// Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_content(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_content(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("page_content: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1498,8 +1786,16 @@ pub extern "C" fn tallow_page_content(page: *mut c_void) -> *mut c_char {
 /// Shares `stdlib::browser::redact_pii` with the interpreter's
 /// `("Page","text_redacted")` arm — one implementation, two engines, so the two
 /// cannot disagree about what was stripped.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_text_redacted(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_text_redacted(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("text_redacted: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1532,8 +1828,16 @@ pub extern "C" fn tallow_page_text_redacted(page: *mut c_void) -> *mut c_char {
 /// Capture a CDP DOM snapshot (`DOMSnapshot.captureSnapshot`) as a JSON string.
 ///
 /// Caller must free with `tallow_free_string()`. Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_dom_snapshot(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_dom_snapshot(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("dom_snapshot: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1551,8 +1855,16 @@ pub extern "C" fn tallow_page_dom_snapshot(page: *mut c_void) -> *mut c_char {
 
 /// Extract structured data (JSON-LD / microdata) from the live page as a JSON
 /// string. Caller must free with `tallow_free_string()`. Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_structured_data(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_structured_data(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("structured_data: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1577,8 +1889,16 @@ pub extern "C" fn tallow_page_structured_data(page: *mut c_void) -> *mut c_char 
 // means fail-loud → interpreter, which is the correct behaviour here.
 
 /// Set the page HTML content. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_set_content(page: *mut c_void, html: *const c_char) -> i32 {
+pub unsafe extern "C" fn tallow_page_set_content(page: *mut c_void, html: *const c_char) -> i32 {
     if page.is_null() {
         set_last_error("set_content: null page handle".to_string());
         return -1;
@@ -1612,8 +1932,16 @@ pub extern "C" fn tallow_page_set_content(page: *mut c_void, html: *const c_char
 
 /// Capture a full-page screenshot as base64-encoded PNG.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_screenshot(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_screenshot(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("screenshot: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1638,8 +1966,16 @@ pub extern "C" fn tallow_page_screenshot(page: *mut c_void) -> *mut c_char {
 
 /// Generate a PDF of the page as base64-encoded data.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_pdf(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_pdf(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("pdf: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1668,8 +2004,16 @@ pub extern "C" fn tallow_page_pdf(page: *mut c_void) -> *mut c_char {
 
 /// Get all cookies as a JSON array string.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_get_cookies(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_get_cookies(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("get_cookies: null page handle".to_string());
         return std::ptr::null_mut();
@@ -1692,8 +2036,16 @@ pub extern "C" fn tallow_page_get_cookies(page: *mut c_void) -> *mut c_char {
 }
 
 /// Clear all cookies. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_clear_cookies(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_clear_cookies(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("clear_cookies: null page handle".to_string());
         return -1;
@@ -1715,8 +2067,16 @@ pub extern "C" fn tallow_page_clear_cookies(page: *mut c_void) -> i32 {
 // ── Emulation ─────────────────────────────────────────────────────────────
 
 /// Set viewport size and device scale factor. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_set_viewport(
+pub unsafe extern "C" fn tallow_page_set_viewport(
     page: *mut c_void,
     width: i32,
     height: i32,
@@ -1745,8 +2105,16 @@ pub extern "C" fn tallow_page_set_viewport(
 }
 
 /// Override user-agent string. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_set_user_agent(page: *mut c_void, ua: *const c_char) -> i32 {
+pub unsafe extern "C" fn tallow_page_set_user_agent(page: *mut c_void, ua: *const c_char) -> i32 {
     if page.is_null() {
         set_last_error("set_user_agent: null page handle".to_string());
         return -1;
@@ -1776,8 +2144,16 @@ pub extern "C" fn tallow_page_set_user_agent(page: *mut c_void, ua: *const c_cha
 }
 
 /// Override geolocation coordinates. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_set_geolocation(
+pub unsafe extern "C" fn tallow_page_set_geolocation(
     page: *mut c_void,
     lat: f64,
     lon: f64,
@@ -1808,8 +2184,16 @@ pub extern "C" fn tallow_page_set_geolocation(
 
 /// Get the outer HTML of an element. Caller must free with tallow_free_string().
 /// Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_outer_html(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_element_outer_html(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         set_last_error("outer_html: null element handle".to_string());
         return std::ptr::null_mut();
@@ -1827,8 +2211,16 @@ pub extern "C" fn tallow_element_outer_html(el: *mut c_void) -> *mut c_char {
 
 /// Get the tag name of an element. Caller must free with tallow_free_string().
 /// Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_tag_name(el: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_element_tag_name(el: *mut c_void) -> *mut c_char {
     if el.is_null() {
         set_last_error("tag_name: null element handle".to_string());
         return std::ptr::null_mut();
@@ -1851,8 +2243,16 @@ pub extern "C" fn tallow_element_tag_name(el: *mut c_void) -> *mut c_char {
 /// for a property the browser does not report. `property()` is deliberately NOT
 /// lowered alongside it: that one returns `Option<String>`, and the interpreter
 /// prints the absent case as a bare `nil`, which has no `Ok`/`Err` shape.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_computed_style(
+pub unsafe extern "C" fn tallow_element_computed_style(
     el: *mut c_void,
     property: *const c_char,
 ) -> *mut c_char {
@@ -1877,8 +2277,16 @@ pub extern "C" fn tallow_element_computed_style(
 
 /// Get the bounding box of an element. Writes to x, y, w, h pointers.
 /// Returns 0 on success, -1 on error or if element is not visible.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_bounding_box(
+pub unsafe extern "C" fn tallow_element_bounding_box(
     el: *mut c_void,
     x: *mut f64,
     y: *mut f64,
@@ -1913,8 +2321,16 @@ pub extern "C" fn tallow_element_bounding_box(
 }
 
 /// Focus an element. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_focus(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_focus(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("focus: null element handle".to_string());
         return -1;
@@ -1932,8 +2348,16 @@ pub extern "C" fn tallow_element_focus(el: *mut c_void) -> i32 {
 
 /// Move the mouse over an element (a real hover, so hover-only CSS and menus
 /// respond). Returns 0 on success, -1 on error with `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_hover(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_hover(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("hover: null element handle".to_string());
         return -1;
@@ -1953,8 +2377,16 @@ pub extern "C" fn tallow_element_hover(el: *mut c_void) -> i32 {
 /// events). `timeout_ms` is passed explicitly — the default (30000) lives in both
 /// callers, the interpreter arm and the codegen arm, so an omitted argument cannot
 /// diverge. Returns 0 on success, -1 on error with `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_wait_for_actionable(el: *mut c_void, timeout_ms: i64) -> i32 {
+pub unsafe extern "C" fn tallow_element_wait_for_actionable(el: *mut c_void, timeout_ms: i64) -> i32 {
     if el.is_null() {
         set_last_error("wait_for_actionable: null element handle".to_string());
         return -1;
@@ -1974,8 +2406,16 @@ pub extern "C" fn tallow_element_wait_for_actionable(el: *mut c_void, timeout_ms
 /// Select an option by its **value** (`SelectBy::Value`), matching the
 /// interpreter arm exactly. Returns 0 on success, -1 on error with
 /// `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_select_option(el: *mut c_void, value: *const c_char) -> i32 {
+pub unsafe extern "C" fn tallow_element_select_option(el: *mut c_void, value: *const c_char) -> i32 {
     if el.is_null() {
         set_last_error("select_option: null element handle".to_string());
         return -1;
@@ -1999,8 +2439,16 @@ pub extern "C" fn tallow_element_select_option(el: *mut c_void, value: *const c_
 /// string (`is_array == 0`) or a native array of C strings (`is_array != 0`, slot 0
 /// = count, slots 1.. = the strings), which is the layout `native_array` builds.
 /// Returns 0 on success, -1 on error with `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_upload_files(
+pub unsafe extern "C" fn tallow_element_upload_files(
     el: *mut c_void,
     paths: *mut c_void,
     is_array: i32,
@@ -2044,8 +2492,16 @@ pub extern "C" fn tallow_element_upload_files(
 }
 
 /// Clear an input element's value. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_clear(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_clear(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("clear: null element handle".to_string());
         return -1;
@@ -2062,8 +2518,16 @@ pub extern "C" fn tallow_element_clear(el: *mut c_void) -> i32 {
 }
 
 /// Scroll an element into view. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_scroll_into_view(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_scroll_into_view(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("scroll_into_view: null element handle".to_string());
         return -1;
@@ -2081,8 +2545,16 @@ pub extern "C" fn tallow_element_scroll_into_view(el: *mut c_void) -> i32 {
 
 /// Clear the CDP device-metrics override, reverting to the browser default viewport.
 /// Returns 0 on success, -1 on error with `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_clear_device_metrics(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_clear_device_metrics(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("clear_device_metrics: null page handle".to_string());
         return -1;
@@ -2103,8 +2575,16 @@ pub extern "C" fn tallow_page_clear_device_metrics(page: *mut c_void) -> i32 {
 
 /// Clear the CDP geolocation override, reverting to the browser's real location.
 /// Returns 0 on success, -1 on error with `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_clear_geolocation(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_clear_geolocation(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("clear_geolocation: null page handle".to_string());
         return -1;
@@ -2125,8 +2605,16 @@ pub extern "C" fn tallow_page_clear_geolocation(page: *mut c_void) -> i32 {
 
 /// Apply the page's stealth evasions (webdriver flag, plugins, WebGL, ...).
 /// Returns 0 on success, -1 on error with `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_apply_stealth_evasions(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_apply_stealth_evasions(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("apply_stealth_evasions: null page handle".to_string());
         return -1;
@@ -2169,14 +2657,30 @@ fn apply_page_plugins(page: *mut c_void, adblock: bool, message: &str) -> *mut c
 }
 
 /// `Page.block_ads()` — interpreter shape: a bare String ("AdBlock enabled").
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_block_ads(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_block_ads(page: *mut c_void) -> *mut c_char {
     apply_page_plugins(page, true, "AdBlock enabled")
 }
 
 /// `Page.block_trackers()` — interpreter shape: a bare String ("TrackerBlock enabled").
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_block_trackers(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_block_trackers(page: *mut c_void) -> *mut c_char {
     apply_page_plugins(page, false, "TrackerBlock enabled")
 }
 
@@ -2184,8 +2688,16 @@ pub extern "C" fn tallow_page_block_trackers(page: *mut c_void) -> *mut c_char {
 /// exactly, INCLUDING its current limitation: plugin state is not persisted on the page,
 /// so this cannot actually undo a previous `block_ads` (see its in-tree note in the
 /// interpreter). Parity first; fixing the fake is tracked separately.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_disable_adblock(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_disable_adblock(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("disable_adblock: null page handle".to_string());
         return std::ptr::null_mut();
@@ -2197,8 +2709,16 @@ pub extern "C" fn tallow_page_disable_adblock(page: *mut c_void) -> *mut c_char 
 /// `Ok(String) | nil` union: returns 0 with `*out_value` set when the property exists,
 /// 1 when it does not, and -1 with `tallow_last_error` set on failure. A plain status
 /// return could not distinguish "absent" from "empty string".
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_property(
+pub unsafe extern "C" fn tallow_element_property(
     el: *mut c_void,
     key: *const c_char,
     out_value: *mut *mut c_char,
@@ -2230,8 +2750,16 @@ pub extern "C" fn tallow_element_property(
 }
 
 /// `Page.simulate_human_session()` — Result<()>, the void-family rc pair.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_simulate_human_session(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_simulate_human_session(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("simulate_human_session: null page handle".to_string());
         return -1;
@@ -2249,8 +2777,16 @@ pub extern "C" fn tallow_page_simulate_human_session(page: *mut c_void) -> i32 {
 
 /// `Page.dom_get_title()` — Result<String>: a C string on success, null + last_error
 /// on failure, which `wrap_ptr_in_result` turns into the Ok/Err pair.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_dom_get_title(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_dom_get_title(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("dom_get_title: null page handle".to_string());
         return std::ptr::null_mut();
@@ -2269,8 +2805,16 @@ pub extern "C" fn tallow_page_dom_get_title(page: *mut c_void) -> *mut c_char {
 /// `Page.max_privacy()` — builds the max-privacy plugin set and applies it through the
 /// shared helper, returning the interpreter's bare String. Errors inside the plugin
 /// application are ignored for parity, exactly as in the blocker FFIs.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_max_privacy(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_max_privacy(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("max_privacy: null page handle".to_string());
         return std::ptr::null_mut();
@@ -2288,8 +2832,16 @@ pub extern "C" fn tallow_page_max_privacy(page: *mut c_void) -> *mut c_char {
 }
 
 /// Whether the element is visible. Returns 1 for true, 0 for false, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_is_visible(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_is_visible(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("is_visible: null element handle".to_string());
         return -1;
@@ -2307,8 +2859,16 @@ pub extern "C" fn tallow_element_is_visible(el: *mut c_void) -> i32 {
 }
 
 /// Check if an element is enabled. Returns 1 if enabled, 0 if disabled, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_element_is_enabled(el: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_element_is_enabled(el: *mut c_void) -> i32 {
     if el.is_null() {
         set_last_error("is_enabled: null element handle".to_string());
         return -1;
@@ -2329,8 +2889,16 @@ pub extern "C" fn tallow_element_is_enabled(el: *mut c_void) -> i32 {
 
 /// Extract text from all elements matching a selector. Returns JSON array string.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_extract_all_text(
+pub unsafe extern "C" fn tallow_page_extract_all_text(
     page: *mut c_void,
     selector: *const c_char,
 ) -> *mut c_char {
@@ -2363,8 +2931,16 @@ pub extern "C" fn tallow_page_extract_all_text(
 
 /// Evaluate a JavaScript expression on the page. Returns result as string.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_evaluate(
+pub unsafe extern "C" fn tallow_page_evaluate(
     page: *mut c_void,
     expression: *const c_char,
 ) -> *mut c_char {
@@ -2394,8 +2970,16 @@ pub extern "C" fn tallow_page_evaluate(
 
 /// Get the accessibility tree as a JSON string.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_accessibility_tree(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_accessibility_tree(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("accessibility_tree: null page handle".to_string());
         return std::ptr::null_mut();
@@ -2421,8 +3005,16 @@ pub extern "C" fn tallow_page_accessibility_tree(page: *mut c_void) -> *mut c_ch
 
 /// Detect CAPTCHA on the current page. Returns JSON object string or "null" if none.
 /// Caller must free with tallow_free_string(). Returns null ptr on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_detect_captcha(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_detect_captcha(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("detect_captcha: null page handle".to_string());
         return std::ptr::null_mut();
@@ -2456,8 +3048,16 @@ pub extern "C" fn tallow_page_detect_captcha(page: *mut c_void) -> *mut c_char {
 // ── Stealth ───────────────────────────────────────────────────────────────
 
 /// Apply a Chrome/Windows stealth profile to the page. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_apply_stealth(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_apply_stealth(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("apply_stealth: null page handle".to_string());
         return -1;
@@ -2479,8 +3079,16 @@ pub extern "C" fn tallow_page_apply_stealth(page: *mut c_void) -> i32 {
 /// Enter an iframe by CSS selector. Returns a new page handle scoped to the iframe.
 /// Returns null on error. Free with `tallow_page_free`, NOT `tallow_browser_close`
 /// (which only frees Browser handles — calling it on a Page would corrupt memory).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_enter_iframe(
+pub unsafe extern "C" fn tallow_page_enter_iframe(
     page: *mut c_void,
     selector: *const c_char,
 ) -> *mut c_void {
@@ -2509,8 +3117,16 @@ pub extern "C" fn tallow_page_enter_iframe(
 // ── Resource Blocking ─────────────────────────────────────────────────────
 
 /// Block non-essential resources (images, fonts, media). Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_block_resources(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_block_resources(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("block_resources: null page handle".to_string());
         return -1;
@@ -2531,8 +3147,16 @@ pub extern "C" fn tallow_page_block_resources(page: *mut c_void) -> i32 {
 /// Handle a cookie consent banner.
 /// `strategy`: 0 = reject non-essential, 1 = accept all, 2 = dismiss.
 /// Returns 1 if banner found and handled, 0 if no banner found, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_handle_cookie_consent(page: *mut c_void, strategy: i32) -> i32 {
+pub unsafe extern "C" fn tallow_page_handle_cookie_consent(page: *mut c_void, strategy: i32) -> i32 {
     if page.is_null() {
         set_last_error("handle_cookie_consent: null page handle".to_string());
         return -1;
@@ -2577,8 +3201,16 @@ pub struct AuthenticatedRaw {
 /// cookies attached, egressing through the same contract as the browser zone.
 /// The tuple returned by `Page::authenticated_request` is marshalled into a
 /// flat out-parameter so the native plane can build `AuthenticatedResponse`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_authenticated_request(
+pub unsafe extern "C" fn tallow_page_authenticated_request(
     page: *mut c_void,
     url: *const c_char,
     method: *const c_char,
@@ -2622,8 +3254,16 @@ pub extern "C" fn tallow_page_authenticated_request(
 
 /// `Page.cookie_string(url)`: the Cookie header for that URL. Returns a C string
 /// (caller must free) or null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_cookie_string(
+pub unsafe extern "C" fn tallow_page_cookie_string(
     page: *mut c_void,
     url: *const c_char,
 ) -> *mut c_char {
@@ -2651,8 +3291,16 @@ pub extern "C" fn tallow_page_cookie_string(
 
 /// `Page.set_cookies_from_header(header, domain, path)`: parse a Set-Cookie style
 /// header and install each cookie for the domain.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_set_cookies_from_header(
+pub unsafe extern "C" fn tallow_page_set_cookies_from_header(
     page: *mut c_void,
     header: *const c_char,
     domain: *const c_char,
@@ -2692,8 +3340,16 @@ pub extern "C" fn tallow_page_set_cookies_from_header(
 /// visible label. `by` is the same three-way name the stdlib signature exposes,
 /// resolved here so both planes agree on what an unknown name means (a loud
 /// error, not a silent default).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_select(
+pub unsafe extern "C" fn tallow_page_select(
     page: *mut c_void,
     selector: *const c_char,
     option: *const c_char,
@@ -2761,8 +3417,16 @@ pub extern "C" fn tallow_page_select(
 /// `Page.fill(selector, value)`: query the element, clear it, then type the
 /// value. Composition of existing ElementHandle operations — no new CDP code —
 /// so the interpreted and native planes cannot diverge on what "fill" means.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_fill(
+pub unsafe extern "C" fn tallow_page_fill(
     page: *mut c_void,
     selector: *const c_char,
     text: *const c_char,
@@ -2807,8 +3471,15 @@ pub extern "C" fn tallow_page_fill(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_handle_cookie_consent_str(
+pub unsafe extern "C" fn tallow_page_handle_cookie_consent_str(
     page: *mut c_void,
     strategy: *const c_char,
 ) -> i32 {
@@ -2844,8 +3515,16 @@ pub extern "C" fn tallow_page_handle_cookie_consent_str(
 /// Each element is a C string pointer bitcast into an i64 slot — the shape a
 /// native `[]String` literal has. The buffer and the element strings are leaked,
 /// like every other native array this runtime hands out. Null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_extract_all_text_array(
+pub unsafe extern "C" fn tallow_page_extract_all_text_array(
     page: *mut c_void,
     selector: *const c_char,
 ) -> *mut c_void {
@@ -2890,8 +3569,16 @@ pub extern "C" fn tallow_page_extract_all_text_array(
 /// Sibling of `tallow_page_detect_pagination`, which returns a JSON string: that
 /// one cannot serve the declared `PaginationInfo?`. Both share the one
 /// `Page::detect_pagination` call.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_detect_pagination_fields(
+pub unsafe extern "C" fn tallow_page_detect_pagination_fields(
     page: *mut c_void,
     strategy_out: *mut *mut c_char,
     next_url_out: *mut *mut c_char,
@@ -2934,8 +3621,16 @@ pub extern "C" fn tallow_page_detect_pagination_fields(
 /// Wait for the page to become stable (no DOM mutations).
 /// `timeout_ms`: max time to wait. `quiesce_ms`: quiet period before declaring stable.
 /// Returns 0 on success, -1 on timeout/error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_stable(
+pub unsafe extern "C" fn tallow_page_wait_stable(
     page: *mut c_void,
     timeout_ms: u64,
     quiesce_ms: u64,
@@ -2962,8 +3657,16 @@ pub extern "C" fn tallow_page_wait_stable(
 
 /// Detect pagination on the current page. Returns JSON object or "null".
 /// Caller must free with tallow_free_string(). Returns null ptr on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_detect_pagination(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_detect_pagination(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("detect_pagination: null page handle".to_string());
         return std::ptr::null_mut();
@@ -2996,8 +3699,16 @@ pub extern "C" fn tallow_page_detect_pagination(page: *mut c_void) -> *mut c_cha
 /// Get all console messages as a JSON array string.
 /// Each element: `{"level":"log","text":"...","timestamp":1234567.89}`.
 /// Caller must free with tallow_free_string(). Returns null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_console_messages(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_console_messages(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("console_messages: null page handle".to_string());
         return std::ptr::null_mut();
@@ -3018,8 +3729,16 @@ pub extern "C" fn tallow_page_console_messages(page: *mut c_void) -> *mut c_char
 }
 
 /// Clear all captured console messages. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_clear_console(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_clear_console(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("clear_console: null page handle".to_string());
         return -1;
@@ -3041,8 +3760,16 @@ pub extern "C" fn tallow_page_clear_console(page: *mut c_void) -> i32 {
 /// - `quality`— JPEG quality 1–100 (0 = use default 90).
 ///
 /// Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_start_recording(
+pub unsafe extern "C" fn tallow_page_start_recording(
     page: *mut c_void,
     width: i32,
     height: i32,
@@ -3087,8 +3814,16 @@ pub extern "C" fn tallow_page_start_recording(
 /// - `tallow_recording_result_output_path`
 /// - `tallow_recording_result_resolution`
 /// - `tallow_recording_result_encoding`
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_stop_recording(
+pub unsafe extern "C" fn tallow_page_stop_recording(
     page: *mut c_void,
     output_path: *const c_char,
 ) -> *mut c_void {
@@ -3117,8 +3852,16 @@ pub extern "C" fn tallow_page_stop_recording(
 }
 
 /// Get the frame count from a RecordingResult handle.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_frame_count(result: *const c_void) -> i64 {
+pub unsafe extern "C" fn tallow_recording_result_frame_count(result: *const c_void) -> i64 {
     if result.is_null() {
         return -1;
     }
@@ -3127,8 +3870,16 @@ pub extern "C" fn tallow_recording_result_frame_count(result: *const c_void) -> 
 }
 
 /// Get the duration in seconds from a RecordingResult handle.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_duration_secs(result: *const c_void) -> f64 {
+pub unsafe extern "C" fn tallow_recording_result_duration_secs(result: *const c_void) -> f64 {
     if result.is_null() {
         return -1.0;
     }
@@ -3137,8 +3888,16 @@ pub extern "C" fn tallow_recording_result_duration_secs(result: *const c_void) -
 }
 
 /// Get the file size in bytes from a RecordingResult handle.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_file_size(result: *const c_void) -> i64 {
+pub unsafe extern "C" fn tallow_recording_result_file_size(result: *const c_void) -> i64 {
     if result.is_null() {
         return -1;
     }
@@ -3148,8 +3907,16 @@ pub extern "C" fn tallow_recording_result_file_size(result: *const c_void) -> i6
 
 /// Get the output path from a RecordingResult handle.
 /// Caller must free with tallow_free_string(). Returns null if handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_output_path(
+pub unsafe extern "C" fn tallow_recording_result_output_path(
     result: *const c_void,
 ) -> *mut c_char {
     if result.is_null() {
@@ -3161,8 +3928,16 @@ pub extern "C" fn tallow_recording_result_output_path(
 
 /// Get the resolution string (e.g. `"3840x2160"`) from a RecordingResult.
 /// Caller must free with tallow_free_string(). Returns null if handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_resolution(
+pub unsafe extern "C" fn tallow_recording_result_resolution(
     result: *const c_void,
 ) -> *mut c_char {
     if result.is_null() {
@@ -3174,8 +3949,16 @@ pub extern "C" fn tallow_recording_result_resolution(
 
 /// Get the encoding strategy used (e.g. `"ffmpeg"`, `"avi_mjpeg"`, `"frames"`).
 /// Caller must free with tallow_free_string(). Returns null if handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_encoding(
+pub unsafe extern "C" fn tallow_recording_result_encoding(
     result: *const c_void,
 ) -> *mut c_char {
     if result.is_null() {
@@ -3186,8 +3969,16 @@ pub extern "C" fn tallow_recording_result_encoding(
 }
 
 /// Free a RecordingResult handle. Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_recording_result_free(result: *mut c_void) {
+pub unsafe extern "C" fn tallow_recording_result_free(result: *mut c_void) {
     if !result.is_null() {
         unsafe {
             drop(Box::from_raw(
@@ -3205,8 +3996,16 @@ pub extern "C" fn tallow_recording_result_free(result: *mut c_void) {
 /// - `elapsed_out`     — elapsed seconds
 ///
 /// Returns 0 on success, -1 if the page handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_recording_status(
+pub unsafe extern "C" fn tallow_page_recording_status(
     page: *mut c_void,
     active_out: *mut i32,
     frame_count_out: *mut i64,
@@ -3236,8 +4035,16 @@ pub extern "C" fn tallow_page_recording_status(
 // ── Additional Page wrappers (navigation, xpath, frames, throttling) ─────
 
 /// Navigate back in history. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_go_back(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_go_back(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("go_back: null page handle".to_string());
         return -1;
@@ -3250,8 +4057,16 @@ pub extern "C" fn tallow_page_go_back(page: *mut c_void) -> i32 {
 }
 
 /// Navigate forward in history. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_go_forward(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_go_forward(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("go_forward: null page handle".to_string());
         return -1;
@@ -3267,8 +4082,16 @@ pub extern "C" fn tallow_page_go_forward(page: *mut c_void) -> i32 {
 /// handler kind and make sure the CDP domains that feed it are enabled.
 /// See docs/browser-callback-abi.md: the compiled world has no function table to
 /// look a name up in, so codegen hands over the address of a wrapper.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_register_handler(
+pub unsafe extern "C" fn tallow_page_register_handler(
     page: *mut c_void,
     kind: *const c_char,
     handler: *mut c_void,
@@ -3302,8 +4125,16 @@ pub extern "C" fn tallow_page_register_handler(
 /// binding and store the compiled wrapper. Unlike `on_*`, the name travels in
 /// the `Runtime.bindingCalled` payload, so the pump selects the handler per
 /// event.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_expose_binding(
+pub unsafe extern "C" fn tallow_page_expose_binding(
     page: *mut c_void,
     name: *const c_char,
     handler: *mut c_void,
@@ -3345,8 +4176,16 @@ thread_local! {
 /// what keeps handler output in program order on both planes.
 ///
 /// Returns the number of events delivered, or -1 on nesting overflow.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_pump(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_pump(page: *mut c_void) -> i32 {
     if page.is_null() {
         return 0;
     }
@@ -3403,8 +4242,16 @@ pub extern "C" fn tallow_page_pump(page: *mut c_void) -> i32 {
 }
 
 /// Wait for a selector to appear. Returns an opaque element handle, or null on timeout/error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_selector(
+pub unsafe extern "C" fn tallow_page_wait_for_selector(
     page: *mut c_void,
     selector: *const c_char,
     timeout_ms: u64,
@@ -3426,8 +4273,16 @@ pub extern "C" fn tallow_page_wait_for_selector(
 }
 
 /// Query a single element by XPath. Returns null if not found or on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_query_xpath(
+pub unsafe extern "C" fn tallow_page_query_xpath(
     page: *mut c_void,
     xpath: *const c_char,
 ) -> *mut c_void {
@@ -3448,8 +4303,16 @@ pub extern "C" fn tallow_page_query_xpath(
 }
 
 /// Query all elements by XPath. Returns an opaque array handle (Box<Vec<*mut c_void>>).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_query_xpath_all(
+pub unsafe extern "C" fn tallow_page_query_xpath_all(
     page: *mut c_void,
     xpath: *const c_char,
 ) -> *mut c_void {
@@ -3475,8 +4338,16 @@ pub extern "C" fn tallow_page_query_xpath_all(
 }
 
 /// List all frames in the page. Returns a JSON-encoded C string of FrameInfo array.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_frames(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_frames(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("frames: null page handle".to_string());
         return std::ptr::null_mut();
@@ -3493,8 +4364,16 @@ pub extern "C" fn tallow_page_frames(page: *mut c_void) -> *mut c_char {
 
 /// Extract a given attribute from all elements matching a selector.
 /// Returns a JSON-encoded C string array.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_extract_all_attrs(
+pub unsafe extern "C" fn tallow_page_extract_all_attrs(
     page: *mut c_void,
     selector: *const c_char,
     attr: *const c_char,
@@ -3523,8 +4402,16 @@ pub extern "C" fn tallow_page_extract_all_attrs(
 }
 
 /// Capture a full DOM snapshot. Returns a JSON-encoded C string.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_capture_dom_snapshot(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_capture_dom_snapshot(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("capture_dom_snapshot: null page handle".to_string());
         return std::ptr::null_mut();
@@ -3537,8 +4424,16 @@ pub extern "C" fn tallow_page_capture_dom_snapshot(page: *mut c_void) -> *mut c_
 }
 
 /// Extract structured data (JSON-LD, microdata, OpenGraph). Returns a JSON-encoded C string.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_extract_structured_data(page: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_page_extract_structured_data(page: *mut c_void) -> *mut c_char {
     if page.is_null() {
         set_last_error("extract_structured_data: null page handle".to_string());
         return std::ptr::null_mut();
@@ -3551,8 +4446,16 @@ pub extern "C" fn tallow_page_extract_structured_data(page: *mut c_void) -> *mut
 }
 
 /// Set the download path for the page. Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_set_download_path(
+pub unsafe extern "C" fn tallow_page_set_download_path(
     page: *mut c_void,
     path: *const c_char,
 ) -> i32 {
@@ -3572,8 +4475,16 @@ pub extern "C" fn tallow_page_set_download_path(
 }
 
 /// Throttle network. download/upload in kbps, latency in ms. Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_throttle_network(
+pub unsafe extern "C" fn tallow_page_throttle_network(
     page: *mut c_void,
     download_kbps: f64,
     upload_kbps: f64,
@@ -3591,8 +4502,16 @@ pub extern "C" fn tallow_page_throttle_network(
 }
 
 /// Disable network throttling. Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_disable_network_throttling(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_disable_network_throttling(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("disable_network_throttling: null page handle".to_string());
         return -1;
@@ -3605,8 +4524,16 @@ pub extern "C" fn tallow_page_disable_network_throttling(page: *mut c_void) -> i
 }
 
 /// Send a keyboard shortcut string like "Ctrl+A" or "Ctrl+Shift+T". Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_keyboard_shortcut(
+pub unsafe extern "C" fn tallow_page_keyboard_shortcut(
     page: *mut c_void,
     shortcut: *const c_char,
 ) -> i32 {
@@ -3646,8 +4573,16 @@ pub extern "C" fn tallow_page_keyboard_shortcut(
 }
 
 /// Scroll by pixel delta. Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_scroll_by(
+pub unsafe extern "C" fn tallow_page_scroll_by(
     page: *mut c_void,
     dx: f64,
     dy: f64,
@@ -3664,8 +4599,16 @@ pub extern "C" fn tallow_page_scroll_by(
 }
 
 /// Scroll to bottom of page. Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_scroll_to_bottom(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_scroll_to_bottom(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("scroll_to_bottom: null page handle".to_string());
         return -1;
@@ -3678,8 +4621,16 @@ pub extern "C" fn tallow_page_scroll_to_bottom(page: *mut c_void) -> i32 {
 }
 
 /// Sleep for `ms` milliseconds (Page.wait_for_timeout). Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_timeout(page: *mut c_void, ms: i64) -> i32 {
+pub unsafe extern "C" fn tallow_page_wait_for_timeout(page: *mut c_void, ms: i64) -> i32 {
     if page.is_null() {
         set_last_error("wait_for_timeout: null page handle".to_string());
         return -1;
@@ -3694,8 +4645,16 @@ pub extern "C" fn tallow_page_wait_for_timeout(page: *mut c_void, ms: i64) -> i3
 /// native plane can build `WaitResult` instead of returning a bare status. The
 /// interpreter reads `elapsed_ms` from the runtime, so the number must come from
 /// the same clock here.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_wait_for_timeout_ms(page: *mut c_void, ms: i64) -> i64 {
+pub unsafe extern "C" fn tallow_page_wait_for_timeout_ms(page: *mut c_void, ms: i64) -> i64 {
     if page.is_null() {
         set_last_error("wait_for_timeout: null page handle".to_string());
         return -1;
@@ -3715,8 +4674,16 @@ pub extern "C" fn tallow_page_wait_for_timeout_ms(page: *mut c_void, ms: i64) ->
 }
 
 /// Block all non-essential resources (images, fonts, media, ads). Returns 0/-1.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_block_non_essential(page: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_page_block_non_essential(page: *mut c_void) -> i32 {
     if page.is_null() {
         set_last_error("block_non_essential: null page handle".to_string());
         return -1;
@@ -3731,8 +4698,16 @@ pub extern "C" fn tallow_page_block_non_essential(page: *mut c_void) -> i32 {
 // ── Page Close ────────────────────────────────────────────────────────────
 
 /// Free a page handle. Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_free(page: *mut c_void) {
+pub unsafe extern "C" fn tallow_page_free(page: *mut c_void) {
     if !page.is_null() {
         unsafe {
             drop(Box::from_raw(page as *mut Page));
@@ -3759,64 +4734,64 @@ mod tests {
 
     #[test]
     fn test_page_content_null_page() {
-        let result = tallow_page_content(std::ptr::null_mut());
+        let result = unsafe { tallow_page_content(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_set_content_null_page() {
         let html = std::ffi::CString::new("<p>test</p>").unwrap();
-        assert_eq!(tallow_page_set_content(std::ptr::null_mut(), html.as_ptr()), -1);
+        assert_eq!(unsafe { tallow_page_set_content(std::ptr::null_mut(), html.as_ptr()) }, -1);
     }
 
     #[test]
     fn test_screenshot_null_page() {
-        let result = tallow_page_screenshot(std::ptr::null_mut());
+        let result = unsafe { tallow_page_screenshot(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_pdf_null_page() {
-        let result = tallow_page_pdf(std::ptr::null_mut());
+        let result = unsafe { tallow_page_pdf(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_get_cookies_null_page() {
-        let result = tallow_page_get_cookies(std::ptr::null_mut());
+        let result = unsafe { tallow_page_get_cookies(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_clear_cookies_null_page() {
-        assert_eq!(tallow_page_clear_cookies(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_page_clear_cookies(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_set_viewport_null_page() {
-        assert_eq!(tallow_page_set_viewport(std::ptr::null_mut(), 1920, 1080, 1.0), -1);
+        assert_eq!(unsafe { tallow_page_set_viewport(std::ptr::null_mut(), 1920, 1080, 1.0) }, -1);
     }
 
     #[test]
     fn test_set_user_agent_null_page() {
         let ua = std::ffi::CString::new("Mozilla/5.0").unwrap();
-        assert_eq!(tallow_page_set_user_agent(std::ptr::null_mut(), ua.as_ptr()), -1);
+        assert_eq!(unsafe { tallow_page_set_user_agent(std::ptr::null_mut(), ua.as_ptr()) }, -1);
     }
 
     #[test]
     fn test_set_geolocation_null_page() {
-        assert_eq!(tallow_page_set_geolocation(std::ptr::null_mut(), 40.7, -74.0, 10.0), -1);
+        assert_eq!(unsafe { tallow_page_set_geolocation(std::ptr::null_mut(), 40.7, -74.0, 10.0) }, -1);
     }
 
     #[test]
     fn test_element_outer_html_null() {
-        let result = tallow_element_outer_html(std::ptr::null_mut());
+        let result = unsafe { tallow_element_outer_html(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_element_tag_name_null() {
-        let result = tallow_element_tag_name(std::ptr::null_mut());
+        let result = unsafe { tallow_element_tag_name(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
@@ -3827,107 +4802,107 @@ mod tests {
         let mut w = 0.0f64;
         let mut h = 0.0f64;
         assert_eq!(
-            tallow_element_bounding_box(std::ptr::null_mut(), &mut x, &mut y, &mut w, &mut h),
+            unsafe { tallow_element_bounding_box(std::ptr::null_mut(), &mut x, &mut y, &mut w, &mut h) },
             -1
         );
     }
 
     #[test]
     fn test_element_focus_null() {
-        assert_eq!(tallow_element_focus(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_element_focus(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_element_clear_null() {
-        assert_eq!(tallow_element_clear(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_element_clear(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_element_scroll_into_view_null() {
-        assert_eq!(tallow_element_scroll_into_view(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_element_scroll_into_view(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_element_is_enabled_null() {
-        assert_eq!(tallow_element_is_enabled(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_element_is_enabled(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_page_extract_all_text_null_page() {
         let sel = std::ffi::CString::new("p").unwrap();
-        let result = tallow_page_extract_all_text(std::ptr::null_mut(), sel.as_ptr());
+        let result = unsafe { tallow_page_extract_all_text(std::ptr::null_mut(), sel.as_ptr()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_evaluate_null_page() {
         let expr = std::ffi::CString::new("1+1").unwrap();
-        let result = tallow_page_evaluate(std::ptr::null_mut(), expr.as_ptr());
+        let result = unsafe { tallow_page_evaluate(std::ptr::null_mut(), expr.as_ptr()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_accessibility_tree_null() {
-        let result = tallow_page_accessibility_tree(std::ptr::null_mut());
+        let result = unsafe { tallow_page_accessibility_tree(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_detect_captcha_null() {
-        let result = tallow_page_detect_captcha(std::ptr::null_mut());
+        let result = unsafe { tallow_page_detect_captcha(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_apply_stealth_null() {
-        assert_eq!(tallow_page_apply_stealth(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_page_apply_stealth(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_page_enter_iframe_null() {
         let sel = std::ffi::CString::new("iframe").unwrap();
-        let result = tallow_page_enter_iframe(std::ptr::null_mut(), sel.as_ptr());
+        let result = unsafe { tallow_page_enter_iframe(std::ptr::null_mut(), sel.as_ptr()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_block_resources_null() {
-        assert_eq!(tallow_page_block_resources(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_page_block_resources(std::ptr::null_mut()) }, -1);
     }
 
     #[test]
     fn test_page_handle_cookie_consent_null() {
-        assert_eq!(tallow_page_handle_cookie_consent(std::ptr::null_mut(), 0), -1);
+        assert_eq!(unsafe { tallow_page_handle_cookie_consent(std::ptr::null_mut(), 0) }, -1);
     }
 
     #[test]
     fn test_page_wait_stable_null() {
-        assert_eq!(tallow_page_wait_stable(std::ptr::null_mut(), 5000, 500), -1);
+        assert_eq!(unsafe { tallow_page_wait_stable(std::ptr::null_mut(), 5000, 500) }, -1);
     }
 
     #[test]
     fn test_page_detect_pagination_null() {
-        let result = tallow_page_detect_pagination(std::ptr::null_mut());
+        let result = unsafe { tallow_page_detect_pagination(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_page_free_null() {
         // Should not panic or crash
-        tallow_page_free(std::ptr::null_mut());
+        unsafe { tallow_page_free(std::ptr::null_mut()) };
     }
 
     // ── Gap 1: Console message FFI null-safety ───────────────────────────
 
     #[test]
     fn test_console_messages_null_page() {
-        let result = tallow_page_console_messages(std::ptr::null_mut());
+        let result = unsafe { tallow_page_console_messages(std::ptr::null_mut()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_clear_console_null_page() {
-        assert_eq!(tallow_page_clear_console(std::ptr::null_mut()), -1);
+        assert_eq!(unsafe { tallow_page_clear_console(std::ptr::null_mut()) }, -1);
     }
 
     // ── Recording FFI null-safety ─────────────────────────────────────────
@@ -3935,7 +4910,7 @@ mod tests {
     #[test]
     fn test_start_recording_null_page() {
         assert_eq!(
-            tallow_page_start_recording(std::ptr::null_mut(), 3840, 2160, 30, 90),
+            unsafe { tallow_page_start_recording(std::ptr::null_mut(), 3840, 2160, 30, 90) },
             -1
         );
     }
@@ -3943,27 +4918,27 @@ mod tests {
     #[test]
     fn test_stop_recording_null_page() {
         let path = std::ffi::CString::new("out.mp4").unwrap();
-        let result = tallow_page_stop_recording(std::ptr::null_mut(), path.as_ptr());
+        let result = unsafe { tallow_page_stop_recording(std::ptr::null_mut(), path.as_ptr()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_recording_result_null_handle() {
-        assert_eq!(tallow_recording_result_frame_count(std::ptr::null()), -1);
+        assert_eq!(unsafe { tallow_recording_result_frame_count(std::ptr::null()) }, -1);
         assert!(
-            (tallow_recording_result_duration_secs(std::ptr::null()) - (-1.0)).abs()
+            (unsafe { tallow_recording_result_duration_secs(std::ptr::null()) } - (-1.0)).abs()
                 < f64::EPSILON
         );
-        assert_eq!(tallow_recording_result_file_size(std::ptr::null()), -1);
-        assert!(tallow_recording_result_output_path(std::ptr::null()).is_null());
-        assert!(tallow_recording_result_resolution(std::ptr::null()).is_null());
-        assert!(tallow_recording_result_encoding(std::ptr::null()).is_null());
+        assert_eq!(unsafe { tallow_recording_result_file_size(std::ptr::null()) }, -1);
+        assert!(unsafe { tallow_recording_result_output_path(std::ptr::null()) }.is_null());
+        assert!(unsafe { tallow_recording_result_resolution(std::ptr::null()) }.is_null());
+        assert!(unsafe { tallow_recording_result_encoding(std::ptr::null()) }.is_null());
     }
 
     #[test]
     fn test_recording_result_free_null() {
         // Must not panic or crash
-        tallow_recording_result_free(std::ptr::null_mut());
+        unsafe { tallow_recording_result_free(std::ptr::null_mut()) };
     }
 
     #[test]
@@ -3972,12 +4947,12 @@ mod tests {
         let mut count = 0i64;
         let mut elapsed = 0.0f64;
         assert_eq!(
-            tallow_page_recording_status(
+            unsafe { tallow_page_recording_status(
                 std::ptr::null_mut(),
                 &mut active,
                 &mut count,
                 &mut elapsed
-            ),
+            ) },
             -1
         );
     }

@@ -42,8 +42,16 @@ use crate::stdlib::regex;
 /// `regex.is_match(pattern, text) -> bool` / `regex.matches(pattern, text)`.
 ///
 /// 1 = match, 0 = no match, -1 = pattern/argument error (see module docs).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_regex_is_match(pattern: *const c_char, text: *const c_char) -> i32 {
+pub unsafe extern "C" fn tallow_regex_is_match(pattern: *const c_char, text: *const c_char) -> i32 {
     let (Some(pattern), Some(text)) = (unsafe { cstr_to_str(pattern) }, unsafe {
         cstr_to_str(text)
     }) else {
@@ -82,8 +90,16 @@ pub extern "C" fn tallow_regex_is_match(pattern: *const c_char, text: *const c_c
 /// match, exactly as the interpreter does (`Regex::replace_all`).
 ///
 /// NULL on a pattern/argument error, with the message in `tallow_last_error()`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_regex_replace(
+pub unsafe extern "C" fn tallow_regex_replace(
     pattern: *const c_char,
     text: *const c_char,
     replacement: *const c_char,
@@ -137,13 +153,13 @@ mod tests {
     }
 
     fn is_match(pattern: &str, text: &str) -> i32 {
-        tallow_regex_is_match(cs(pattern).as_ptr(), cs(text).as_ptr())
+        unsafe { tallow_regex_is_match(cs(pattern).as_ptr(), cs(text).as_ptr()) }
     }
 
     /// `replace` returns a heap C string the emitted code owns; read it out for
     /// the assertion (the test process exits before the leak matters).
     fn replace(pattern: &str, text: &str, repl: &str) -> String {
-        let p = tallow_regex_replace(cs(pattern).as_ptr(), cs(text).as_ptr(), cs(repl).as_ptr());
+        let p = unsafe { tallow_regex_replace(cs(pattern).as_ptr(), cs(text).as_ptr(), cs(repl).as_ptr()) };
         assert!(!p.is_null(), "replace returned NULL for a valid pattern");
         unsafe { CStr::from_ptr(p) }
             .to_str()
@@ -212,7 +228,7 @@ mod tests {
     #[test]
     fn invalid_pattern_is_an_error_not_a_silent_false() {
         assert_eq!(is_match("[", "abc"), -1);
-        let p = tallow_regex_replace(cs("[").as_ptr(), cs("abc").as_ptr(), cs("x").as_ptr());
+        let p = unsafe { tallow_regex_replace(cs("[").as_ptr(), cs("abc").as_ptr(), cs("x").as_ptr()) };
         assert!(
             p.is_null(),
             "replace on an invalid pattern must return NULL, not the unchanged text"
@@ -229,12 +245,12 @@ mod tests {
 
     #[test]
     fn null_arguments_fail_closed() {
-        assert_eq!(tallow_regex_is_match(std::ptr::null(), cs("a").as_ptr()), -1);
-        assert!(tallow_regex_replace(
+        assert_eq!(unsafe { tallow_regex_is_match(std::ptr::null(), cs("a").as_ptr()) }, -1);
+        assert!(unsafe { tallow_regex_replace(
             std::ptr::null(),
             cs("a").as_ptr(),
             cs("b").as_ptr()
-        )
+        ) }
         .is_null());
     }
 }

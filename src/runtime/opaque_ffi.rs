@@ -42,7 +42,7 @@ unsafe fn borrow<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
         return None;
     }
-    std::ffi::CStr::from_ptr(p).to_str().ok()
+    unsafe { std::ffi::CStr::from_ptr(p) }.to_str().ok()
 }
 
 fn fail(e: String) -> *mut c_char {
@@ -96,8 +96,15 @@ pub extern "C" fn tallow_opaque_setup() -> *mut c_char {
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_register_start(password: *const c_char) -> *mut PairRaw {
+pub unsafe extern "C" fn tallow_opaque_register_start(password: *const c_char) -> *mut PairRaw {
     let pw = unsafe { borrow(password) };
     let Some(pw) = pw else {
         return fail_pair("opaque_register_start: null password".into());
@@ -110,8 +117,16 @@ pub extern "C" fn tallow_opaque_register_start(password: *const c_char) -> *mut 
 
 /// Returns the registration response string; the second tuple element from the
 /// protocol layer is empty and carries no meaning.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_register_respond(
+pub unsafe extern "C" fn tallow_opaque_register_respond(
     setup: *const c_char,
     request: *const c_char,
     credential_id: *const c_char,
@@ -144,8 +159,15 @@ pub extern "C" fn tallow_opaque_register_respond(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_register_finish(
+pub unsafe extern "C" fn tallow_opaque_register_finish(
     state: *const c_char,
     password: *const c_char,
     response: *const c_char,
@@ -162,8 +184,15 @@ pub extern "C" fn tallow_opaque_register_finish(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_register_store(upload: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_opaque_register_store(upload: *const c_char) -> *mut c_char {
     let Some(upload) = (unsafe { borrow(upload) }) else {
         return fail("opaque_register_store: null upload".into());
     };
@@ -173,8 +202,15 @@ pub extern "C" fn tallow_opaque_register_store(upload: *const c_char) -> *mut c_
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_login_start(password: *const c_char) -> *mut PairRaw {
+pub unsafe extern "C" fn tallow_opaque_login_start(password: *const c_char) -> *mut PairRaw {
     let Some(pw) = (unsafe { borrow(password) }) else {
         return fail_pair("opaque_login_start: null password".into());
     };
@@ -184,8 +220,15 @@ pub extern "C" fn tallow_opaque_login_start(password: *const c_char) -> *mut Pai
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_login_respond(
+pub unsafe extern "C" fn tallow_opaque_login_respond(
     setup: *const c_char,
     record: *const c_char,
     request: *const c_char,
@@ -208,8 +251,15 @@ pub extern "C" fn tallow_opaque_login_respond(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_login_finish(
+pub unsafe extern "C" fn tallow_opaque_login_finish(
     state: *const c_char,
     password: *const c_char,
     response: *const c_char,
@@ -226,8 +276,15 @@ pub extern "C" fn tallow_opaque_login_finish(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_opaque_login_server_finish(
+pub unsafe extern "C" fn tallow_opaque_login_server_finish(
     state: *const c_char,
     finalization: *const c_char,
 ) -> *mut c_char {
@@ -249,7 +306,7 @@ mod tests {
 
     unsafe fn s(p: *mut c_char) -> String {
         assert!(!p.is_null(), "null C string");
-        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+        unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 
     #[test]

@@ -47,8 +47,16 @@ pub const PROVENANCE_RECORD_SLOTS: usize = 8;
 /// Returns 0 on success, -1 with `tallow_last_error` set otherwise. The string
 /// slots are heap copies owned by the returned record — the arena has no drop
 /// hook, so they are never freed (a leak, not a dangling pointer).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_provenance_record(
+pub unsafe extern "C" fn tallow_provenance_record(
     source_url: *const c_char,
     egress_label: *const c_char,
     egress_tier: *const c_char,
@@ -164,14 +172,14 @@ mod tests {
     #[test]
     fn record_fills_every_declared_field() {
         let mut slots = [0i64; PROVENANCE_RECORD_SLOTS];
-        let rc = tallow_provenance_record(
+        let rc = unsafe { tallow_provenance_record(
             c("https://example.com/x").as_ptr(),
             c("pool-us-1").as_ptr(),
             c("residential").as_ptr(),
             200,
             c("abc123").as_ptr(),
             slots.as_mut_ptr(),
-        );
+        ) };
         assert_eq!(rc, 0);
         assert_eq!(
             slot_str(&slots, 0).as_deref(),
@@ -203,25 +211,25 @@ mod tests {
     fn null_arguments_fail_closed() {
         let mut slots = [0i64; PROVENANCE_RECORD_SLOTS];
         assert_eq!(
-            tallow_provenance_record(
+            unsafe { tallow_provenance_record(
                 std::ptr::null(),
                 c("l").as_ptr(),
                 c("t").as_ptr(),
                 200,
                 c("h").as_ptr(),
                 slots.as_mut_ptr(),
-            ),
+            ) },
             -1
         );
         assert_eq!(
-            tallow_provenance_record(
+            unsafe { tallow_provenance_record(
                 c("u").as_ptr(),
                 c("l").as_ptr(),
                 c("t").as_ptr(),
                 200,
                 c("h").as_ptr(),
                 std::ptr::null_mut(),
-            ),
+            ) },
             -1
         );
     }

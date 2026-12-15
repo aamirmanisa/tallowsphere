@@ -373,8 +373,16 @@ struct FetchResponse {
 /// Perform an HTTP GET request. Returns an opaque response handle, or null on error.
 ///
 /// The caller must free the handle with tallow_response_free().
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_fetch(url: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_fetch(url: *const c_char) -> *mut c_void {
     let url_str = match unsafe { cstr_to_str(url) } {
         Some(s) => s,
         None => {
@@ -420,8 +428,16 @@ pub extern "C" fn tallow_fetch(url: *const c_char) -> *mut c_void {
 /// - `body_len`: number of valid bytes in `body` (ignored when body is null).
 ///
 /// The caller must free the handle with tallow_response_free().
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_fetch_method(
+pub unsafe extern "C" fn tallow_fetch_method(
     url: *const c_char,
     method: *const c_char,
     body: *const c_char,
@@ -518,8 +534,16 @@ fn response_to_handle_result(
 
 /// Get the HTTP status code from a response handle.
 /// Returns -1 if the handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_response_status(handle: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_response_status(handle: *mut c_void) -> i32 {
     if handle.is_null() {
         return -1;
     }
@@ -529,8 +553,16 @@ pub extern "C" fn tallow_response_status(handle: *mut c_void) -> i32 {
 
 /// Get the response body as a C string. Caller must free with tallow_free_string().
 /// Returns null if the handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_response_body(handle: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_response_body(handle: *mut c_void) -> *mut c_char {
     if handle.is_null() {
         return std::ptr::null_mut();
     }
@@ -540,8 +572,16 @@ pub extern "C" fn tallow_response_body(handle: *mut c_void) -> *mut c_char {
 
 /// Get the final URL (after redirects) as a C string. Caller must free with tallow_free_string().
 /// Returns null if the handle is null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_response_url(handle: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_response_url(handle: *mut c_void) -> *mut c_char {
     if handle.is_null() {
         return std::ptr::null_mut();
     }
@@ -551,8 +591,16 @@ pub extern "C" fn tallow_response_url(handle: *mut c_void) -> *mut c_char {
 
 /// Free a response handle previously returned by tallow_fetch().
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_response_free(handle: *mut c_void) {
+pub unsafe extern "C" fn tallow_response_free(handle: *mut c_void) {
     if !handle.is_null() {
         unsafe {
             drop(Box::from_raw(handle as *mut FetchResponse));
@@ -772,8 +820,16 @@ fn result_box(tag: i64, payload: *mut c_void, value_type: i64) -> i64 {
 /// `Err(message)` otherwise. A null `urls` (the interpreter's `nil`) yields an
 /// empty array plus `set_last_error`; codegen refuses that case loudly before
 /// calling in.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_http_batch(urls: *mut c_void, concurrency: i64) -> *mut c_void {
+pub unsafe extern "C" fn tallow_http_batch(urls: *mut c_void, concurrency: i64) -> *mut c_void {
     let Some(slots) = batch_slots(urls) else {
         set_last_error("http.batch requires a [String] URLs argument".to_string());
         return crate::runtime::browser::native_array(Vec::new());
@@ -809,8 +865,16 @@ pub extern "C" fn tallow_http_batch(urls: *mut c_void, concurrency: i64) -> *mut
 ///
 /// Per-URL failures still never abort the batch. `error` is NULL on a
 /// successful entry; codegen guards the null instead of dereferencing it.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_http_batch_entries(urls: *mut c_void, concurrency: i64) -> *mut c_void {
+pub unsafe extern "C" fn tallow_http_batch_entries(urls: *mut c_void, concurrency: i64) -> *mut c_void {
     let Some(slots) = batch_slots(urls) else {
         set_last_error("http.batch requires a [String] URLs argument".to_string());
         return crate::runtime::browser::native_array(Vec::new());
@@ -1194,7 +1258,7 @@ mod tests {
 
     #[test]
     fn batch_null_urls_is_an_empty_array_plus_reported_error() {
-        let arr = tallow_http_batch(std::ptr::null_mut(), -1);
+        let arr = unsafe { tallow_http_batch(std::ptr::null_mut(), -1) };
         assert!(
             !arr.is_null(),
             "a null URLs argument must still yield a usable (empty) array"
@@ -1216,7 +1280,7 @@ mod tests {
     #[test]
     fn batch_empty_urls_array_is_zero_entries_without_network() {
         let arr = crate::runtime::browser::native_array(Vec::new());
-        let out = tallow_http_batch(arr, -1);
+        let out = unsafe { tallow_http_batch(arr, -1) };
         assert!(!out.is_null());
         assert_eq!(unsafe { *(out as *const i64) }, 0);
     }
@@ -1375,7 +1439,7 @@ mod tests {
         }
 
         let url = format!("http://{addr}/f429");
-        let handle = tallow_fetch(crate::runtime::string_to_cstr(&url));
+        let handle = unsafe { tallow_fetch(crate::runtime::string_to_cstr(&url)) };
 
         // Restore ambient env immediately after the request.
         for (key, prev) in [

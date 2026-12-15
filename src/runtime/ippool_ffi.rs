@@ -47,8 +47,16 @@ pub extern "C" fn tallow_ippool_create(capacity: i32, _seed_count: i32) -> *mut 
 ///
 /// Returns a heap C string the caller must free with `tallow_free_string`,
 /// or null when the pool is empty (check `tallow_last_error`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ippool_acquire(pool: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_ippool_acquire(pool: *mut c_void) -> *mut c_char {
     if pool.is_null() {
         super::set_last_error("ippool.acquire: null pool handle".to_string());
         return std::ptr::null_mut();
@@ -71,8 +79,16 @@ pub extern "C" fn tallow_ippool_acquire(pool: *mut c_void) -> *mut c_char {
 
 /// Return a proxy address to the pool (no-op if the pool is at capacity or
 /// either argument is null).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ippool_release(pool: *mut c_void, proxy: *const c_char) {
+pub unsafe extern "C" fn tallow_ippool_release(pool: *mut c_void, proxy: *const c_char) {
     if pool.is_null() || proxy.is_null() {
         return;
     }
@@ -86,8 +102,16 @@ pub extern "C" fn tallow_ippool_release(pool: *mut c_void, proxy: *const c_char)
 }
 
 /// Number of proxy addresses currently held in the pool.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ippool_active(pool: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_ippool_active(pool: *mut c_void) -> i32 {
     if pool.is_null() {
         return 0;
     }
@@ -96,8 +120,16 @@ pub extern "C" fn tallow_ippool_active(pool: *mut c_void) -> i32 {
 }
 
 /// Maximum number of proxy addresses the pool can hold.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ippool_capacity(pool: *mut c_void) -> i32 {
+pub unsafe extern "C" fn tallow_ippool_capacity(pool: *mut c_void) -> i32 {
     if pool.is_null() {
         return 0;
     }
@@ -106,8 +138,16 @@ pub extern "C" fn tallow_ippool_capacity(pool: *mut c_void) -> i32 {
 }
 
 /// Backend name ("memory") as a static C string. Do not free.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ippool_backend_name(_pool: *mut c_void) -> *const c_char {
+pub unsafe extern "C" fn tallow_ippool_backend_name(_pool: *mut c_void) -> *const c_char {
     b"memory\0".as_ptr() as *const c_char
 }
 
@@ -119,8 +159,8 @@ mod tests {
     fn pool_acquire_release_roundtrip() {
         let pool = tallow_ippool_create(4, 0);
         assert!(!pool.is_null());
-        assert_eq!(tallow_ippool_active(pool), 0);
-        assert_eq!(tallow_ippool_capacity(pool), 4);
+        assert_eq!(unsafe { tallow_ippool_active(pool) }, 0);
+        assert_eq!(unsafe { tallow_ippool_capacity(pool) }, 4);
         // Compare content, not pointer identity: the two `b"memory\0"` literals
         // are separate statics, and whether the linker merges them is a
         // toolchain detail (it does on GNU ld, it does not on MSVC).
@@ -128,21 +168,21 @@ mod tests {
         assert_eq!(name.to_str().unwrap(), "memory");
 
         // Empty pool → acquire returns null with an error.
-        assert!(tallow_ippool_acquire(pool).is_null());
+        assert!(unsafe { tallow_ippool_acquire(pool) }.is_null());
 
         let addr = CString::new("127.0.0.1:8080").unwrap();
-        tallow_ippool_release(pool, addr.as_ptr());
-        assert_eq!(tallow_ippool_active(pool), 1);
+        unsafe { tallow_ippool_release(pool, addr.as_ptr()) };
+        assert_eq!(unsafe { tallow_ippool_active(pool) }, 1);
 
-        let got = tallow_ippool_acquire(pool);
+        let got = unsafe { tallow_ippool_acquire(pool) };
         assert!(!got.is_null());
         let got = unsafe { CStr::from_ptr(got) }.to_str().unwrap().to_string();
         assert_eq!(got, "127.0.0.1:8080");
-        assert_eq!(tallow_ippool_active(pool), 0);
+        assert_eq!(unsafe { tallow_ippool_active(pool) }, 0);
 
         // Null safety.
-        tallow_ippool_release(std::ptr::null_mut(), addr.as_ptr());
-        tallow_ippool_release(pool, std::ptr::null());
-        assert!(tallow_ippool_acquire(std::ptr::null_mut()).is_null());
+        unsafe { tallow_ippool_release(std::ptr::null_mut(), addr.as_ptr()) };
+        unsafe { tallow_ippool_release(pool, std::ptr::null()) };
+        assert!(unsafe { tallow_ippool_acquire(std::ptr::null_mut()) }.is_null());
     }
 }
