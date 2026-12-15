@@ -64,6 +64,22 @@
 //! parses it (checked when this module landed, not asserted in the test suite — a test must not
 //! depend on a CLI being installed).
 
+//! ## Side channels and key hygiene
+//!
+//! num-bigint is a general-purpose arbitrary-precision library: its modpow, division and
+//! modular-inverse routines are NOT constant-time, so the private-exponent operation in
+//! blind_sign and the key generation below leak timing that depends on the secret. The
+//! surface keeps that exposure narrow on purpose: every blind_sign call generates a fresh
+//! key, signs once and drops it, so no secret is ever exercised twice or reachable by a
+//! remote party who could time repeated signings. Do not reuse Signer for a long-lived
+//! key served to other processes without moving the private operation to a constant-time
+//! implementation (or adding RSA base blinding).
+//!
+//! num-bigint 0.4 has no zeroize support. Signer wipes d on drop and generate_signer wipes
+//! p, q, p-1, q-1 and lambda before returning, by overwriting each value's own limb buffer
+//! (see wipe_biguint). Temporaries created inside num-bigint's arithmetic are not reachable
+//! from here and are not wiped; this is best-effort hygiene, not a guarantee.
+
 use num_bigint::{BigInt, BigUint, Sign};
 use sha2::{Digest, Sha384};
 
@@ -485,6 +501,27 @@ pub struct Signer {
     d: BigUint,
 }
 
+impl Drop for Signer {
+    fn drop(&mut self) {
+        wipe_biguint(&mut self.d);
+    }
+}
+
+/// Best-effort wipe of a BigUint's limbs before it is freed.
+///
+/// num-bigint 0.4 has no zeroize feature. assign_from_slice clears the digit vector and
+/// refills it in place, so writing as many zero words as the value occupies overwrites the
+/// existing heap buffer (no reallocation: the length needed equals the length it had).
+/// black_box keeps the stores from being treated as dead before the free.
+fn wipe_biguint(x: &mut BigUint) {
+    let words = x.bits().div_ceil(32) as usize;
+    if words == 0 {
+        return;
+    }
+    x.assign_from_slice(&vec![0u32; words]);
+    std::hint::black_box(&*x);
+}
+
 impl Signer {
     pub fn modulus(&self) -> &BigUint {
         &self.n
@@ -519,19 +556,23 @@ pub fn generate_signer(bits: u32) -> Result<Signer, String> {
     let e = BigUint::from(PUBLIC_EXPONENT);
     let half = (bits / 2) as usize;
     loop {
-        let p = random_prime(half);
-        let q = random_prime(half);
-        if p == q {
+        let mut p = random_prime(half);
+        let mut q = random_prime(half);
+        let n = &p * &q;
+        if p == q || n.bits() as u32 != bits {
+            // the product may come out one bit short; discarded primes are wiped too
+            wipe_biguint(&mut p);
+            wipe_biguint(&mut q);
             continue;
         }
-        let n = &p * &q;
-        if n.bits() as u32 != bits {
-            continue; // the product may come out one bit short
+        let mut p1 = &p - BigUint::from(1u32);
+        let mut q1 = &q - BigUint::from(1u32);
+        let mut lambda = (&p1 * &q1) / gcd(p1.clone(), q1.clone()); // Carmichael's λ(n) for n = p*q
+        let d = mod_inverse(&e, &lambda);
+        for secret in [&mut p, &mut q, &mut p1, &mut q1, &mut lambda] {
+            wipe_biguint(secret);
         }
-        let p1 = &p - BigUint::from(1u32);
-        let q1 = &q - BigUint::from(1u32);
-        let lambda = (&p1 * &q1) / gcd(p1, q1); // Carmichael's λ(n) for n = p*q
-        let Some(d) = mod_inverse(&e, &lambda) else {
+        let Some(d) = d else {
             continue;
         };
         return Ok(Signer { n, e, d });
@@ -1054,5 +1095,25 @@ mod tests {
                 "{carmichael} is composite despite passing Fermat's test"
             );
         }
+    }
+
+    #[test]
+    fn wipe_biguint_zeroes_the_value_in_place() {
+        let mut x = BigUint::parse_bytes(b"deadbeefcafebabe0123456789abcdef0011223344556677", 16).unwrap();
+        wipe_biguint(&mut x);
+        assert_eq!(x, BigUint::from(0u32));
+        let mut zero = BigUint::from(0u32);
+        wipe_biguint(&mut zero); // no-op, must not panic
+        assert_eq!(zero, BigUint::from(0u32));
+    }
+
+    #[test]
+    fn generated_signer_still_signs_after_wiping_its_factors() {
+        // p, q, p-1, q-1 and lambda are wiped inside generate_signer; d must survive and
+        // satisfy e*d = 1 mod lambda, which the round trip checks end to end.
+        let signer = generate_signer(1024).expect("keygen");
+        let m = BigUint::from(0x1234_5678u32);
+        let s = m.modpow(signer.private_exponent(), signer.modulus());
+        assert_eq!(s.modpow(signer.public_exponent(), signer.modulus()), m);
     }
 }
