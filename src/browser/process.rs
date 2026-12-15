@@ -130,11 +130,21 @@ pub struct BrowserConfig {
 /// store where a keyring exists, the `basic` fallback otherwise. The profile
 /// dirs these runs use are per-run, owner-only (0700) and deleted on exit;
 /// restore the flag via `browser.extra_args` if an environment requires it.
-const STEALTH_LAUNCH_FLAGS: [&str; 24] = [
+const STEALTH_LAUNCH_FLAGS: [&str; 23] = [
     "--disable-blink-features=AutomationControlled",
     "--disable-infobars",
+    // ONE --disable-features switch. Chromium's CommandLine keeps the last
+    // value of a repeated switch, so two of them silently discarded the first
+    // list (TranslateUI, BlinkGenPropertyTrees, ChromeWhatsNewUI were never
+    // actually disabled).
+    //
+    // Site isolation stays ON: `IsolateOrigins` / `site-per-process` are
+    // deliberately NOT in this list. Turning them off lets a compromised
+    // renderer read cross-site data (Spectre-class leaks, cross-origin frames
+    // in one process) on exactly the hostile pages stealth runs visit, and a
+    // non-isolated Chrome is itself an unusual fingerprint. See
+    // [`DISABLE_SITE_ISOLATION_FLAG`] for the explicit opt-out.
     "--disable-features=TranslateUI,BlinkGenPropertyTrees,ChromeWhatsNewUI",
-    "--disable-features=IsolateOrigins,site-per-process",
     "--disable-component-extensions-with-background-pages",
     "--disable-field-trial-config",
     "--disable-background-networking",
@@ -156,6 +166,25 @@ const STEALTH_LAUNCH_FLAGS: [&str; 24] = [
     "--disable-extensions",
     "--mute-audio",
 ];
+
+/// **Explicit opt-out only — not used by any preset.** Disables Chrome site
+/// isolation (`IsolateOrigins` + `site-per-process`).
+///
+/// Security cost: with isolation off, pages from different sites can share a
+/// renderer process, so a renderer exploit or a Spectre-style side channel on
+/// one (possibly hostile) page can read another site's cookies, DOM and
+/// credentials, and cross-origin iframes lose their process boundary. It also
+/// makes the browser stand out: stock Chrome has shipped with site isolation
+/// on for years. Every launch preset in this module keeps it ON; a test
+/// (`no_default_preset_disables_site_isolation`) enforces that.
+///
+/// To opt out anyway (e.g. a memory-starved box scraping only trusted
+/// origins), append this to the launch args yourself, e.g. via
+/// `browser.extra_args`. Note it is a `--disable-features=` switch:
+/// Chromium keeps only the LAST such switch, so merge its two features into
+/// any other `--disable-features=` list you pass rather than adding a second
+/// switch, or the earlier list is silently dropped.
+pub const DISABLE_SITE_ISOLATION_FLAG: &str = "--disable-features=IsolateOrigins,site-per-process";
 
 impl BrowserConfig {
     /// Performance-optimized Chrome flags for headless scraping.
@@ -196,13 +225,18 @@ impl BrowserConfig {
 
     /// Maximum performance flags (more aggressive, may affect some sites).
     ///
-    /// Includes all `performance_flags()` plus additional flags that disable
-    /// site isolation and limit renderer processes. Use when maximum throughput
-    /// is needed and page fidelity is less important.
+    /// Includes all `performance_flags()` plus flags that run the audio
+    /// service in-process and cap renderer processes and V8 heap. Use when
+    /// maximum throughput is needed and page fidelity is less important.
+    ///
+    /// Site isolation is NOT disabled here (it was until this change): the
+    /// renderer cap bounds memory without merging sites into one process's
+    /// address space. Callers that knowingly trade that protection for
+    /// throughput append [`DISABLE_SITE_ISOLATION_FLAG`] themselves.
     pub fn max_performance_flags() -> Vec<String> {
         let mut flags = Self::performance_flags();
         flags.extend([
-            "--disable-features=AudioServiceOutOfProcess,IsolateOrigins,site-per-process".into(),
+            "--disable-features=AudioServiceOutOfProcess".into(),
             "--renderer-process-limit=5".into(),
             "--js-flags=--max-old-space-size=512".into(),
         ]);
@@ -2281,6 +2315,120 @@ mod tests {
         );
     }
 
+    /// Chromium keeps only the LAST value of a repeated switch, so a second
+    /// `--disable-features=` (or `--enable-features=`) silently drops the
+    /// first list. No launch preset may repeat a switch.
+    #[test]
+    fn no_launch_preset_repeats_a_switch() {
+        fn switch_name(f: &str) -> &str {
+            f.split_once('=').map(|(k, _)| k).unwrap_or(f)
+        }
+        let presets: Vec<(&str, Vec<String>)> = vec![
+            ("stealth", STEALTH_LAUNCH_FLAGS.iter().map(|s| s.to_string()).collect()),
+            ("performance", BrowserConfig::performance_flags()),
+            ("max_performance", BrowserConfig::max_performance_flags()),
+        ];
+        for (name, flags) in presets {
+            let mut seen = std::collections::HashSet::new();
+            for f in &flags {
+                assert!(
+                    seen.insert(switch_name(f).to_string()),
+                    "{name} preset repeats {} — Chromium would keep only the last one",
+                    switch_name(f)
+                );
+            }
+        }
+        assert!(STEALTH_LAUNCH_FLAGS.iter().any(|f| f.contains("TranslateUI")));
+    }
+
+    /// Does this argv entry turn site isolation off? Covers the feature names
+    /// in any `--disable-features=` list and the legacy standalone switches.
+    fn disables_site_isolation(flag: &str) -> bool {
+        if let Some(list) = flag.strip_prefix("--disable-features=") {
+            return list.split(',').any(|f| {
+                matches!(f.trim(), "IsolateOrigins" | "site-per-process" | "SitePerProcess")
+            });
+        }
+        matches!(
+            flag,
+            "--disable-site-isolation-trials"
+                | "--disable-site-isolation-for-policy"
+                | "--disable-web-security"
+        )
+    }
+
+    /// Site isolation must be ON in every launch preset. Disabling it lets a
+    /// renderer compromise on one hostile page read other sites' data; the
+    /// only way to turn it off is the explicit DISABLE_SITE_ISOLATION_FLAG.
+    #[test]
+    fn no_default_preset_disables_site_isolation() {
+        let presets: Vec<(&str, Vec<String>)> = vec![
+            ("stealth", STEALTH_LAUNCH_FLAGS.iter().map(|s| s.to_string()).collect()),
+            ("performance", BrowserConfig::performance_flags()),
+            ("max_performance", BrowserConfig::max_performance_flags()),
+        ];
+        for (name, flags) in presets {
+            for f in &flags {
+                assert!(
+                    !disables_site_isolation(f),
+                    "{name} preset disables site isolation with {f}"
+                );
+            }
+        }
+        // The detector itself must recognise the opt-out it guards against.
+        assert!(disables_site_isolation(DISABLE_SITE_ISOLATION_FLAG));
+        assert!(disables_site_isolation("--disable-features=Foo,site-per-process"));
+        assert!(disables_site_isolation("--disable-site-isolation-trials"));
+        assert!(!disables_site_isolation("--disable-features=TranslateUI"));
+    }
+
+    /// The same guarantee, end to end: the argv a real stealth + headless
+    /// launch hands to Chrome contains no switch that disables isolation.
+    #[cfg(unix)]
+    #[test]
+    fn stealth_launch_argv_keeps_site_isolation_on() {
+        let argv_file = std::env::temp_dir().join(format!(
+            "tallow-site-isolation-argv-{}.txt",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&argv_file);
+        let script = fake_chrome(&argv_file);
+        let config = BrowserConfig {
+            chrome_path: script.clone(),
+            headless: true,
+            stealth: true,
+            // Short: the fake never answers CDP, and only the argv matters.
+            timeout: Duration::from_secs(2),
+            ..BrowserConfig::default()
+        };
+        // The fake browser never answers CDP, so launch may or may not
+        // return Ok depending on how long discovery waits; the argv file is
+        // written as soon as the process starts either way.
+        let mut proc = BrowserProcess::launch(&config).ok();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let argv = loop {
+            if let Ok(text) = std::fs::read_to_string(&argv_file) {
+                if !text.trim().is_empty() {
+                    break text;
+                }
+            }
+            assert!(Instant::now() < deadline, "fake chrome never wrote argv");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if let Some(p) = proc.as_mut() {
+            p.kill();
+        }
+        assert!(
+            argv.contains("--disable-blink-features=AutomationControlled"),
+            "expected the stealth preset in argv: {argv}"
+        );
+        for f in argv.split_whitespace() {
+            assert!(!disables_site_isolation(f), "stealth launch argv disables site isolation: {f}");
+        }
+        let _ = std::fs::remove_file(&argv_file);
+        let _ = std::fs::remove_file(&script);
+    }
+
     #[test]
     fn test_stealth_launch_flags_do_not_downgrade_password_store() {
         for flag in STEALTH_LAUNCH_FLAGS {
@@ -2291,7 +2439,7 @@ mod tests {
         }
         // The list is the pre-W2-10 stealth set minus the password-store
         // downgrade (25 launch flags before, 24 now).
-        assert_eq!(STEALTH_LAUNCH_FLAGS.len(), 24);
+        assert_eq!(STEALTH_LAUNCH_FLAGS.len(), 23);
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--disable-blink-features=AutomationControlled"));
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--use-gl=swiftshader"));
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--enable-features=NetworkService,NetworkServiceInProcess"));
