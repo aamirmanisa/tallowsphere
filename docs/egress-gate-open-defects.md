@@ -1,5 +1,20 @@
 # Egress gate — measured state and open defects (2026-10-30)
 
+> **Status re-measured 2026-12-14 at `main` b734017 (tallow 1.7.3, debug build, x86_64):**
+> Defects 1–3 are **closed**; defect 4 is **open by design** (unlanded feature, not a gate bug).
+>
+> | # | Probe (same `@legal`/`@fingerprint_policy` header as `tests/egress_scope_gate.rs`) | `--interpret` | `--require-native` |
+> |---|---|---|---|
+> | 1 | `let s = net.connect("1.1.1.1:443"); let n = 5; print(n)` | refused, exit 1 | refused, exit 1 (call is no longer eliminated) |
+> | 2 | `let s = net.connect(..); print(s); print("CONNECTED")` | refused, exit 1 | refused, exit 1, `CONNECTED` never printed |
+> | 3 | `print(http.post("https://1.1.1.1/x","body"))` | refused, exit 1 | refused, exit 1 (no `(null)`; `tallow_check_string` guard in `emit_stdlib_http`) |
+> | 4 | `with Net(connect), Budget(bytes: 1048576), Plane(egress)` | parse error `expected ')', found ':'` | same |
+>
+> Zero connect(2) calls to 1.1.1.1 on the interpreter plane under `strace -f -e connect`.
+> `cargo test --test egress_scope_gate`: 4 passed, 0 failed.
+> The sections below are the original 2026-10-30 record, kept for history.
+
+
 ## Fixed and verified
 `net.connect` is gated on BOTH planes. Interpreter and compiled plane both emit:
     net.connect(1.1.1.1:443): scope:not-listed — refused: 1.1.1.1 is not in the authorization register (deny-by-default)
