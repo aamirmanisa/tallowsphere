@@ -2733,16 +2733,18 @@ fn main() {
         }
     }
 
-    // TLS provider: install only when the operator opted into the PQ hybrid
-    // (TALLOW_TLS_PQ). Default stays ring with classical groups, so today's
-    // handshake bytes and fingerprints are unchanged. Installing here — before
-    // any command runs — means every rustls consumer in this process sees the
-    // same provider, and `tallow doctor` can report which one is in force.
-    if tallow::net::tls_provider::pq_requested() {
+    // TLS provider: always installed, before any command runs, so every rustls
+    // consumer in this process (reqwest, ureq, tungstenite, quinn, transfer,
+    // relay) uses the same one via CryptoProvider::get_default(). Default:
+    // aws-lc-rs with X25519MLKEM768 preferred. Opt-outs: TALLOW_TLS_CLASSICAL=1
+    // at run time. reqwest/ureq have no ring fallback, so this install is also
+    // what makes their TLS work at all. See src/net/tls_provider.rs.
+    {
+        let want_pq = tallow::net::tls_provider::pq_requested();
         let info = tallow::net::tls_provider::install();
-        if !info.pq_offered {
+        if want_pq && !info.pq_offered {
             eprintln!(
-                "tallow: TALLOW_TLS_PQ is set but the {} provider offered no ML-KEM group",
+                "tallow: post-quantum TLS was expected but the {} provider offers no ML-KEM group",
                 info.provider
             );
         }

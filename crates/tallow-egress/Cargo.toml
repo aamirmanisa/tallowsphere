@@ -17,4 +17,7 @@ serde_json = "1"
 thiserror = "2"
 # Feature set matches the root package exactly so the workspace target dir
 # reuses already-compiled artifacts instead of rebuilding reqwest from scratch.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "socks"] }
+# No ring fallback (see the root Cargo.toml); the client is built on the
+# aws-lc-rs provider installed in src/pool.rs.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "blocking", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }

@@ -132,6 +132,7 @@ const MAX_RETRIES: u32 = 3;
 /// every hop. The gate lives in one place so a hop cannot skip it.
 fn scan_agent() -> ureq::Agent {
     let builder = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_global(None)
         .timeout_per_call(Some(Duration::from_secs(30)))
         .timeout_resolve(Some(Duration::from_secs(10)))

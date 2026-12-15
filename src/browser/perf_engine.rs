@@ -100,6 +100,7 @@ impl ConnectionWarmer {
         Self {
             warmed_domains: DashMap::new(),
             client: {
+                crate::net::tls_provider::ensure_installed();
                 let mut builder = reqwest::Client::builder().pool_idle_timeout(Some(ttl));
                 if let Some(zp) = crate::browser::zone::browser_zone_reqwest_proxy()
                     .expect("browser-zone egress contract")

@@ -1606,7 +1606,10 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
     // rustls refuses to guess when more than one provider is linked, and the
     // panic happens deep inside the verifier rather than at the call site, so
     // the provider is installed once here before any rustls type is built.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Process-wide provider selection lives in one place so the provider
+    // report stays truthful; the probe pins the same choice per-config below
+    // (post-quantum hybrid by default, like Chrome).
+    let _ = crate::net::tls_provider::install();
 
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -1621,10 +1624,11 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
     // The custom verifier replaces the built-in chain walk, so the root store
     // is not installed on the client config: it is held by the verifier, which
     // applies it after the handshake to produce the trust verdict.
-    // Pin the provider: the crate links ring for its other TLS paths, but a
-    // second provider in the dependency graph makes the implicit default
-    // ambiguous, and rustls panics rather than guessing.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // Pin the provider: a second provider in the dependency graph makes the
+    // implicit default ambiguous, and rustls panics rather than guessing. The
+    // probe offers the post-quantum hybrid (X25519MLKEM768 first, X25519 key
+    // share beside it) like Chrome does; TALLOW_TLS_CLASSICAL=1 makes it classical.
+    let provider = crate::net::tls_provider::probe_provider();
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("topology.tls_posture: cannot configure TLS versions: {e}"))?
@@ -1681,6 +1685,12 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
         .alpn_protocol()
         .map(|p| String::from_utf8_lossy(p).to_string())
         .unwrap_or_default();
+    // The key exchange the server picked: X25519MLKEM768 when it speaks the
+    // hybrid, X25519 (or another classical group) when it doesn't.
+    let kx_group = conn
+        .negotiated_key_exchange_group()
+        .map(|g| group_name(u16::from(g.name())))
+        .unwrap_or_else(|| "none".to_string());
 
     let chain = capturing.certs.lock().unwrap().clone();
     let leaf = chain.first().cloned().unwrap_or_default();
@@ -1719,6 +1729,8 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
             ("version".to_string(), Value::String(version)),
             ("cipher".to_string(), Value::String(cipher)),
             ("alpn".to_string(), Value::String(alpn)),
+            ("kx_group".to_string(), Value::String(kx_group.clone())),
+            ("pq_hybrid".to_string(), Value::Bool(kx_group.contains("MLKEM"))),
             (
                 "trusted".to_string(),
                 Value::Bool(trust.is_ok()),
@@ -1967,6 +1979,30 @@ struct ClientHelloInfo {
     extensions: Vec<u16>,
     alpn: Vec<String>,
     has_sni: bool,
+    /// supported_groups (0x000a), in offered order.
+    groups: Vec<u16>,
+    /// Groups that carry a key share (0x0033), in offered order.
+    key_shares: Vec<u16>,
+}
+
+/// The IANA code point of the X25519MLKEM768 hybrid (what Chrome 131+ sends).
+const GROUP_X25519MLKEM768: u16 = 0x11ec;
+
+/// Readable name for a TLS named group.
+fn group_name(g: u16) -> String {
+    match g {
+        0x11ec => "X25519MLKEM768".into(),
+        0x11eb => "SecP256r1MLKEM768".into(),
+        0x11ed => "SecP384r1MLKEM1024".into(),
+        0x001d => "X25519".into(),
+        0x001e => "X448".into(),
+        0x0017 => "secp256r1".into(),
+        0x0018 => "secp384r1".into(),
+        0x0019 => "secp521r1".into(),
+        0x0100..=0x0104 => format!("ffdhe{}", [2048, 3072, 4096, 6144, 8192][(g - 0x0100) as usize]),
+        g if g & 0x0f0f == 0x0a0a && (g >> 8) == (g & 0xff) => "GREASE".into(),
+        g => format!("0x{g:04x}"),
+    }
 }
 
 /// Parse the first ClientHello out of a recorded TLS stream.
@@ -2032,6 +2068,33 @@ fn parse_client_hello(bytes: &[u8]) -> Option<ClientHelloInfo> {
                         info.alpn
                             .push(String::from_utf8_lossy(&data[j..j + l]).to_string());
                         j += l;
+                    }
+                }
+            }
+            0x000a => {
+                // supported_groups: 2-byte list length, then 2-byte groups.
+                let data = &bytes[i..i + ext_len];
+                if data.len() >= 2 {
+                    let l = u16::from_be_bytes([data[0], data[1]]) as usize;
+                    let end = (2 + l).min(data.len());
+                    for g in data[2..end].chunks_exact(2) {
+                        info.groups.push(u16::from_be_bytes([g[0], g[1]]));
+                    }
+                }
+            }
+            0x0033 => {
+                // key_share (ClientHello): 2-byte list length, then entries of
+                // group(2) + key_exchange length(2) + key_exchange.
+                let data = &bytes[i..i + ext_len];
+                if data.len() >= 2 {
+                    let l = u16::from_be_bytes([data[0], data[1]]) as usize;
+                    let end = (2 + l).min(data.len());
+                    let mut j = 2;
+                    while j + 4 <= end {
+                        let g = u16::from_be_bytes([data[j], data[j + 1]]);
+                        let kl = u16::from_be_bytes([data[j + 2], data[j + 3]]) as usize;
+                        info.key_shares.push(g);
+                        j += 4 + kl;
                     }
                 }
             }
@@ -2124,9 +2187,12 @@ fn ja4_fn(args: Vec<Value>) -> StdlibResult {
     // looked up at all.
     require_authorized(&target)?;
     let addr = resolve_v4(&target)?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Process-wide provider selection lives in one place so the provider
+    // report stays truthful; the probe pins the same choice per-config below
+    // (post-quantum hybrid by default, like Chrome).
+    let _ = crate::net::tls_provider::install();
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::net::tls_provider::probe_provider();
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("topology.ja4: cannot configure TLS versions: {e}"))?
@@ -2187,6 +2253,18 @@ fn ja4_fn(args: Vec<Value>) -> StdlibResult {
                 Value::Array(hello.alpn.iter().cloned().map(Value::String).collect()),
             ),
             ("sni".to_string(), Value::Bool(hello.has_sni)),
+            (
+                "groups".to_string(),
+                Value::Array(hello.groups.iter().map(|g| Value::String(group_name(*g))).collect()),
+            ),
+            (
+                "key_shares".to_string(),
+                Value::Array(hello.key_shares.iter().map(|g| Value::String(group_name(*g))).collect()),
+            ),
+            (
+                "pq_hybrid".to_string(),
+                Value::Bool(hello.key_shares.contains(&GROUP_X25519MLKEM768)),
+            ),
             ("cipher_hash".to_string(), Value::String(cipher_hash)),
             ("extension_hash".to_string(), Value::String(ext_hash)),
             (
@@ -3442,5 +3520,60 @@ mod tests {
         assert!(msg.contains("v6_connect_scan"), "{msg}");
         let fin = v6_raw_refusal(Technique::Evasion(EvasionFlags::Fin), "::1");
         assert!(fin.contains("fin_scan") && fin.contains("v6_connect_scan"), "{fin}");
+    }
+
+    /// The bytes of the first ClientHello a probe-style config would send.
+    fn probe_hello(provider: std::sync::Arc<rustls::crypto::CryptoProvider>) -> ClientHelloInfo {
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(NoVerify))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let name = rustls::pki_types::ServerName::try_from("example.org").unwrap();
+        let mut conn = rustls::ClientConnection::new(std::sync::Arc::new(config), name).unwrap();
+        let mut out = Vec::new();
+        conn.write_tls(&mut out).unwrap();
+        parse_client_hello(&out).expect("a ClientHello")
+    }
+
+    #[test]
+    fn probes_offer_the_post_quantum_hybrid_like_chrome() {
+        use crate::net::tls_provider::{selected, Choice};
+        let hello = probe_hello(crate::net::tls_provider::probe_provider());
+        if selected() != Choice::PqHybrid {
+            // TALLOW_TLS_CLASSICAL=1: classical by request.
+            assert!(!hello.key_shares.contains(&GROUP_X25519MLKEM768), "{:?}", hello.key_shares);
+            return;
+        }
+        assert_eq!(hello.groups.first(), Some(&GROUP_X25519MLKEM768), "groups: {:?}", hello.groups);
+        assert_eq!(hello.key_shares.first(), Some(&GROUP_X25519MLKEM768), "shares: {:?}", hello.key_shares);
+        // Chrome sends an X25519 share beside the hybrid so a classical-only
+        // server can answer without a HelloRetryRequest.
+        assert!(hello.key_shares.contains(&0x001d), "shares: {:?}", hello.key_shares);
+        assert!(hello.groups.contains(&0x001d), "classical groups stay as fallback: {:?}", hello.groups);
+    }
+
+    #[test]
+    fn ja4_does_not_encode_groups_so_the_pq_switch_keeps_the_fingerprint() {
+        // JA4 = version/SNI/counts/ALPN + cipher hash + extension hash; the
+        // group list and key shares are not in it. Switching the probes to the
+        // hybrid therefore changes the groups/key_shares fields, not the JA4.
+        let pq = probe_hello(std::sync::Arc::new(crate::net::tls_provider::pq_provider()));
+        let classical = probe_hello(std::sync::Arc::new(crate::net::tls_provider::classical_aws_lc_provider()));
+        assert!(pq.key_shares.contains(&GROUP_X25519MLKEM768));
+        assert!(!classical.key_shares.contains(&GROUP_X25519MLKEM768));
+        assert_eq!(ja4_from(&pq).0, ja4_from(&classical).0);
+        assert!(ja4_from(&pq).0.starts_with("t13d"), "{}", ja4_from(&pq).0);
+    }
+
+    #[test]
+    fn group_names_cover_the_hybrids_and_grease() {
+        assert_eq!(group_name(0x11ec), "X25519MLKEM768");
+        assert_eq!(group_name(0x001d), "X25519");
+        assert_eq!(group_name(0x0101), "ffdhe3072");
+        assert_eq!(group_name(0x3a3a), "GREASE");
+        assert_eq!(group_name(0x1234), "0x1234");
     }
 }

@@ -98,6 +98,7 @@ const CENSUS: &[(&str, Class, &str)] = &[
     // file actually does, not what would be convenient to claim.
     ("src/stdlib/intel_api.rs", Contract, "method matrix gates base_url via scope::require (L2578); probe() builds raw ureq requests outside the shared client — recorded gap"),
     ("src/stdlib/topology.rs", Allowlist, "raw TcpStream::connect + UdpSocket::bind for traceroute/port probes; every target passes scope::require(CONNECT/GET) before the socket; no shared HTTP client by design"),
+    ("src/net/tls_provider.rs", Allowlist, "no egress: builds a ureq TlsConfig carrying the active rustls provider (ureq has no ring fallback); never builds an agent or sends a request"),
     ("src/typeck.rs", Allowlist, "no egress: every primitive match is a comment describing other modules' request paths (L488-532), not a call"),
     // ── contract-keyed: a routing marker must be present (machine-checked) ──
     ("src/interp.rs", Contract, "request paths via egress_http:: shims (L8215+, L22633); agent config L3497 validates via ureq::Proxy"),

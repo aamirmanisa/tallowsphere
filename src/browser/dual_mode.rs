@@ -438,6 +438,7 @@ impl DualModeEngine {
                     headers.insert(COOKIE, val);
                 }
             }
+            crate::net::tls_provider::ensure_installed();
             let mut builder = reqwest::Client::builder()
                 .default_headers(headers)
                 .redirect(reqwest::redirect::Policy::limited(10))
@@ -559,6 +560,7 @@ impl DualModeEngine {
 
         // Inventory site `:551`. This builds a stored client; no URL is sent.
         // The hop is `fetch_http` (gated there). Construction is not a hop.
+        crate::net::tls_provider::ensure_installed();
         let mut builder = reqwest::Client::builder()
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::limited(10))

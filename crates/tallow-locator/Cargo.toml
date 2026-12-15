@@ -10,7 +10,9 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-ureq = { version = "3", features = ["json"] }
+# No ring fallback; the agent carries the aws-lc-rs provider (src/watchers.rs).
+ureq = { version = "3", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 tallow-registry = { path = "../tallow-registry" }
 
 [[bin]]

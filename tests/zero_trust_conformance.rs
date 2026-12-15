@@ -251,7 +251,7 @@ async fn cdp_connect_refuses_non_loopback_and_lookalike_targets_then_attempts_lo
 /// unstarted-listener boundary (routing fails closed before `start`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cdp_relay_refuses_oversized_frames_and_passes_small_ones() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Reserve a loopback UDP port for the relay's QUIC endpoint (probe-bind,
     // release, hand to the relay — the relay only ever binds its own addr).

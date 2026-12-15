@@ -278,6 +278,7 @@ fn fetch_agent(url: &str) -> Result<ureq::Agent, String> {
 /// only ever true for a literal loopback address (see [`fetch_agent`]).
 fn build_agent(loopback_direct: bool) -> Result<ureq::Agent, String> {
     let mut builder = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         // HTTP statuses are DATA, not transport failures: 4xx/5xx arrive as
         // ordinary responses (parity with the stdlib client — `governed_get`
         // "distinguishes 200/429/5xx distinctly (never collapsed)" — and the

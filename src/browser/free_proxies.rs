@@ -32,6 +32,7 @@ pub struct FreeProxy {
 /// Returns raw proxy strings in "ip:port" format.
 pub async fn fetch_proxy_lists() -> Vec<String> {
     // T-207: fetching proxy lists is WAN egress — ride the zone contract.
+    crate::net::tls_provider::ensure_installed();
     let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
     match crate::browser::zone::browser_zone_reqwest_proxy() {
         Ok(Some(zp)) => builder = builder.proxy(zp),
@@ -96,6 +97,7 @@ pub async fn validate_proxies(
             let start = Instant::now();
 
             let proxy = reqwest::Proxy::all(format!("socks5://{}", addr)).ok()?;
+            crate::net::tls_provider::ensure_installed();
             let client = reqwest::Client::builder()
                 .proxy(proxy)
                 .timeout(timeout)

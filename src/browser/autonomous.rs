@@ -281,6 +281,7 @@ pub async fn scrape_url(
 
                 // Build client with optional proxy
                 let client = {
+                    crate::net::tls_provider::ensure_installed();
                     let mut builder = reqwest::Client::builder()
                         .timeout(Duration::from_secs(30))
                         .redirect(reqwest::redirect::Policy::limited(5))
