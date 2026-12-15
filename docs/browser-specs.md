@@ -121,7 +121,19 @@ Controls Chrome launch parameters.
 - `--disable-component-update`, `--disable-domain-reliability`
 - `--disable-client-side-phishing-detection` ... and more
 
-**Max performance mode** adds: `--disable-site-isolation-trials`, `--renderer-process-limit=2`
+**Max performance mode** adds: `--disable-features=AudioServiceOutOfProcess`, `--renderer-process-limit=5`, `--js-flags=--max-old-space-size=512`
+
+**Site isolation is on in every preset** (stealth, performance, max performance). No preset passes `IsolateOrigins`/`site-per-process` to `--disable-features` or `--disable-site-isolation-trials`; a unit test enforces it. Turning isolation off lets a renderer exploit or side channel on one hostile page read other sites' data, and it is an unusual fingerprint. The only opt-out is explicit: append `tallow::browser::process::DISABLE_SITE_ISOLATION_FLAG` to your own launch args, merged into any other `--disable-features=` list (Chromium keeps only the last such switch).
+
+**Chrome's sandbox is on by default.** Tallow no longer always passes `--no-sandbox`. `BrowserProcess::launch` adds it only when the sandbox can't work on the host, and logs a warning when it does (`tracing::warn!` every launch, a stderr line once per reason). The rule is `chrome_sandbox_decision` in `src/browser/process.rs`:
+
+1. `--no-sandbox` already in `BrowserConfig.args`: passed through once (your choice, still warned).
+2. `TALLOW_CHROME_NO_SANDBOX=1|true|yes|on` turns it off explicitly. `=0|false|no|off` forces the sandbox on and skips detection, so Chrome refuses to start instead of running unsandboxed.
+3. Running as root (uid 0) turns it off, because Chrome can't start its sandbox as root.
+4. No unprivileged user namespaces (Docker's default seccomp profile, `kernel.unprivileged_userns_clone=0`, `user.max_user_namespaces=0`, Ubuntu's `apparmor_restrict_unprivileged_userns=1`) **and** no root-owned setuid `chrome-sandbox` helper next to the browser (or at `CHROME_DEVEL_SANDBOX`) turns it off.
+5. Otherwise it stays on.
+
+To keep the sandbox in a container, run as a non-root user and either allow user namespaces (e.g. a seccomp profile that permits `unshare(CLONE_NEWUSER)`) or install Chrome's setuid helper. Without the sandbox, a renderer exploit on a hostile page runs with the full rights of the account running the browser.
 
 ### Transport Modes
 
