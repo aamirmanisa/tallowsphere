@@ -1606,8 +1606,8 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
     // rustls refuses to guess when more than one provider is linked, and the
     // panic happens deep inside the verifier rather than at the call site, so
     // the provider is installed once here before any rustls type is built.
-    // Process-wide provider selection lives in one place so TALLOW_TLS_PQ
-    // and the provider report stay truthful; the probe pins ring per-config below.
+    // Process-wide provider selection lives in one place so the provider
+    // report stays truthful; the probe pins a classical provider per-config below.
     let _ = crate::net::tls_provider::install();
 
     let mut roots = rustls::RootCertStore::empty();
@@ -1623,10 +1623,11 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
     // The custom verifier replaces the built-in chain walk, so the root store
     // is not installed on the client config: it is held by the verifier, which
     // applies it after the handshake to produce the trust verdict.
-    // Pin the provider: the crate links ring for its other TLS paths, but a
-    // second provider in the dependency graph makes the implicit default
-    // ambiguous, and rustls panics rather than guessing.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // Pin the provider: a second provider in the dependency graph makes the
+    // implicit default ambiguous, and rustls panics rather than guessing. The
+    // probe stays classical so its ClientHello does not follow the process-wide
+    // PQ choice (ring in a tls-ring build, aws-lc-rs without ML-KEM otherwise).
+    let provider = crate::net::tls_provider::probe_provider();
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("topology.tls_posture: cannot configure TLS versions: {e}"))?
@@ -2126,11 +2127,11 @@ fn ja4_fn(args: Vec<Value>) -> StdlibResult {
     // looked up at all.
     require_authorized(&target)?;
     let addr = resolve_v4(&target)?;
-    // Process-wide provider selection lives in one place so TALLOW_TLS_PQ
-    // and the provider report stay truthful; the probe pins ring per-config below.
+    // Process-wide provider selection lives in one place so the provider
+    // report stays truthful; the probe pins a classical provider per-config below.
     let _ = crate::net::tls_provider::install();
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::net::tls_provider::probe_provider();
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("topology.ja4: cannot configure TLS versions: {e}"))?

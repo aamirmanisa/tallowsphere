@@ -80,12 +80,18 @@ tar = "0.4"
 tempfile = "3.26"
 toml = "1.0"
 toml_edit = "0.25"
-quinn = "0.11"
+# rustls-aws-lc-rs, not quinn's default rustls-ring: with both features on,
+# quinn's config helpers pick ring, which has no ML-KEM (see src/net/tls_provider.rs).
+quinn = { version = "0.11", default-features = false, features = ["log", "platform-verifier", "runtime-tokio", "rustls-aws-lc-rs", "bloom"] }
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
 http_types = { package = "http", version = "1" }
-hickory-resolver = { version = "0.26", features = ["https-ring"] }
-rustls = { version = "0.23", features = ["ring"] }
+# Post-quantum TLS by default: rustls runs on aws-lc-rs (X25519MLKEM768 preferred, see
+# src/net/tls_provider.rs) and DNS-over-HTTPS uses the same provider, matching
+# crates/tallow-net. ring is only compiled for Tallow's own code with the
+# `tls-ring` opt-out feature below.
+hickory-resolver = { version = "0.26", features = ["https-aws-lc-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "aws_lc_rs", "prefer-post-quantum"] }
 webpki-roots = "1"
 pcap = { version = "2.2", optional = true }
 bytes = "1"
@@ -101,7 +107,8 @@ aes-kw = { version = "0.2", features = ["alloc"] }
 pbkdf2 = "0.12"
 spake2 = "0.4"
 snow = "0.10.2"
-rcgen = "0.13"
+# aws_lc_rs, not rcgen's default ring backend, matching crates/tallow-net and tallow-svid.
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 reed-solomon-simd = "3.0"
 indicatif = "0.18"
 memmap2 = "0.9"
@@ -311,6 +318,13 @@ aegis = ["dep:aegis"]
 # (src/stdlib/crypto.rs); OFF they return honest "not enabled" errors.
 pq-legacy = ["dep:pqcrypto-traits", "dep:pqcrypto-sphincsplus", "dep:pqcrypto-falcon", "dep:pqcrypto-frodo", "dep:pqcrypto-classicmceliece"]
 stealth-http = ["dep:wreq", "dep:wreq-util"]
+# Opt OUT of post-quantum TLS by default. The default build installs aws-lc-rs
+# as the process-wide rustls provider with X25519MLKEM768 preferred (classical
+# fallback kept). `tls-ring` compiles Tallow's ring paths back in and makes
+# ring (classical groups only, the pre-1.8 behaviour) the process default;
+# TALLOW_TLS_PQ=1 still selects aws-lc-rs + PQ in that build. For a runtime
+# classical opt-out that needs no rebuild, use TALLOW_TLS_CLASSICAL=1.
+tls-ring = ["rustls/ring"]
 # Enables the real `h2` HTTP/2 client in `src/browser/http2_fingerprint.rs`
 # that emits browser-accurate SETTINGS frames, pseudo-header ordering, and
 # the connection WINDOW_UPDATE delta. OFF by default so the ureq HTTP/1.1
