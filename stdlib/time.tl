@@ -26,8 +26,6 @@ struct Duration {
 
 // Duration constructors (used via literals: 60.seconds, 5.minutes, etc.)
 impl i64 {
-    native fn nanoseconds(self) -> Duration
-    native fn microseconds(self) -> Duration
     native fn milliseconds(self) -> Duration
     native fn seconds(self) -> Duration
     native fn minutes(self) -> Duration

@@ -1046,7 +1046,7 @@ enum Command {
         probe: bool,
 
         /// Emit the stdlib declaration-drift report (schema
-        /// tallow.doctor.stdlib_drift.v1) on stdout: every fn/native decl in
+        /// tallow.doctor.stdlib_drift.v2) on stdout: every fn/native decl in
         /// stdlib/*.tl cross-checked against the real resolution order.
         /// Exit code 2 when any declared fn is unreachable from .tl (with the
         /// list on stdout); exit 0 when every declaration is reachable.
@@ -19156,6 +19156,52 @@ fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
         modules.push(rec);
     }
 
+    // STD-2: per-module function counts come from the same classifier as
+    // `doctor --stdlib-drift` (tallow::stdlib::surface), so the two reports
+    // agree. The scan above still supplies status evidence and probes.
+    {
+        let audit = tallow::stdlib::surface::audit(&manifest);
+        for rec in modules.iter_mut() {
+            let Some(file) = rec
+                .get("declaration_file")
+                .and_then(|v| v.as_str())
+                .and_then(|f| f.strip_prefix("stdlib/"))
+                .and_then(|f| f.strip_suffix(".tl"))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let rows: Vec<_> = audit.rows.iter().filter(|r| r.decl.file == file).collect();
+            let reachable: Vec<String> = rows
+                .iter()
+                .filter(|r| r.interp != tallow::stdlib::surface::InterpRes::Unimplemented)
+                .map(|r| r.decl.qualified())
+                .collect();
+            let unreachable: Vec<String> = rows
+                .iter()
+                .filter(|r| r.interp == tallow::stdlib::surface::InterpRes::Unimplemented)
+                .map(|r| r.decl.qualified())
+                .collect();
+            let native_no_evidence = rows
+                .iter()
+                .filter(|r| r.native == tallow::stdlib::surface::NativeRes::NoEvidence)
+                .count();
+            if rec["status"] == "facade_gap" && !rows.is_empty() && unreachable.is_empty() {
+                rec["status"] = serde_json::json!("real");
+            }
+            rec["declared_fns"] = serde_json::json!(rows.len());
+            rec["reachable_fns"] = serde_json::json!(reachable);
+            rec["unreachable_fns"] = serde_json::json!(unreachable);
+            rec["native_no_evidence_fns"] = serde_json::json!(native_no_evidence);
+            rec["surface_source"] = serde_json::json!("tallow::stdlib::surface (shared with doctor --stdlib-drift)");
+        }
+        by_status.clear();
+        for rec in &modules {
+            let st = rec["status"].as_str().unwrap_or("unverified").to_string();
+            *by_status.entry(st).or_insert(0) += 1;
+        }
+    }
+
     // Per-function status for `crypto`. The module-level status says "real"
     // even when an individual arm cannot execute in this build (the PQClean
     // family is feature-gated) or when an arm is an explicitly experimental
@@ -19266,150 +19312,21 @@ fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
 ///      file's module `.rs` — routed method surface.
 ///   4. the attributed module is registered (`is_registered_module`) or
 ///      interpreter-inline — module-level surface.
-/// Emits schema `tallow.doctor.stdlib_drift.v1` JSON on stdout and returns 0
+/// Emits schema `tallow.doctor.stdlib_drift.v2` JSON on stdout and returns 0
 /// when every declaration resolves via one of the four classes, 2 otherwise
 /// (the unreachable list rides on stdout).
 fn emit_stdlib_drift_report() -> i32 {
-    // Interpreter-inline module names that resolve from .tl without a
-    // stdlib-dispatch registration entry.
-    const INLINE_MODULES: &[&str] = &["db", "browser", "page", "htmlparser", "browserpool"];
+    // STD-2: the classification lives in the library (tallow::stdlib::surface)
+    // so this report, --capabilities and the CI gate (tests/stdlib_surface.rs)
+    // cannot disagree. The old line scanner counted a declaration as reachable
+    // whenever its module was registered, which is how it reported 0
+    // unreachable while --capabilities reported 240 unreachable functions.
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let interp_src =
-        std::fs::read_to_string(manifest.join("src/interp.rs")).unwrap_or_default();
-    let router_src =
-        std::fs::read_to_string(manifest.join("src/stdlib/mod.rs")).unwrap_or_default();
-    let mut module_rs: Vec<(String, String)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(manifest.join("src/stdlib")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                module_rs.push((stem.to_string(), content));
-            }
-        }
-        module_rs.sort_by(|a, b| a.0.cmp(&b.0));
-    }
-    let quoted = |hay: &str, needle: &str| hay.contains(&format!("\"{needle}\""));
-    let mut decls_total = 0usize;
-    let mut reachable: Vec<String> = Vec::new();
-    let mut unreachable: Vec<String> = Vec::new();
-    let mut via_interp = 0usize;
-    let mut via_module_key = 0usize;
-    let mut via_routing = 0usize;
-    let mut via_module = 0usize;
-    let stdlib_dir = manifest.join("stdlib");
-    if let Ok(entries) = std::fs::read_dir(&stdlib_dir) {
-        let mut files: Vec<_> = entries.flatten().collect();
-        files.sort_by_key(|e| e.file_name());
-        for entry in files {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("tl") {
-                continue;
-            }
-            let Ok(content) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            for line in content.lines() {
-                let trimmed = line.trim_start();
-                if !(trimmed.starts_with("fn ") || trimmed.starts_with("native fn ")) {
-                    continue;
-                }
-                let after_fn = trimmed
-                    .strip_prefix("native fn ")
-                    .or_else(|| trimmed.strip_prefix("fn "))
-                    .unwrap_or(trimmed);
-                // Head token before '(' / whitespace / '{': `Module.method`,
-                // `Module_method`, or a plain fn name.
-                let head = after_fn
-                    .split(|c: char| c == '(' || c == ' ' || c == '\t' || c == '{')
-                    .next()
-                    .unwrap_or("");
-                let (module_key, fn_label) = match head.split_once('.') {
-                    Some((m, rest)) => (m.to_string(), rest.to_string()),
-                    None => {
-                        // Bare fn / impl method: attribute to the declaring
-                        // file's module (stdlib/<name>.tl is the <name>
-                        // module).
-                        (stem.clone(), head.to_string())
-                    }
-                };
-                if module_key.is_empty() || fn_label.is_empty() {
-                    continue;
-                }
-                decls_total += 1;
-                let decl = format!("{}: {}.{}", path.display(), module_key, fn_label);
-                let full = format!("{module_key}.{fn_label}");
-                let key_lower = module_key.to_ascii_lowercase();
-                let stem_rs_quotes = |needle: &str| {
-                    module_rs
-                        .iter()
-                        .find(|(s, _)| s == &stem)
-                        .map(|(_, c)| quoted(c, needle))
-                        .unwrap_or(false)
-                };
-                let kind: Option<&'static str> = if quoted(&interp_src, &full) {
-                    Some("interp")
-                } else if module_rs.iter().any(|(_, c)| quoted(c, &full)) {
-                    Some("module_key")
-                } else if quoted(&router_src, &module_key) && stem_rs_quotes(&fn_label) {
-                    Some("routing")
-                } else if tallow::stdlib::is_registered_module(&key_lower)
-                    || INLINE_MODULES.contains(&key_lower.as_str())
-                {
-                    Some("module")
-                } else {
-                    None
-                };
-                match kind {
-                    Some("interp") => {
-                        via_interp += 1;
-                        reachable.push(decl);
-                    }
-                    Some("module_key") => {
-                        via_module_key += 1;
-                        reachable.push(decl);
-                    }
-                    Some("routing") => {
-                        via_routing += 1;
-                        reachable.push(decl);
-                    }
-                    Some("module") => {
-                        via_module += 1;
-                        reachable.push(decl);
-                    }
-                    _ => unreachable.push(decl),
-                }
-            }
-        }
-    }
-    let report = serde_json::json!({
-        "schema": "tallow.doctor.stdlib_drift.v1",
-        "generated_at": format_iso8601(),
-        "decls_total": decls_total,
-        "reachable_count": reachable.len(),
-        "unreachable_count": unreachable.len(),
-        "reachable_via": {
-            "interp": via_interp,
-            "module_key": via_module_key,
-            "routing": via_routing,
-            "module": via_module,
-        },
-        "reachable": reachable,
-        "unreachable": unreachable,
-        "note": "Resolution classes: interp = quoted \"Type.method\" in src/interp.rs; module_key = quoted \"Type.method\" in any src/stdlib/*.rs; routing = \"Type\" routed in src/stdlib/mod.rs + method quoted in the declaring file's module; module = registered module / interpreter-inline. Unreachable = none of the four surfaces resolves the declaration (real drift).",
-    });
+    let audit = tallow::stdlib::surface::audit(manifest);
+    let mut report = tallow::stdlib::surface::drift_report(&audit);
+    report["generated_at"] = serde_json::json!(format_iso8601());
     println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-    if unreachable.is_empty() { 0 } else { 2 }
+    if audit.unimplemented().is_empty() { 0 } else { 2 }
 }
 
 // ── Doctor: crypto-surface coverage + mock-body guard (W2-04 / cycle-02/07 §D5 L3) ──

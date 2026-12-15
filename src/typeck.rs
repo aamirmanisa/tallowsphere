@@ -3926,6 +3926,21 @@ impl<'a> TypeChecker<'a> {
                 for arg in args {
                     self.check_expr(&arg.value, locals);
                 }
+                // STD-4: a call into a stdlib module is checked against the
+                // module's own declaration (`stdlib/<module>.tl`), with the same
+                // E0117 a user function's argument gets. Only a receiver that
+                // is the module itself is judged: a local, user function,
+                // struct or enum of the same name shadows it.
+                if let ExprKind::Ident(module) = &object.kind {
+                    if !static_namespace
+                        && !locals.contains_key(module)
+                        && !self.env.functions.contains_key(module)
+                        && !self.env.structs.contains_key(module)
+                        && !self.env.enums.contains_key(module)
+                    {
+                        self.check_stdlib_call_args(module, method, args, locals);
+                    }
+                }
                 let obj_ty = self.infer_expr_type(object, locals);
                 // BP21: a method call on a known `Array` receiver is resolved
                 // against the array registry (src/array_methods.rs). This is
@@ -4642,6 +4657,60 @@ impl<'a> TypeChecker<'a> {
             Type::Newtype { name, .. } => Some(name.clone()),
             Type::Private(inner) | Type::Secret(inner) => self.type_to_name(inner),
             _ => None,
+        }
+    }
+
+    /// STD-4: check positional arguments of `module.method(...)` against the
+    /// parameter kinds its stdlib declaration spells.
+    ///
+    /// Only scalar kinds are judged (`Int`, `Float`, `Bool`, `String`), and only
+    /// when the argument's kind is statically known: `Unknown`, a struct, a
+    /// sensitive wrapper or a generic stays silent, because refusing a working
+    /// program would be worse than the late runtime error. An integer where a
+    /// float is declared is accepted, as both planes convert it exactly.
+    fn check_stdlib_call_args(
+        &mut self,
+        module: &str,
+        method: &str,
+        args: &[CallArg],
+        locals: &HashMap<String, VarInfo>,
+    ) {
+        let Some(params) = crate::stdlib::signatures::declared_params(module, method) else {
+            return;
+        };
+        for (i, arg) in args.iter().enumerate() {
+            if arg.name.is_some() {
+                break;
+            }
+            let Some(Some(want)) = params.get(i) else {
+                continue;
+            };
+            let got_ty = self.infer_expr_type(&arg.value, locals);
+            let got = base_kind(&got_ty);
+            if got.is_empty() || got == *want || (*want == "float" && got == "int") {
+                continue;
+            }
+            let declared = match *want {
+                "int" => "Int",
+                "float" => "Float",
+                "bool" => "Bool",
+                _ => "String",
+            };
+            self.diags.push(
+                crate::error::Diagnostic::error(
+                    "E0117",
+                    format!(
+                        "argument {} of `{module}.{method}` is declared `{declared}`, but this is {}",
+                        i + 1,
+                        type_label(&got_ty)
+                    ),
+                    arg.value.span,
+                )
+                .with_help(format!(
+                    "the signature comes from stdlib/{}.tl; convert the value explicitly",
+                    module.to_ascii_lowercase()
+                )),
+            );
         }
     }
 

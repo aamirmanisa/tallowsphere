@@ -39,7 +39,3 @@ fn choice<T>(items: []T) -> T? {
     if items.len == 0 { return nil }
     items[range(0, items.len)]
 }
-
-/// Pick n random elements without replacement
-// native: reservoir sampling
-native fn sample<T>(items: []T, n: usize) -> []T

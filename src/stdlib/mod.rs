@@ -68,6 +68,7 @@ pub mod sync;
 /// missing type information). See the module docs for where they come from and
 /// what codegen does with each kind.
 pub mod signatures;
+pub mod surface;
 pub mod time;
 pub mod transfer;
 pub mod transfer_net;

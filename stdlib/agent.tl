@@ -20,14 +20,6 @@ enum AgentStatus {
 }
 
 impl AgentHandle<T> {
-    /// Wait for agent to complete
-    // native: blocks until agent finishes
-    native fn await(self) -> Result<T>
-
-    /// Wait with custom timeout (cannot exceed @agent_task timeout)
-    // native: blocks with timeout
-    native fn await(self, timeout: Duration) -> Result<T>
-
     /// Cancel the agent
     // native: signals cancellation
     native fn cancel(self) -> Result<()>

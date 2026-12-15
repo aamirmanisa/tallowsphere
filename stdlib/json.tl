@@ -21,11 +21,6 @@ native fn parse<T>(input: String) -> Result<T>
 // native: parses JSON into JsonValue tree
 native fn parse_value(input: String) -> Result<JsonValue>
 
-/// Serialize value to JSON string
-// native: serializes T to JSON string
-// COMPILE ERROR if T contains secret types
-native fn to_json<T>(value: T) -> Result<String>
-
 /// Serialize value to pretty-printed JSON
 // native: serializes with indentation
 native fn to_json_pretty<T>(value: T) -> Result<String>
