@@ -2275,8 +2275,8 @@ impl<'a> TypeChecker<'a> {
                 // COE-3 (decided 2026-12-14): an unknown type name is an
                 // error. It used to be W0100 and fall back to the default
                 // integer, so a typo in a type position silently changed the
-                // value's type. (legal_pass.rs reuses the code W0100 for an
-                // unrelated fetch()/personal_data advisory; that stays a warning.)
+                // value's type. (The unrelated fetch()/personal_data advisory in
+                // legal_pass.rs, which shared the code W0100, is now W0105.)
                 self.diags.push(
                     crate::error::Diagnostic::error(
                         "E0127",

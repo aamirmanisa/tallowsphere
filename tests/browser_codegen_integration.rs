@@ -320,11 +320,11 @@ fn browser_object_clone_independence() {
     assert_eq!(format!("{original}"), "<Browser>");
 }
 
-// ── 4. W0100 advisory warning integration test ──────────────────────────────
+// ── 4. W0105 advisory warning integration test ──────────────────────────────
 
 #[test]
 fn w0100_warning_integration_fetch_personal_data() {
-    // Full pipeline: parse -> typecheck -> legal_pass -> check W0100
+    // Full pipeline: parse -> typecheck -> legal_pass -> check W0105
     let source = r#"@legal(basis: .consent, purpose: "collect", personal_data: true, retain_for: 30.days, consent_ref: "v1")
 fn collect(url: String) -> String { fetch(url) }
 fn main() { collect("x") }"#;
@@ -338,11 +338,11 @@ fn main() { collect("x") }"#;
     let legal = tallow::legal_pass::LegalPass::new(&program, &env);
     let (legal_diags, _audit) = legal.check();
 
-    // Should have W0100 warning but no errors
+    // Should have W0105 warning but no errors
     assert!(!legal_diags.has_errors(), "should not have errors: {:?}", legal_diags.items);
     assert!(
-        legal_diags.items.iter().any(|d| d.code == "W0100"),
-        "should emit W0100 for fetch() with personal_data: true"
+        legal_diags.items.iter().any(|d| d.code == "W0105"),
+        "should emit W0105 for fetch() with personal_data: true"
     );
 }
 
@@ -361,8 +361,8 @@ fn main() { collect("x") }"#;
     let (legal_diags, _) = legal.check();
 
     assert!(
-        !legal_diags.items.iter().any(|d| d.code == "W0100"),
-        "W0100 should not fire with browser ops: {:?}", legal_diags.items
+        !legal_diags.items.iter().any(|d| d.code == "W0105"),
+        "W0105 should not fire with browser ops: {:?}", legal_diags.items
     );
 }
 
