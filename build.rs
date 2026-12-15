@@ -50,7 +50,45 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs");
     println!("cargo:rerun-if-changed=build.rs");
+    check_rustflags_kept_target_features();
     emit_stdlib_declarations();
+}
+
+/// CPU-3: an exported `RUSTFLAGS` (even an empty one) makes cargo ignore every
+/// `[target.*] rustflags` table in .cargo/config.toml — silently. On aarch64
+/// that drops `+aes` / `--cfg aes_armv8`, and every AES site quietly takes the
+/// bitsliced fallback (measured ~9x slower; docs/PGO.md). Fail the build
+/// instead, naming the fix. `TALLOW_ALLOW_SOFTWARE_AES=1` is the explicit,
+/// logged opt-out for a build that wants the baseline on purpose.
+fn check_rustflags_kept_target_features() {
+    println!("cargo:rerun-if-env-changed=RUSTFLAGS");
+    println!("cargo:rerun-if-env-changed=TALLOW_ALLOW_SOFTWARE_AES");
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if arch != "aarch64" || std::env::var_os("RUSTFLAGS").is_none() {
+        return;
+    }
+    let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    let has_aes = features.split(',').any(|f| f == "aes");
+    let has_cfg = std::env::var_os("CARGO_CFG_AES_ARMV8").is_some();
+    if has_aes && has_cfg {
+        return;
+    }
+    if std::env::var("TALLOW_ALLOW_SOFTWARE_AES").as_deref() == Ok("1") {
+        println!(
+            "cargo:warning=RUSTFLAGS is set, so .cargo/config.toml's aarch64 rustflags were ignored; \
+             building the software AES fallback because TALLOW_ALLOW_SOFTWARE_AES=1"
+        );
+        return;
+    }
+    panic!(
+        "RUSTFLAGS is set, so cargo ignored the [target.aarch64-*] rustflags in \
+         .cargo/config.toml and this build would silently use the software AES fallback \
+         (missing:{}{}). Add them to RUSTFLAGS: \
+         RUSTFLAGS=\"$RUSTFLAGS -C target-feature=+aes --cfg aes_armv8\", or unset RUSTFLAGS, \
+         or set TALLOW_ALLOW_SOFTWARE_AES=1 to build the fallback on purpose.",
+        if has_aes { "" } else { " -C target-feature=+aes" },
+        if has_cfg { "" } else { " --cfg aes_armv8" }
+    );
 }
 
 /// Embed every `stdlib/*.tl` source in the binary and emit the index that maps

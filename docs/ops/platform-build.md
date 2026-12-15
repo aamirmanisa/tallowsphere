@@ -33,9 +33,9 @@ Two properties of that matrix are deliberate and load-bearing:
   (`__snprintf_chk`, `__memcpy_chk`, `__isoc23_strtoul`), so a musl link fails
   unless a musl C++ cross toolchain is present, and Ubuntu ships `musl-gcc`
   without `musl-g++`. Measured 2026-10-20. As a consequence the
-  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` rustflags that
+  `aarch64-unknown-linux-musl` rustflags that
   `.cargo/config.toml` still carries (section 3) are **not** exercised by this
-  repository's release workflow. `.cargo/config.toml:63` says they exist because
+  repository's release workflow. `.cargo/config.toml:62` says they exist because
   *"Nixe's release.yml publishes aarch64-unknown-linux-musl and
   aarch64-apple-darwin"* — a tree outside this repository. Whether that workflow
   still publishes musl artifacts, and whether `x86_64-unknown-linux-musl` is
@@ -111,32 +111,34 @@ knob: they move the shipped binary off a **silent** bitsliced fallback.
 
 | triple | rustflags | why |
 |---|---|---|
-| `aarch64-unknown-linux-gnu` | `-C target-feature=+aes`, `--cfg aes_armv8` | libcrux-aesgcm picks its ARMv8 AES path from the target feature (111 MB/s vs 973 MB/s without — the comment's measured figure); RustCrypto `aes` 0.8 is inert without `--cfg aes_armv8` |
+| `aarch64-unknown-linux-gnu` | `-C target-feature=+aes`, `--cfg aes_armv8` | RustCrypto `aes` 0.8's ARMv8 backend is compile-time selected and inert without `--cfg aes_armv8` (the original 111 vs 973 MB/s measurement was taken on the since-removed libcrux-aesgcm backend) |
 | `aarch64-unknown-linux-musl` | same two | the same cliff on a target that cannot inherit the gnu table |
 | `aarch64-apple-darwin` | same two | same |
-| `x86_64-unknown-linux-gnu` | `-C target-feature=+aes,+avx2,+pclmulqdq` | libcrux's x64 AES path, its `simd256` impl, and `libcrux_platform::pmull_support()` for GHASH (applied 2026-10-16, sheet U-F12) |
-| `x86_64-unknown-linux-musl` | same three | same |
-| `x86_64-apple-darwin` | same three | same |
-| `x86_64-pc-windows-msvc` | same three | same; the lld `link-arg` line above it is commented out |
+| `x86_64-unknown-linux-gnu` | none (baseline x86-64) | the +aes,+avx2,+pclmulqdq floor (2026-10-16, sheet U-F12) existed for libcrux-aesgcm's x64 path; that crate was removed 2026-10-21 and RustCrypto `aes`/`polyval` detect AES-NI/PCLMULQDQ at run time, so the floor was removed 2026-12-14 (CPU-1/CPU-2) |
+| `x86_64-unknown-linux-musl` | none | same |
+| `x86_64-apple-darwin` | none | same |
+| `x86_64-pc-windows-msvc` | none | same; the table remains only for the commented-out lld `link-arg` line |
 
 Three things a reader must not miss:
 
-- **`+` adds to the default feature set**, so `crt-static` and x86_64's baseline
-  SSE2 are preserved. The cost is a hard floor: an x86_64 binary built here
-  requires AES-NI + AVX2 + PCLMULQDQ (Intel Haswell 2013+, AMD Excavator
-  2015+) and will fault on older CPUs. `+aes` on aarch64 requires the ARMv8 AES
-  extension. That trade was decided explicitly by the operator on 2026-10-16
-  (`.cargo/config.toml:98`, "COMPATIBILITY CALL") and is written into the
-  config, not implied by it.
+- **The CPU floor.** x86_64 binaries have none: they run on any x86-64 CPU and
+  pick AES-NI/PCLMULQDQ at run time. aarch64 binaries require the ARMv8 AES
+  extension (`+aes`), absent on some ARMv8.0 cores. A CPU without a compiled-in
+  feature is refused at startup by `src/cpu_guard.rs` (CPUID on x86_64,
+  `AT_HWCAP` on Linux/aarch64) with a one-line message and exit 1, and
+  `install.sh` smoke-runs the extracted binary and refuses with a CPU-feature
+  message on SIGILL (exit 132) before installing anything.
 - **Exporting `RUSTFLAGS` makes cargo ignore this entire table.** The config
-  repeats that warning at both sites (`.cargo/config.toml:37` and `:53`). A
-  build environment that sets `RUSTFLAGS` silently measures and ships the slow
-  path. Neither workflow sets `RUSTFLAGS` at workflow or job level (checked: the
+  repeats that warning at both sites (`.cargo/config.toml:36` and `:52`). A
+  build environment that sets `RUSTFLAGS` would silently measure and ship the
+  slow path; since CPU-3 (2026-12-14) `build.rs` fails an aarch64 build whose
+  `RUSTFLAGS` dropped `+aes`/`--cfg aes_armv8`, unless
+  `TALLOW_ALLOW_SOFTWARE_AES=1` asks for the fallback on purpose. Neither workflow sets `RUSTFLAGS` at workflow or job level (checked: the
   only occurrence is a comment at `ci.yml:48` explaining why it is not set).
 - **No `--cfg aes_armv8` on x86_64.** It is RustCrypto's ARM opt-in and means
   nothing there; adding it would only add an unintended cfg.
 
-The config's own comment (`.cargo/config.toml:55-58`) records one tuning attempt
+The config's own comment (`.cargo/config.toml:54-57`) records one tuning attempt
 that was refused: `-C link-arg=-fuse-ld=gold` was tried on 2026-10-16, it links,
 but cargo prints *"the gold linker is deprecated and has known bugs with Rust"*,
 so it was reverted. `lld` and `mold` are not installed on the box the config was

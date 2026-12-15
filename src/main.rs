@@ -35,6 +35,8 @@ use tallow::agent_pass::AgentPass;
 // Compliance-report generator legs (row #179): early-warning clocks, CERT-In
 // incident payloads, ZNISM/NIS2 self-assessment pack. CLI surface only.
 mod compliance;
+// CPU-1 / CPU-4: a missing compiled-in CPU feature is a message, not SIGILL.
+mod cpu_guard;
 use tallow::agent_safety_pass::AgentSafetyPass;
 use tallow::ai_act_pass::AiActPass;
 use tallow::codegen::CodeGen;
@@ -2707,6 +2709,9 @@ fn print_version() {
 }
 
 fn main() {
+    // CPU-1 / CPU-4: before any other work, refuse with a one-line message on a
+    // CPU that lacks a target feature this binary was compiled to require.
+    cpu_guard::require_supported_cpu();
     // Restore the default SIGPIPE disposition before anything writes: Rust
     // ignores SIGPIPE, so `tallow examples | head` had its second write fail
     // with EPIPE and `println!` turned that into a panic the panic hook

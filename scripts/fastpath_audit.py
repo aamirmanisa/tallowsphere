@@ -36,14 +36,22 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Required rustflags per target architecture. aarch64 is DECIDED policy: it is in
-# .cargo/config.toml and was measured. x86_64 is the open question this audit
-# raises -- adding `+aes` there is a compatibility call (it makes the binary
-# require AES-NI), so it is reported as a GAP, not applied behind your back.
+# Required rustflags per target architecture -- the DECIDED policy, kept in step
+# with .cargo/config.toml (CPU-3, 2026-12-14). aarch64 needs `+aes` (RustCrypto's
+# aes_armv8 backend is compile-time selected; measured). x86_64 needs NOTHING: the
+# libcrux-aesgcm backend that needed +aes,+avx2,+pclmulqdq as target features was
+# removed 2026-10-21, and RustCrypto aes / polyval detect AES-NI and PCLMULQDQ at
+# run time. The previous table demanded "+aes,+avx2" on x86_64 even after config
+# had moved on, so this audit reported GAPs against a policy nobody held.
 REQUIRED_FLAGS = {
     "aarch64": "target-feature=+aes",
-    "x86_64": "target-feature=+aes,+avx2",
-    "x86": "target-feature=+aes,+avx2",
+}
+
+# A CPU floor nobody needs is a defect of its own: every binary SIGILLs, with no
+# message, on a CPU without the feature. Reported as a GAP when present.
+FORBIDDEN_FLOOR = {
+    "x86_64": ("+avx2", "+aes", "+pclmulqdq"),
+    "x86": ("+avx2", "+aes", "+pclmulqdq"),
 }
 
 ARCH_OF = re.compile(r"^(aarch64|x86_64|x86|i686|arm|wasm32)")
@@ -97,10 +105,19 @@ def check_config_flags(cfg):
     for triple, flags in sorted(cfg.items()):
         arch = arch_of(triple)
         need = REQUIRED_FLAGS.get(arch)
-        if need is None:
-            results.append(("config-flags", "n-a", f"{triple}: arch {arch} not audited"))
-            continue
         joined = " ".join(flags)
+        floor = [f for f in FORBIDDEN_FLOOR.get(arch, ()) if f in joined]
+        if floor:
+            results.append(
+                ("config-flags", "GAP", f"{triple}: unneeded CPU floor {floor} -> SIGILL on CPUs without it")
+            )
+            rc = 1
+            continue
+        if need is None:
+            results.append(("config-flags", "pass" if arch in FORBIDDEN_FLOOR else "n-a",
+                            f"{triple}: no compile-time floor required" if arch in FORBIDDEN_FLOOR
+                            else f"{triple}: arch {arch} not audited"))
+            continue
         if need in joined:
             results.append(("config-flags", "pass", f"{triple}: carries {need}"))
         else:
@@ -138,7 +155,9 @@ def check_shipping_coverage(cfg, release_workflow: Path):
         arch = arch_of(t)
         need = REQUIRED_FLAGS.get(arch)
         if need is None:
-            results.append(("shipping-coverage", "n-a", f"{t}: arch {arch} not audited"))
+            results.append(("shipping-coverage", "pass" if arch in FORBIDDEN_FLOOR else "n-a",
+                            f"{t}: no compile-time floor required" if arch in FORBIDDEN_FLOOR
+                            else f"{t}: arch {arch} not audited"))
             continue
         flags = (cfg or {}).get(t, [])
         if need in " ".join(flags):
@@ -205,7 +224,7 @@ def check_binary(binary: Path | None):
                r"|aesenc|aesdec|aesimc|aesmc|aese|aesd)\b",
         "SHA256": r"\b(?:sha256rnds2|sha256msg1|sha256msg2|sha256h|sha256h2"
                   r"|sha256su0|sha256su1)\b",
-        "PMULL-GHASH": r"\b(?:pmull|pmull2)\b",
+        "PMULL-GHASH": r"\b(?:pmull|pmull2|v?pclmul[a-z]*)\b",  # aarch64 pmull; x86_64 pclmulqdq and its objdump aliases
     }
     counts = {k: len(re.findall(v, out)) for k, v in insts.items()}
     detail = ", ".join(f"{k}={n}" for k, n in counts.items())
