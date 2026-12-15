@@ -27,7 +27,6 @@ fn main() {
             headless: true,
             stealth: true,
             args: vec![
-                "--no-sandbox".to_string(),
                 "--disable-blink-features=AutomationControlled".to_string(),
                 "--window-size=1366,2200".to_string(),
             ],

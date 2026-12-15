@@ -7,7 +7,6 @@ fn main() {
             proxy: Some("socks5://127.0.0.1:9050".to_string()),
             headless: true,
             stealth: true,
-            args: vec!["--no-sandbox".to_string()],
             ..Default::default()
         };
         let process = BrowserProcess::launch(&config).unwrap();
