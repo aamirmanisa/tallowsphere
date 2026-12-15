@@ -7834,6 +7834,7 @@ dependencies = [
  "hickory-resolver",
  "hmac 0.12.1",
  "igd-next",
+ "md-5",
  "mdns-sd",
  "quinn",
  "rand 0.8.8",
