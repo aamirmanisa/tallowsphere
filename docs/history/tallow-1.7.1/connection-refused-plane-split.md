@@ -1,5 +1,7 @@
 # The connection-refused case is a plane split, and 1.7.0 ships it
 
+> **Status (2026-12-14): DECIDED.** A refused connection is an `Err` value on both planes (#54, PAR-3; docs/egress-gate-open-defects.md Defect 2). Moved out of `.scratch/` (audit DOC-9).
+
 Found by **lexicon** while fixing `http_status_as_data_parity` for the v1.7.0 cut
 (2026-11-02), and deliberately recorded rather than papered over.
 

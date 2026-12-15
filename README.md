@@ -291,7 +291,7 @@ Operational verbs are documented in [`docs/`](docs/) and in `tallow --help`, whi
 | Standard library | 119 Rust modules behind 92 declared `.tl` modules: text, collections, files, JSON, HTTP, crypto, database, browser, CLI [measured 2026-10-31: `ls src/stdlib/*.rs \| wc -l` = 119; `ls stdlib/*.tl \| wc -l` = 92] | `src/stdlib/`, `stdlib/` |
 | Browser runtime | Chrome over CDP: 139 files / 104,076 lines, 163 device profiles, stealth and CAPTCHA handling [measured 2026-10-31: `find src/browser -type f \| wc -l` = 139; `cat` over the same set \| `wc -l` = 104,076] | `src/browser/` |
 | Toolchain | Build, run, check, fmt, lint, test, doc, repl, lsp, packages, SBOM, signing | `src/main.rs`, `src/cli/` |
-| Fleet crates | Daemon, jobs, admission, registry, mesh, reader, crypto, net, protocol, SVID, locator, advisory, copy engine | `crates/` |
+| Fleet crates | Daemon, jobs, admission, registry, mesh, reader, crypto, net, protocol, SVID, locator, advisory, egress, C ABI, bindgen | `crates/` |
 
 The engine is 588,930 lines of Rust across 596 files under `src/**/*.rs` [measured 2026-10-31; comments and blank lines included]. The browser runtime is not a side artefact of the extraction tier — it is why the repository carries device profiles, CDP profiles and CAPTCHA handling at all.
 
@@ -302,7 +302,7 @@ Each crate has its own page with setup, API and deployment notes.
 | Crate | What it is | README |
 |---|---|---|
 | `tallow-crypto` | PQC, symmetric, hashing, PAKE, ratchets — TCS-1 suite | [read](crates/tallow-crypto/README.md) |
-| `tallow-net` | QUIC, TCP+TLS, mDNS, NAT traversal, relay, Tor/SOCKS | [read](crates/tallow-net/README.md) |
+| `tallow-net` | QUIC, TCP+TLS, mDNS, NAT traversal, relay, SOCKS client; Tor only through a system `tor` daemon (the `tor` Cargo feature is an empty gate) | [read](crates/tallow-net/README.md) |
 | `tallow-protocol` | Wire format, transfer pipeline, compression, rooms, chat | [read](crates/tallow-protocol/README.md) |
 | `tallow-daemon` | Background service with an HTTP API for sync and jobs | [read](crates/tallow-daemon/README.md) |
 | `tallow-jobs` | `.tl` recipe scheduler with signed run receipts | [read](crates/tallow-jobs/README.md) |
@@ -312,13 +312,15 @@ Each crate has its own page with setup, API and deployment notes.
 | `tallow-reader` | Protected extraction daemon: warm browser pool over HTTP | [read](crates/tallow-reader/README.md) |
 | `tallow-locator` | Lawful egress broker: score, select, fail closed | [read](crates/tallow-locator/README.md) |
 | `tallow-advisory` | Read-only anomaly findings for a human | [read](crates/tallow-advisory/README.md) |
-| `tallow-copy-engine` | Planning and execution engine for file copies | [read](crates/tallow-copy-engine/README.md) |
+| `tallow-egress` | Egress throughput: parallel range streams, exit-node fan-out, path capability probes | [read](crates/tallow-egress/README.md) |
+| `tallow-abi` | Stable C ABI for Tallow-produced libraries | [read](crates/tallow-abi/README.md) |
+| `tallow-bindgen` | Rust and C bindings for a Tallow library (`tallow build --emit=header`) | [read](crates/tallow-bindgen/README.md) |
 
 ## What is in here
 
 ```text
 src/            compiler, interpreter, stdlib, browser runtime, CLI
-crates/         12 workspace crates — daemon, jobs, registry, reader, locator, crypto, net, …
+crates/         14 workspace crates — daemon, jobs, registry, reader, locator, crypto, net, …
 stdlib/         the declared standard-library surface (.tl)
 schemas/        extraction contracts, including the example used above
 conformance/    the corpus this tree must pass on both planes
@@ -426,17 +428,20 @@ The packer refuses a dirty tree — a tarball must never claim `git: … (dirty)
 
 | Gate | Result | Revision |
 |---|---|---|
-| Conformance | **22 cases · 20 run · 2 skipped · 0 failures**, both planes, against the installed binary | v1.5.8, 2026-10-26 [measured] |
+| Conformance | **37 cases · 35 run · 2 skipped (zk, fhe) · 0 failures**, both planes, `cargo test --test conformance_runner` against a debug build | `b734017` + STD-1 (#56), 2026-12-14 [measured] |
 | Extraction, schema-first | `schema check` exit 0; `extract` exit 0, one row, empty quarantine, no egress | v1.5.8, 2026-10-26 [measured] |
 | Tests, library suite | **9,271 passed · 0 failed · 33 ignored** | `6aa9fcf`, 2026-10-26 [measured] |
 | Examples & tutorial | **10 of 10 programs** byte-identical on both planes | v1.5.8, 2026-10-26 [measured] |
 | Install probe | compiles and runs a program from the installed archive | v1.5.8, 2026-10-26 [measured] |
 
 ```console
-$ cargo test --test conformance_runner                      # 27 cases, both planes
+$ cargo test --test conformance_runner                      # every case in conformance/cases, both planes
 $ TALLOW_BIN=/path/to/tallow cargo test --test conformance_runner   # a specific binary
 $ cargo test --lib -- --test-threads=2
 ```
+
+The four rows still stamped v1.5.8 / `6aa9fcf` were measured then and have **not** been
+re-run against v1.7.3; read them as history, not as the current state.
 
 **How to read numbers in this repository.** Every quantitative claim carries a label: **[measured]** reproduced from a command in this tree at the stated revision · **[partial]** measured for part of the claim only · **[target-only]** a goal, not a measurement. A number without a label is prose.
 

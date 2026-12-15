@@ -52,12 +52,21 @@ struct PlaneResult {
 }
 
 fn run_plane(tallow: &Path, program: &Path, plane_args: &[&str]) -> PlaneResult {
-    let out = Command::new(tallow)
+    let mut cmd = Command::new(tallow);
+    if std::env::var_os("TALLOW_SCOPE_REGISTER").is_none() {
+        if let Some(reg) = in_tree_scope_register() {
+            cmd.env("TALLOW_SCOPE_REGISTER", reg);
+        }
+    }
+    let out = cmd
         .arg("run")
         .args(plane_args)
         .arg(program)
         .env("TALLOW_ALLOW_DIRECT", "1")
-        .env("PATH", "/usr/bin:/bin")
+        // PATH comes from the caller: a hard-coded "/usr/bin:/bin" hid any clang
+        // installed elsewhere (Homebrew, /opt, a CI toolchain), so every native
+        // case failed with "clang not found on PATH" although the caller had one.
+        .env("PATH", std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
         .output()
         .unwrap_or_else(|e| panic!("failed to spawn {}: {e}", tallow.display()));
     PlaneResult {
@@ -199,6 +208,74 @@ fn find_error_code(stderr: &str) -> Option<String> {
     None
 }
 
+/// Engine features the binary under test was built with: `$TALLOW_FEATURES`
+/// (comma-separated) when set — needed when `TALLOW_BIN` names a binary built
+/// differently — else the features this test crate was compiled with.
+fn available_features() -> Vec<String> {
+    if let Some(v) = std::env::var_os("TALLOW_FEATURES") {
+        return v
+            .to_string_lossy()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    let mut f = Vec::new();
+    if cfg!(feature = "zk") {
+        f.push("zk".to_string());
+    }
+    if cfg!(feature = "fhe") {
+        f.push("fhe".to_string());
+    }
+    f
+}
+
+/// Why a case is skipped, from the gating fields its `.json` shares with
+/// `conformance/run.py`: `requires` (an engine feature), `requires_absent`
+/// (asserts the refusal of a surface this binary lacks) and `requires_env`
+/// (an environment variable the case needs, e.g. a scope register). Skips are
+/// counted and printed — never silent.
+fn skip_reason(meta: &serde_json::Value, features: &[String]) -> Option<String> {
+    let s = |k: &str| meta.get(k).and_then(|x| x.as_str());
+    if let Some(f) = s("requires") {
+        if !features.iter().any(|x| x == f) {
+            return Some(format!("needs feature {f}"));
+        }
+    }
+    if let Some(f) = s("requires_absent") {
+        if features.iter().any(|x| x == f) {
+            return Some(format!("asserts feature {f} is absent"));
+        }
+    }
+    if let Some(v) = s("requires_env") {
+        let in_tree = v == "TALLOW_SCOPE_REGISTER" && in_tree_scope_register().is_some();
+        if std::env::var_os(v).is_none() && !in_tree {
+            return Some(format!("needs ${v}"));
+        }
+    }
+    None
+}
+
+/// The scope register this tree ships (it authorizes the loopback hosts the
+/// network cases use). Passed to both planes as `TALLOW_SCOPE_REGISTER` when
+/// the caller did not set one, so the cases do not depend on the cwd.
+fn in_tree_scope_register() -> Option<PathBuf> {
+    let p = workspace_root().join("configs/tallow/scope/authorized-hosts.toml");
+    p.is_file().then_some(p)
+}
+
+/// The planes a case runs on: `"planes"` in its `.json`, else both.
+fn case_planes(meta: &serde_json::Value) -> Vec<(&'static str, &'static [&'static str])> {
+    let wanted: Option<Vec<String>> = meta.get("planes").and_then(|p| p.as_array()).map(|a| {
+        a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
+    });
+    PLANES
+        .iter()
+        .filter(|(n, _)| wanted.as_ref().map_or(true, |w| w.iter().any(|x| x == n)))
+        .copied()
+        .collect()
+}
+
 fn run_suite() -> Vec<Failure> {
     let tallow = tallow_bin();
     assert!(
@@ -218,13 +295,24 @@ fn run_suite() -> Vec<Failure> {
 
     let mut failures = Vec::new();
     let mut checked = 0usize;
+    let mut skipped = 0usize;
+    let features = available_features();
     for program in entries {
         let name = program
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let meta_path = program.with_extension("json");
-        let results: BTreeMap<&str, PlaneResult> = PLANES
+        let meta: serde_json::Value = std::fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(serde_json::Value::Null);
+        if let Some(why) = skip_reason(&meta, &features) {
+            eprintln!("conformance: SKIP {name}: {why}");
+            skipped += 1;
+            continue;
+        }
+        let results: BTreeMap<&str, PlaneResult> = case_planes(&meta)
             .iter()
             .map(|(plane, args)| (*plane, run_plane(&tallow, &program, args)))
             .collect();
@@ -263,7 +351,10 @@ fn run_suite() -> Vec<Failure> {
             }
         }
     }
-    eprintln!("conformance: {checked} case(s) checked against {}", tallow.display());
+    eprintln!(
+        "conformance: {checked} case(s) checked, {skipped} skipped, against {}",
+        tallow.display()
+    );
     failures
 }
 
