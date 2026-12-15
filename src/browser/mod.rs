@@ -36,6 +36,7 @@ pub mod captcha;
 pub mod cdp;
 pub mod sentinels;
 pub mod cft_pins;
+pub mod content_prefs;
 pub mod circuit_breaker;
 pub mod compliance;
 pub mod config;
