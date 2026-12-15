@@ -239,72 +239,12 @@ fn build_allocate_request(
     msg
 }
 
-/// RFC 1321 MD5. Local implementation because `md-5 0.10` is not in the
-/// offline crate cache and the long-term key needs exactly this digest.
+/// RFC 1321 MD5 via the RustCrypto md-5 crate. MD5 is mandated here by
+/// RFC 5389 section 10.2.2 (long-term credential key); it is not used as a
+/// general-purpose hash anywhere else in this crate.
 fn md5_digest(input: &[u8]) -> [u8; 16] {
-    const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
-        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
-        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-    ];
-    let mut k = [0u32; 64];
-    for (index, slot) in k.iter_mut().enumerate() {
-        *slot = ((index as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32;
-    }
-
-    let mut a0: u32 = 0x6745_2301;
-    let mut b0: u32 = 0xefcd_ab89;
-    let mut c0: u32 = 0x98ba_dcfe;
-    let mut d0: u32 = 0x1032_5476;
-
-    let mut message = input.to_vec();
-    let bit_len = (input.len() as u64).wrapping_mul(8);
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
-    }
-    message.extend_from_slice(&bit_len.to_le_bytes());
-
-    for chunk in message.chunks_exact(64) {
-        let mut m = [0u32; 16];
-        for word in 0..16 {
-            let start = word * 4;
-            m[word] = u32::from_le_bytes([
-                chunk[start],
-                chunk[start + 1],
-                chunk[start + 2],
-                chunk[start + 3],
-            ]);
-        }
-        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-        for round in 0..64 {
-            let (f, g) = match round {
-                0..=15 => ((b & c) | (!b & d), round),
-                16..=31 => ((d & b) | (!d & c), (5 * round + 1) % 16),
-                32..=47 => (b ^ c ^ d, (3 * round + 5) % 16),
-                _ => (c ^ (b | !d), (7 * round) % 16),
-            };
-            let f = f
-                .wrapping_add(a)
-                .wrapping_add(k[round])
-                .wrapping_add(m[g]);
-            a = d;
-            d = c;
-            c = b;
-            b = b.wrapping_add(f.rotate_left(S[round]));
-        }
-        a0 = a0.wrapping_add(a);
-        b0 = b0.wrapping_add(b);
-        c0 = c0.wrapping_add(c);
-        d0 = d0.wrapping_add(d);
-    }
-
-    let mut out = [0u8; 16];
-    out[0..4].copy_from_slice(&a0.to_le_bytes());
-    out[4..8].copy_from_slice(&b0.to_le_bytes());
-    out[8..12].copy_from_slice(&c0.to_le_bytes());
-    out[12..16].copy_from_slice(&d0.to_le_bytes());
-    out
+    use md5::{Digest, Md5};
+    Md5::digest(input).into()
 }
 
 /// Long-term credential key: `MD5(username ":" realm ":" password)`
@@ -568,6 +508,36 @@ mod tests {
         assert_eq!(
             hex(md5_digest(b"message digest")),
             "f96b697d7cb7938d525a2f31aaf161d0"
+        );
+        // The rest of the RFC 1321 A.5 suite, including multi-block inputs.
+        assert_eq!(hex(md5_digest(b"a")), "0cc175b9c0f1b6a831c399e269772661");
+        assert_eq!(
+            hex(md5_digest(b"abcdefghijklmnopqrstuvwxyz")),
+            "c3fcd3d76192e4007dfb496cca67e13b"
+        );
+        assert_eq!(
+            hex(md5_digest(
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            )),
+            "d174ab98d277d9f5a5611c2c9f419d9f"
+        );
+        assert_eq!(
+            hex(md5_digest(
+                b"12345678901234567890123456789012345678901234567890123456789012345678901234567890"
+            )),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
+    }
+
+    #[test]
+    fn long_term_key_is_md5_of_user_realm_password() {
+        // RFC 5389 section 15.4: key = MD5(username ":" realm ":" SASLprep(password)).
+        fn hex(digest: [u8; 16]) -> String {
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+        assert_eq!(
+            hex(long_term_key("user", "realm", "pass")),
+            "8493fbc53ba582fb4c044c456bdc40eb"
         );
     }
 
