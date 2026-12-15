@@ -626,15 +626,20 @@ impl BrowserProcess {
         // RT-FIX-7A (W8 red-team → fix): Landlock read+execute confinement for
         // the browser child. The seccomp/Landlock runtime existed but had no
         // production caller; this wires it into the one real browser spawn.
-        // Best-effort by construction: kernels without Landlock skip the hook
-        // silently (see `sandbox_runtime`), so this only *adds* a read/exec
+        // Best-effort by construction: kernels without Landlock launch the
+        // child unconfined with a warning on stderr (see `sandbox_runtime`), so this only *adds* a read/exec
         // fence around the child. `TALLOW_BROWSER_LANDLOCK=0` opts out;
         // `TALLOW_BROWSER_LANDLOCK_PATHS` (colon-separated) adds read roots
         // for unusual installs.
         #[cfg(target_os = "linux")]
         if !browser_landlock_disabled() {
             let read_paths = browser_landlock_read_paths(config, &profile_arg);
-            let _ = crate::sandbox_runtime::run_sandboxed(&mut cmd, &read_paths);
+            // Never silent: if confinement cannot be set up, say so. The
+            // browser still launches (Landlock here is a defence-in-depth
+            // read/exec fence; it does not fence writes).
+            if let Err(e) = crate::sandbox_runtime::run_sandboxed(&mut cmd, &read_paths) {
+                eprintln!("tallow: warning: browser launched WITHOUT Landlock confinement: {e} (set TALLOW_BROWSER_LANDLOCK=0 to silence)");
+            }
         }
 
         // Spawn the process
