@@ -277,6 +277,7 @@ impl TorControlPort {
 
     /// Issue a `GETINFO` command and return the value string.
     pub async fn get_info(&mut self, key: &str) -> Result<String, TorError> {
+        validate_control_token("GETINFO", key)?;
         self.send_command(&format!("GETINFO {key}\r\n")).await?;
         let response = self.read_response().await?;
 
@@ -307,12 +308,39 @@ impl TorControlPort {
         )))
     }
 
-    /// Convenience wrapper: retrieve the current exit-node IP address.
+    /// Issue a `GETINFO` whose value is a multi-line data reply
+    /// (`250+key=` … `.` … `250 OK`) and return the data lines. A single-line
+    /// `250-key=value` reply is returned as one line.
+    pub async fn get_info_lines(&mut self, key: &str) -> Result<Vec<String>, TorError> {
+        validate_control_token("GETINFO", key)?;
+        self.send_command(&format!("GETINFO {key}\r\n")).await?;
+        let response = self.read_response().await?;
+        parse_getinfo_lines(key, &response)
+    }
+
+    /// Address of the **exit relay** of the most recently built
+    /// general-purpose circuit (from `GETINFO circuit-status` +
+    /// `GETINFO ns/id/<fingerprint>`).
+    ///
+    /// This used to issue `GETINFO address`, which the control spec defines as
+    /// "the best guess at our external IP address" — the *local* machine's
+    /// public IP, not the exit's. Returning that as the "exit IP" told callers
+    /// their own address was their Tor exit (and handed scripts the real IP).
+    ///
+    /// Caveat: with `IsolateSOCKSAuth`, different streams ride different
+    /// circuits; this reports one current general-purpose circuit's exit relay
+    /// address (its OR address, which is normally but not always the address
+    /// the exit connects from). For a per-stream answer, fetch an IP-echo
+    /// service through the same SOCKS credentials.
     pub async fn get_exit_ip(&mut self) -> Result<IpAddr, TorError> {
-        let addr_str = self.get_info("address").await?;
-        addr_str
-            .parse::<IpAddr>()
-            .map_err(|e| TorError::Protocol(format!("invalid IP from Tor: {e}")))
+        let circuits = self.get_info_lines("circuit-status").await?;
+        let fingerprint = exit_fingerprint_from_circuit_status(&circuits).ok_or_else(|| {
+            TorError::Protocol("no BUILT general-purpose circuit to report an exit for".into())
+        })?;
+        let ns = self.get_info_lines(&format!("ns/id/{fingerprint}")).await?;
+        exit_address_from_ns(&ns).ok_or_else(|| {
+            TorError::Protocol(format!("no router status (r line) for exit {fingerprint}"))
+        })
     }
 
     /// Resolve a hostname through the Tor network via the control-port
@@ -365,12 +393,41 @@ impl TorControlPort {
             }
             let trimmed = line.trim_end().to_string();
 
-            // Determine if this is the final line.
-            // Final lines have a space as the 4th character; continuation
-            // lines have a dash (or '+' for data replies).
-            let is_final = trimmed.as_bytes().get(3).is_none_or(|&ch| ch == b' ');
+            // Reply lines are `NNN<sep>text`: sep ' ' = final line, '-' =
+            // mid-reply line, '+' = data reply whose body follows on its own
+            // lines up to a lone "." (control-spec §2.3). The body must be
+            // consumed here: classifying body lines by their 4th byte made a
+            // line like "123 BUILT ..." end the reply early and left the rest
+            // (including the final "250 OK") to be misread by the next command.
+            let sep = trimmed.as_bytes().get(3).copied();
+            let is_final = sep.is_none_or(|ch| ch == b' ');
+            let is_data = sep == Some(b'+');
 
             lines.push(trimmed);
+
+            if is_data {
+                loop {
+                    let mut data = String::new();
+                    let n = self
+                        .reader
+                        .read_line(&mut data)
+                        .await
+                        .map_err(|e| TorError::Io(e.to_string()))?;
+                    if n == 0 {
+                        return Err(TorError::Io(
+                            "control port connection closed inside a data reply".into(),
+                        ));
+                    }
+                    let data = data.trim_end_matches(['\r', '\n']);
+                    if data == "." {
+                        break;
+                    }
+                    // Dot-unstuffing: a leading ".." stands for ".".
+                    let data = data.strip_prefix('.').filter(|d| d.starts_with('.')).unwrap_or(data);
+                    lines.push(format!("{DATA_LINE_PREFIX}{data}"));
+                }
+                continue;
+            }
 
             if is_final {
                 break;
@@ -394,6 +451,83 @@ impl TorControlPort {
         }
         Err(TorError::Protocol(format!("expected 250, got: {last}")))
     }
+}
+
+/// Marker prepended to data-reply body lines in [`TorControlPort::read_response`]
+/// output so they can never be mistaken for status lines.
+const DATA_LINE_PREFIX: &str = "\u{0}data:";
+
+/// Reject a command argument that would break out of its single control-port
+/// line (whitespace / CR / LF would let a caller inject extra commands).
+fn validate_control_token(command: &str, token: &str) -> Result<(), TorError> {
+    if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(TorError::Protocol(format!(
+            "invalid {command} argument: {token:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Extract the value lines of a `GETINFO key` reply (single-line or data reply).
+fn parse_getinfo_lines(key: &str, response: &[String]) -> Result<Vec<String>, TorError> {
+    let last = response
+        .last()
+        .ok_or_else(|| TorError::Protocol("empty GETINFO response".into()))?;
+    if !last.starts_with("250") {
+        return Err(TorError::Protocol(format!("GETINFO {key} failed: {last}")));
+    }
+    let mut out = Vec::new();
+    for line in response {
+        if let Some(data) = line.strip_prefix(DATA_LINE_PREFIX) {
+            out.push(data.to_string());
+        } else if let Some(rest) = line.strip_prefix("250-").or_else(|| line.strip_prefix("250 ")) {
+            if let Some((k, v)) = rest.split_once('=') {
+                if k == key && !v.is_empty() {
+                    out.push(v.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Fingerprint (`$HEX` without the `$`) of the last hop of the most recently
+/// listed BUILT, general-purpose, non-internal circuit in `circuit-status`.
+fn exit_fingerprint_from_circuit_status(lines: &[String]) -> Option<String> {
+    lines.iter().rev().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let _id = fields.next()?;
+        if fields.next()? != "BUILT" {
+            return None;
+        }
+        let path = fields.next()?;
+        let rest: Vec<&str> = fields.collect();
+        let general = rest.iter().any(|f| *f == "PURPOSE=GENERAL");
+        let internal = rest.iter().any(|f| {
+            f.strip_prefix("BUILD_FLAGS=")
+                .is_some_and(|flags| flags.split(',').any(|x| x == "IS_INTERNAL" || x == "ONEHOP_TUNNEL"))
+        });
+        if !general || internal {
+            return None;
+        }
+        let last_hop = path.rsplit(',').next()?;
+        let fp = last_hop.strip_prefix('$')?;
+        let fp = fp.split(['~', '=']).next()?;
+        (fp.len() == 40 && fp.chars().all(|c| c.is_ascii_hexdigit())).then(|| fp.to_string())
+    })
+}
+
+/// Address from the `r` line of a router status entry
+/// (`r nickname identity digest date time IP ORPort DirPort`).
+fn exit_address_from_ns(lines: &[String]) -> Option<IpAddr> {
+    lines.iter().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.first() == Some(&"r") && fields.len() >= 9 {
+            fields[6].parse::<IpAddr>().ok()
+        } else {
+            None
+        }
+    })
 }
 
 /// Reject hostnames that would break out of the single-line `RESOLVE`
@@ -577,6 +711,90 @@ mod tests {
         let empty = vec!["250 OK".to_string()];
         let err = parse_resolve_response(&empty).unwrap_err();
         assert!(err.to_string().contains("no address"));
+    }
+
+    const FP_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const FP_X: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
+
+    #[test]
+    fn exit_fingerprint_picks_last_built_general_circuit() {
+        let lines = vec![
+            format!("7 BUILT ${FP_A}~g,${FP_A}~m,${FP_A}~e BUILD_FLAGS=IS_INTERNAL,NEED_CAPACITY PURPOSE=HS_CLIENT_REND"),
+            format!("123 BUILT ${FP_A}~g,${FP_A}~m,${FP_X}~exit BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL TIME_CREATED=2026-12-14T00:00:00"),
+            format!("124 EXTENDED ${FP_A}~g PURPOSE=GENERAL"),
+            format!("125 BUILT ${FP_A}~g,${FP_A}~m BUILD_FLAGS=ONEHOP_TUNNEL PURPOSE=GENERAL"),
+        ];
+        assert_eq!(exit_fingerprint_from_circuit_status(&lines).as_deref(), Some(FP_X));
+        assert_eq!(exit_fingerprint_from_circuit_status(&lines[2..]), None);
+    }
+
+    #[test]
+    fn exit_address_reads_the_r_line() {
+        let ns = vec![
+            "r exitnick AAAA BBBB 2026-12-14 05:00:00 198.51.100.7 9001 0".to_string(),
+            "s Exit Fast Running Stable Valid".to_string(),
+        ];
+        assert_eq!(exit_address_from_ns(&ns), Some("198.51.100.7".parse().unwrap()));
+        assert_eq!(exit_address_from_ns(&ns[1..]), None);
+    }
+
+    #[test]
+    fn getinfo_rejects_injection() {
+        assert!(validate_control_token("GETINFO", "address\r\nSIGNAL NEWNYM").is_err());
+        assert!(validate_control_token("GETINFO", "ns/id/AB CD").is_err());
+        assert!(validate_control_token("GETINFO", "circuit-status").is_ok());
+    }
+
+    /// Regression (round-2 audit R2-5): `get_exit_ip` must report the exit
+    /// relay, never `GETINFO address` (the local machine's own public IP), and
+    /// data replies whose lines start "NNN " must not desync the reader.
+    #[tokio::test]
+    async fn get_exit_ip_uses_circuit_status_not_local_address() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (r, mut w) = tokio::io::split(sock);
+            let mut r = BufReader::new(r);
+            let mut seen = Vec::new();
+            loop {
+                let mut cmd = String::new();
+                if r.read_line(&mut cmd).await.unwrap() == 0 {
+                    break;
+                }
+                let cmd = cmd.trim_end().to_string();
+                seen.push(cmd.clone());
+                let reply = if cmd == "GETINFO address" {
+                    "250-address=203.0.113.99\r\n250 OK\r\n".to_string()
+                } else if cmd == "GETINFO circuit-status" {
+                    // Circuit id 123 makes "123 BUILT" look like a final line
+                    // to a reader that ignores the data-reply framing.
+                    format!(
+                        "250+circuit-status=\r\n123 BUILT ${FP_A}~g,${FP_A}~m,${FP_X}~exit BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL\r\n.\r\n250 OK\r\n"
+                    )
+                } else if cmd == format!("GETINFO ns/id/{FP_X}") {
+                    format!(
+                        "250+ns/id/{FP_X}=\r\nr exitnick AAAA BBBB 2026-12-14 05:00:00 198.51.100.7 9001 0\r\ns Exit Fast Running Valid\r\n.\r\n250 OK\r\n"
+                    )
+                } else {
+                    "510 Unrecognized command\r\n".to_string()
+                };
+                w.write_all(reply.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+
+        let mut ctrl = TorControlPort::connect(addr).await.unwrap();
+        let ip = ctrl.get_exit_ip().await.unwrap();
+        assert_eq!(ip, "198.51.100.7".parse::<IpAddr>().unwrap());
+        drop(ctrl);
+        let seen = server.await.unwrap();
+        assert!(
+            !seen.iter().any(|c| c == "GETINFO address"),
+            "exit IP must not come from GETINFO address (local IP): {seen:?}"
+        );
+        assert_eq!(seen.len(), 2, "exactly circuit-status then ns/id: {seen:?}");
     }
 
     #[test]
