@@ -30,7 +30,7 @@ agree with its `.json` expectation, so a divergent plane fails instead of
 silently shipping.
 
 Cases: 30 · files: 60 ·
-tree sha256: 82579e1e3bd353d2eb44521cbc82f1f07a90f0be62cfe3f2d9bb7c6bfd8ac16b
+tree sha256: b69ed59dc7c1894dc40ee0339ede80dcbfd1f6e87229bc5b04cbc4db5a6e7766
 
 The digest covers **every file** in `cases/`, computed as
 `find cases -type f | sort | xargs sha256sum | sha256sum`. It is the whole tree,

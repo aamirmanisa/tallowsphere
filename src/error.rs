@@ -128,6 +128,24 @@ impl Diagnostics {
         self.items.push(Diagnostic::warning(code, msg, span));
     }
 
+    /// COE-2 strict mode: turn every warning into an error, saying what asked
+    /// for it in the help line. Returns how many were promoted.
+    pub fn promote_warnings(&mut self, why: &str) -> usize {
+        let mut n = 0;
+        for d in &mut self.items {
+            if d.severity == Severity::Warning {
+                d.severity = Severity::Error;
+                let note = format!("warning promoted to an error by {why}");
+                d.help = Some(match d.help.take() {
+                    Some(h) => format!("{h}; {note}"),
+                    None => note,
+                });
+                n += 1;
+            }
+        }
+        n
+    }
+
     pub fn push(&mut self, diag: Diagnostic) {
         self.items.push(diag);
     }

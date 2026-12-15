@@ -338,6 +338,11 @@ enum Command {
         #[arg()]
         file: PathBuf,
 
+        /// Treat every warning as an error (COE-2 strict mode). Same effect as
+        /// `TALLOW_DENY_WARNINGS=1` or `[check] deny_warnings = true` in tallow.toml.
+        #[arg(long)]
+        deny_warnings: bool,
+
         /// Cross-compilation target (e.g. arm64-linux, wasm, macos)
         #[arg(long)]
         target: Option<String>,
@@ -368,6 +373,11 @@ enum Command {
     Run {
         #[arg()]
         file: PathBuf,
+
+        /// Treat every warning as an error (COE-2 strict mode). Same effect as
+        /// `TALLOW_DENY_WARNINGS=1` or `[check] deny_warnings = true` in tallow.toml.
+        #[arg(long)]
+        deny_warnings: bool,
 
         /// Run as script with inline dependency declarations
         #[arg(long)]
@@ -434,6 +444,11 @@ enum Command {
     Check {
         #[arg()]
         file: PathBuf,
+
+        /// Treat every warning as an error (COE-2 strict mode). Same effect as
+        /// `TALLOW_DENY_WARNINGS=1` or `[check] deny_warnings = true` in tallow.toml.
+        #[arg(long)]
+        deny_warnings: bool,
 
         /// Output format: text, json, or sarif
         #[arg(long, default_value = "text")]
@@ -10733,6 +10748,45 @@ fn real_main() -> anyhow::Result<()> {
             // (typeck and the privacy pass both reject `print(private)`), which
             // renders one problem twice. Collapse them before reporting.
             all_diags.dedupe_same_site();
+
+            // ── COE-2 strict mode: warnings become errors ────────────
+            // One switch, three spellings: `--deny-warnings` on check/run/build,
+            // `TALLOW_DENY_WARNINGS=1`, or `[check] deny_warnings = true` in the
+            // tallow.toml found beside the file (or its parent). Applied here,
+            // in the shared front end, before either execution plane is
+            // chosen, so the interpreter and the compiler refuse identically.
+            if matches!(
+                &cli.command,
+                Command::Check { .. } | Command::Run { .. } | Command::Build { .. }
+            ) {
+                let by_flag = matches!(
+                    &cli.command,
+                    Command::Check { deny_warnings: true, .. }
+                        | Command::Run { deny_warnings: true, .. }
+                        | Command::Build { deny_warnings: true, .. }
+                );
+                let by_env = matches!(
+                    std::env::var("TALLOW_DENY_WARNINGS").as_deref(),
+                    Ok("1") | Ok("true") | Ok("yes")
+                );
+                let by_manifest = toml_content
+                    .as_deref()
+                    .and_then(|t| t.parse::<toml::Table>().ok())
+                    .and_then(|t| t.get("check")?.get("deny_warnings")?.as_bool())
+                    .unwrap_or(false);
+                let why = if by_flag {
+                    Some("--deny-warnings")
+                } else if by_env {
+                    Some("TALLOW_DENY_WARNINGS")
+                } else if by_manifest {
+                    Some("tallow.toml [check] deny_warnings")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    all_diags.promote_warnings(why);
+                }
+            }
 
             if !all_diags.items.is_empty() {
                 eprintln!("{}", all_diags.render_all(&source, &filename));

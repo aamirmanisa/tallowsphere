@@ -1,0 +1,4 @@
+{
+  "kind": "accept",
+  "stdout": "one is truthy\nempty is falsy\n"
+}
