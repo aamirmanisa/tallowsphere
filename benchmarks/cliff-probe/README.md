@@ -1,7 +1,7 @@
 # cliff-probe
 
 Measures whether a build actually selected the AES-256-GCM hardware path — the
-B7 cliff class. See [`docs/CRYPTO-FASTPATH-AUDIT.md`](../../docs/CRYPTO-FASTPATH-AUDIT.md)
+B7 cliff class. See [`scripts/fastpath_audit.py`](../../scripts/fastpath_audit.py) and [`docs/ops/platform-build.md`](../../docs/ops/platform-build.md) §3 (the audit document this line used to cite was never committed)
 for the findings and the mechanism.
 
 Backend as of 2026-10-21: RustCrypto `aes-gcm` 0.10 (libcrux-aesgcm 0.0.8 was

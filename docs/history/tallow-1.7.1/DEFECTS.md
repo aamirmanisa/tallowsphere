@@ -1,5 +1,7 @@
 # Tallow 1.7.1 — defect list, reproduced at 1.7.0
 
+> **Status (2026-12-14):** historical working notes from the 1.7.1 cut, moved out of the tracked `.scratch/` directory (audit DOC-9). Not re-verified row by row; the current two-plane state is pinned by `conformance/` and the parity tests.
+
 Base: published `v1.7.0`, tag commit `24504a4`, binary reports `git: 24504a4b52`.
 Every row was produced by running the same program on both planes of that
 published binary — `tallow run --interpret` and `tallow run --require-native` —

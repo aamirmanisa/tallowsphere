@@ -27,10 +27,14 @@ from the same tree.
 
 Each case runs on BOTH planes (`--interpret` and `--require-native`) and must
 agree with its `.json` expectation, so a divergent plane fails instead of
-silently shipping.
+silently shipping. The runner honours the same optional keys as the canonical
+`run.py`: `planes`, `requires` / `requires_absent` (engine features; taken from
+`$TALLOW_FEATURES` when set, else from this test build's features) and
+`requires_env`. A skipped case is printed with its reason and counted. The native
+plane finds `clang` on the caller's `PATH`.
 
-Cases: 30 · files: 60 ·
-tree sha256: 17df2251b36ea25dd0144cc15451fb13aff42cfe044637aa356c4b224907384c
+Cases: 37 · files: 74 · synced 2026-12-14 from Tallow-Language `fix/docs-drift` (#4), case for case and byte for byte ·
+tree sha256: 8c62f1f451941edcc71679f8100b86ab7228c7c3fdb2f81126fbdc7cca91c433
 
 The digest covers **every file** in `cases/`, computed as
 `find cases -type f | sort | xargs sha256sum | sha256sum`. It is the whole tree,
