@@ -256,6 +256,7 @@ fn sigstore_oidc_token() -> Option<String> {
         std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
     ) {
         // GitHub Actions OIDC: exchange the runtime token for an ID token.
+        crate::net::tls_provider::ensure_installed();
         if let Ok(resp) = reqwest::blocking::Client::new()
             .get(&url)
             .header("Authorization", format!("Bearer {tok}"))
@@ -304,6 +305,7 @@ pub fn sigstore_sign(artifact_bytes: &[u8], identity: &str) -> Result<SigstoreSi
             "proofOfPossession": base64::engine::general_purpose::STANDARD.encode(proof.to_bytes())
         }
     });
+    crate::net::tls_provider::ensure_installed();
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()

@@ -309,6 +309,7 @@ impl LlmExtractor {
                 // T-207: the zone predicate decides the route — loopback
                 // (default Ollama) stays in-zone; a WAN URL rides the
                 // contract.
+                crate::net::tls_provider::ensure_installed();
                 let mut builder =
                     reqwest::Client::builder().timeout(std::time::Duration::from_secs(120));
                 match crate::browser::zone::browser_zone_egress_for(base_url) {

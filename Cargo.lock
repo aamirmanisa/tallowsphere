@@ -6426,7 +6426,6 @@ dependencies = [
  "native-tls",
  "percent-encoding",
  "pin-project-lite",
- "quinn",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -6627,7 +6626,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -7792,6 +7790,7 @@ name = "tallow-egress"
 version = "0.1.0"
 dependencies = [
  "reqwest 0.12.28",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -7815,6 +7814,7 @@ name = "tallow-locator"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "rustls",
  "serde",
  "serde_json",
  "tallow-registry",

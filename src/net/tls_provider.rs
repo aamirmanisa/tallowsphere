@@ -24,12 +24,20 @@
 //!
 //! # Opting out
 //!
-//! * `TALLOW_TLS_CLASSICAL=1` (runtime, any build): aws-lc-rs with the ML-KEM
-//!   groups removed. For a peer or middlebox that breaks on large ClientHellos.
-//! * `--features tls-ring` (build time): compiles Tallow's ring code paths
-//!   back in, and the process provider defaults to **ring**, classical only,
-//!   which is the pre-1.8 behaviour. In that build `TALLOW_TLS_PQ=1` still selects
-//!   aws-lc-rs + PQ, exactly as it used to.
+//! * `TALLOW_TLS_CLASSICAL=1` (runtime): aws-lc-rs with the ML-KEM groups
+//!   removed. For a peer or middlebox that breaks on large ClientHellos.
+//!
+//! # No ring
+//!
+//! ring is not in the dependency tree (`cargo tree -i ring` finds nothing).
+//! reqwest and ureq are built with their `*-no-provider` features, so they
+//! use the process default provider instead of falling back to ring. That
+//! makes an installed provider a precondition, which this module guarantees:
+//! `main` calls [`install`], every reqwest client is built after
+//! [`ensure_installed`], and every ureq agent carries the provider explicitly
+//! ([`ureq_tls_config`]). Library embedders that build their own reqwest
+//! clients should call [`install`] once at start-up. The old `tls-ring`
+//! build feature is gone; `TALLOW_TLS_CLASSICAL=1` is the classical opt-out.
 //!
 //! Whichever runs, [`info`] reports what is *actually* in force, read back
 //! from rustls after the install attempt, so a caller can log or assert it
@@ -42,13 +50,9 @@ use rustls::crypto::CryptoProvider;
 /// The IANA name of the hybrid group (TLS codepoint 0x11EC).
 pub const PQ_GROUP: &str = "X25519MLKEM768";
 
-/// Whether this build compiled Tallow's ring code paths (`--features tls-ring`).
-pub const RING_COMPILED: bool = cfg!(feature = "tls-ring");
-
 #[derive(Clone, Debug)]
 pub struct ProviderInfo {
-    /// Which provider is installed: `aws-lc-rs`, `aws-lc-rs (classical)`, `ring`,
-    /// or `pre-installed` (see [`ProviderInfo::installed_by_tallow`]).
+    /// Which provider is installed: `aws-lc-rs`, `aws-lc-rs (classical)`, or `pre-installed` (see [`ProviderInfo::installed_by_tallow`]).
     pub provider: &'static str,
     /// Whether the post-quantum hybrid group is offered.
     pub pq_offered: bool,
@@ -68,8 +72,6 @@ pub enum Choice {
     PqHybrid,
     /// aws-lc-rs with the ML-KEM groups removed (`TALLOW_TLS_CLASSICAL=1`).
     ClassicalAwsLc,
-    /// ring, classical only. Only reachable in a `tls-ring` build.
-    Ring,
 }
 
 impl Choice {
@@ -77,7 +79,6 @@ impl Choice {
         match self {
             Choice::PqHybrid => "aws-lc-rs",
             Choice::ClassicalAwsLc => "aws-lc-rs (classical)",
-            Choice::Ring => "ring",
         }
     }
 }
@@ -95,31 +96,20 @@ fn env_truthy(key: &str) -> bool {
 /// The selection rule, kept pure so it is testable without touching the
 /// (process-global, test-racy) environment.
 ///
-/// * `classical` (`TALLOW_TLS_CLASSICAL`) always wins;
-/// * a `tls-ring` build defaults to ring unless `pq_env` (`TALLOW_TLS_PQ`) is set;
-/// * otherwise: the PQ hybrid.
-pub fn choose(ring_compiled: bool, classical: bool, pq_env: bool) -> Choice {
-    if classical {
-        if ring_compiled { Choice::Ring } else { Choice::ClassicalAwsLc }
-    } else if ring_compiled && !pq_env {
-        Choice::Ring
-    } else {
-        Choice::PqHybrid
-    }
+/// `classical` (`TALLOW_TLS_CLASSICAL`) selects aws-lc-rs without ML-KEM;
+/// otherwise the PQ hybrid. (`TALLOW_TLS_PQ` is accepted and ignored: PQ is
+/// already the default.)
+pub fn choose(classical: bool) -> Choice {
+    if classical { Choice::ClassicalAwsLc } else { Choice::PqHybrid }
 }
 
-/// The choice for this build and environment. Read once by [`install`].
+/// The choice for this environment. Read once by [`install`].
 pub fn selected() -> Choice {
-    choose(
-        RING_COMPILED,
-        env_truthy("TALLOW_TLS_CLASSICAL"),
-        env_truthy("TALLOW_TLS_PQ"),
-    )
+    choose(env_truthy("TALLOW_TLS_CLASSICAL"))
 }
 
 /// Is the PQ hybrid what this process will use? `true` by default; `false`
-/// with `TALLOW_TLS_CLASSICAL=1`, or in a `tls-ring` build without
-/// `TALLOW_TLS_PQ=1`.
+/// with `TALLOW_TLS_CLASSICAL=1`.
 pub fn pq_requested() -> bool {
     selected() == Choice::PqHybrid
 }
@@ -149,17 +139,9 @@ pub fn classical_aws_lc_provider() -> CryptoProvider {
     p
 }
 
-/// The classical provider for this build: ring when compiled in, otherwise
-/// aws-lc-rs without ML-KEM.
+/// The classical provider: aws-lc-rs without ML-KEM (ring is no longer built).
 pub fn classical_provider() -> CryptoProvider {
-    #[cfg(feature = "tls-ring")]
-    {
-        rustls::crypto::ring::default_provider()
-    }
-    #[cfg(not(feature = "tls-ring"))]
-    {
-        classical_aws_lc_provider()
-    }
+    classical_aws_lc_provider()
 }
 
 /// The provider for a given choice.
@@ -167,7 +149,6 @@ pub fn provider_for(choice: Choice) -> CryptoProvider {
     match choice {
         Choice::PqHybrid => pq_provider(),
         Choice::ClassicalAwsLc => classical_aws_lc_provider(),
-        Choice::Ring => classical_provider(),
     }
 }
 
@@ -176,8 +157,7 @@ pub fn provider_for(choice: Choice) -> CryptoProvider {
 /// the graph can't make the default ambiguous), and it follows the same rule as
 /// the process default: by default the post-quantum hybrid, offering
 /// `X25519MLKEM768` first with an `X25519` key share beside it, as Chrome has
-/// since 131. `TALLOW_TLS_CLASSICAL=1` (or a `tls-ring` build without
-/// `TALLOW_TLS_PQ`) makes the probes classical again.
+/// since 131. `TALLOW_TLS_CLASSICAL=1` makes the probes classical again.
 pub fn probe_provider() -> Arc<CryptoProvider> {
     Arc::new(provider_for(selected()))
 }
@@ -239,6 +219,33 @@ pub fn install() -> &'static ProviderInfo {
 /// The provider report, installing on first use.
 pub fn info() -> &'static ProviderInfo {
     install()
+}
+
+/// Make sure a process default provider exists before building a reqwest
+/// client. reqwest is compiled without its ring fallback, so without a default
+/// it panics ("No provider set"). Cheap after the first call.
+pub fn ensure_installed() {
+    let _ = install();
+}
+
+/// The provider in force (installing ours first if nothing is), as an `Arc`.
+pub fn active_provider() -> Arc<CryptoProvider> {
+    ensure_installed();
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(provider_for(selected())))
+}
+
+/// A ureq TLS config builder that carries the active provider explicitly, so
+/// a ureq agent never depends on a process default (ureq is compiled without
+/// its ring fallback and would panic at the first HTTPS request).
+pub fn ureq_tls_builder() -> ureq::tls::TlsConfigBuilder {
+    ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(active_provider())
+}
+
+/// [`ureq_tls_builder`] with ureq's defaults otherwise.
+pub fn ureq_tls_config() -> ureq::tls::TlsConfig {
+    ureq_tls_builder().build()
 }
 
 #[cfg(test)]
@@ -304,20 +311,18 @@ mod tests {
 
     #[test]
     fn the_default_choice_is_the_pq_hybrid() {
-        // Default build, no env: PQ.
-        assert_eq!(choose(false, false, false), Choice::PqHybrid);
-        assert_eq!(choose(false, false, true), Choice::PqHybrid);
-        // Runtime opt-out without ring compiled: aws-lc-rs, classical.
-        assert_eq!(choose(false, true, false), Choice::ClassicalAwsLc);
-        assert_eq!(choose(false, true, true), Choice::ClassicalAwsLc);
-        // The tls-ring build keeps the old contract: ring unless TALLOW_TLS_PQ.
-        assert_eq!(choose(true, false, false), Choice::Ring);
-        assert_eq!(choose(true, false, true), Choice::PqHybrid);
-        assert_eq!(choose(true, true, true), Choice::Ring);
-        // And this build, as compiled, agrees with the rule.
-        if !RING_COMPILED {
-            assert_eq!(choose(RING_COMPILED, false, false), Choice::PqHybrid);
-        }
+        assert_eq!(choose(false), Choice::PqHybrid);
+        assert_eq!(choose(true), Choice::ClassicalAwsLc);
+    }
+
+    #[test]
+    fn ureq_agents_carry_the_active_provider() {
+        // The agent's TLS config names a provider, so ureq never reaches for
+        // a process default (or a ring fallback, which is no longer built).
+        let cfg = ureq_tls_config();
+        let p = cfg.unversioned_rustls_crypto_provider().as_ref().expect("provider set");
+        assert!(!p.kx_groups.is_empty());
+        assert!(CryptoProvider::get_default().is_some(), "active_provider() installs a default");
     }
 
     #[test]
@@ -355,7 +360,7 @@ mod tests {
     /// stacks agreed on, not merely that the provider lists it.
     #[test]
     fn the_default_provider_actually_negotiates_x25519mlkem768() {
-        let client = provider_for(choose(false, false, false));
+        let client = provider_for(choose(false));
         let group = handshake(client, rustls::crypto::aws_lc_rs::default_provider());
         assert_eq!(group, PQ_GROUP, "expected the hybrid group to be negotiated");
     }
@@ -368,14 +373,5 @@ mod tests {
         assert!(!group.contains("MLKEM"), "server has no ML-KEM, got {group}");
         let group = handshake(classical_provider(), pq_provider());
         assert!(!group.contains("MLKEM"), "classical client negotiated {group}");
-    }
-
-    /// ring has no ML-KEM; only built in the tls-ring opt-out.
-    #[cfg(feature = "tls-ring")]
-    #[test]
-    fn ring_is_classical_and_is_the_tls_ring_default() {
-        let ring = rustls::crypto::ring::default_provider();
-        assert!(!group_names(&ring).iter().any(|g| g.contains("MLKEM")));
-        assert_eq!(choose(RING_COMPILED, false, false), Choice::Ring);
     }
 }

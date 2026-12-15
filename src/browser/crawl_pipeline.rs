@@ -1049,6 +1049,7 @@ fn epoch_secs_i64() -> i64 {
 /// response headers (notably `Retry-After`) when classifying soft blocks.
 fn build_agent(proxy: Option<&str>, timeout_secs: u64) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .http_status_as_error(false);
     if let Some(p) = proxy {

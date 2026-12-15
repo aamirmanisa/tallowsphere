@@ -146,6 +146,7 @@ pub fn make_client(tor: bool) -> Result<reqwest::blocking::Client, String> {
     // Egress contract is authoritative (see doc above); `tor` is redundant.
     let _ = tor;
 
+    crate::net::tls_provider::ensure_installed();
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(15));
@@ -390,6 +391,7 @@ mod tests {
             "api.cnam.example.org",
             &["GET"],
         )]));
+        crate::net::tls_provider::ensure_installed();
         let client = reqwest::blocking::Client::new();
         let req = build_cnam_request(
             &client,
@@ -418,6 +420,7 @@ mod tests {
     /// Request building rejects empty key / tn / base_url.
     #[test]
     fn build_cnam_request_rejects_empty_inputs() {
+        crate::net::tls_provider::ensure_installed();
         let client = reqwest::blocking::Client::new();
         assert!(build_cnam_request(&client, "", "k", "123").is_err());
         assert!(build_cnam_request(&client, "http://x", "", "123").is_err());
@@ -429,6 +432,7 @@ mod tests {
     /// planted here, so this is the shipped register deciding.
     #[test]
     fn build_cnam_request_refuses_an_unlisted_provider() {
+        crate::net::tls_provider::ensure_installed();
         let client = reqwest::blocking::Client::new();
         let err = build_cnam_request(&client, "https://cnam-unlisted.example/lookup", "k", "123")
             .expect_err("an unlisted provider must be refused");

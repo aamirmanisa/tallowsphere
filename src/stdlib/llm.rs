@@ -430,6 +430,7 @@ fn auth_headers(r: &Resolved, key: &str) -> Vec<(&'static str, String)> {
 /// connects directly unless `TALLOW_LLM_PROXY` names a proxy explicitly.
 fn llm_agent() -> Result<ureq::Agent, String> {
     let mut b = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_global(Some(Duration::from_secs(120)))
         .timeout_per_call(Some(Duration::from_secs(120)));
     match std::env::var("TALLOW_LLM_PROXY") {

@@ -2444,6 +2444,7 @@ fn is_loopback(host: &str) -> bool {
 fn matrix_agent(timeout_ms: u64, loopback: bool) -> ureq::Agent {
     let t = std::time::Duration::from_millis(timeout_ms.max(1));
     let mut b = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_per_call(Some(t))
         .timeout_connect(Some(t))
         .timeout_resolve(Some(t))

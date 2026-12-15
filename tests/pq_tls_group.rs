@@ -28,8 +28,8 @@ fn self_signed() -> Cert {
 /// Run one handshake and return the negotiated group name as rustls reports it.
 ///
 /// `pq` picks Tallow's default provider (aws-lc-rs, X25519MLKEM768 first);
-/// otherwise the build's classical provider (ring with `tls-ring`, else
-/// aws-lc-rs without ML-KEM).
+/// otherwise the classical provider (aws-lc-rs without ML-KEM; ring is no
+/// longer built).
 fn negotiated_group(pq: bool) -> String {
     let cert = self_signed();
     let provider: Arc<rustls::crypto::CryptoProvider> = if pq {
@@ -135,12 +135,6 @@ fn the_classical_provider_does_not_claim_a_pq_group() {
 fn the_default_build_negotiates_x25519mlkem768_through_reqwest() {
     if std::env::var_os("TALLOW_TLS_CLASSICAL").is_some() {
         eprintln!("TALLOW_TLS_CLASSICAL is set; the default-build assertion does not apply");
-        return;
-    }
-    if tallow::net::tls_provider::RING_COMPILED
-        && std::env::var_os("TALLOW_TLS_PQ").is_none()
-    {
-        eprintln!("tls-ring build without TALLOW_TLS_PQ: ring is the default by design");
         return;
     }
     let info = tallow::net::tls_provider::install();

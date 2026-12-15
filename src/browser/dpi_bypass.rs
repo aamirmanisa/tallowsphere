@@ -403,6 +403,7 @@ async fn fetch_ech_via_doh(domain: &str) -> Result<EchConfig, String> {
     }
 
     // T-207: the DoH lookup is WAN egress — ride the zone contract.
+    crate::net::tls_provider::ensure_installed();
     let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
     if let Some(zp) = crate::browser::zone::browser_zone_reqwest_proxy()
         .map_err(|reason| format!("browser-zone egress contract refused: {reason}"))?

@@ -2737,7 +2737,8 @@ fn main() {
     // consumer in this process (reqwest, ureq, tungstenite, quinn, transfer,
     // relay) uses the same one via CryptoProvider::get_default(). Default:
     // aws-lc-rs with X25519MLKEM768 preferred. Opt-outs: TALLOW_TLS_CLASSICAL=1
-    // at run time, or a `--features tls-ring` build. See src/net/tls_provider.rs.
+    // at run time. reqwest/ureq have no ring fallback, so this install is also
+    // what makes their TLS work at all. See src/net/tls_provider.rs.
     {
         let want_pq = tallow::net::tls_provider::pq_requested();
         let info = tallow::net::tls_provider::install();

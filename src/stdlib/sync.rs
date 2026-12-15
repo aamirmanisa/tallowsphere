@@ -63,6 +63,7 @@ fn daemon_post_url(
 ) -> Result<serde_json::Value, String> {
     scope_gate(url, "POST")?;
     let token = read_daemon_token().unwrap_or_default();
+    crate::net::tls_provider::ensure_installed();
     let client = reqwest::blocking::Client::new();
     let mut req = client.post(url).header("Authorization", format!("Bearer {}", token));
     if let Some(b) = &body {
@@ -96,6 +97,7 @@ fn daemon_get(endpoint: &str) -> Result<serde_json::Value, String> {
 fn daemon_get_url(url: &str) -> Result<serde_json::Value, String> {
     scope_gate(url, "GET")?;
     let token = read_daemon_token().unwrap_or_default();
+    crate::net::tls_provider::ensure_installed();
     let client = reqwest::blocking::Client::new();
     let resp = client
         .get(url)

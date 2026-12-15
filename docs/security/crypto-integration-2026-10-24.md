@@ -264,17 +264,24 @@ refuses by name: `crypto.hpke_suite() has no native lowering`).
 > reqwest, ureq, tungstenite and quinn all pick it up via `CryptoProvider::get_default()`.
 >
 > * Runtime opt-out: `TALLOW_TLS_CLASSICAL=1` keeps aws-lc-rs but drops the ML-KEM groups.
-> * Build opt-out: `--features tls-ring` compiles Tallow's ring paths back in and makes ring
->   (classical) the process default; `TALLOW_TLS_PQ=1` still selects PQ in that build.
 > * The `stdlib/topology.rs` JA4/posture probes pin `tls_provider::probe_provider()` per connection,
 >   which follows the same rule as the process default: **post-quantum hybrid** (X25519MLKEM768 first,
->   X25519 key share beside it, as Chrome 131+ sends), classical with `TALLOW_TLS_CLASSICAL=1` or a
->   `tls-ring` build. JA4 does not encode groups, so the JA4 string is unchanged by the switch; the
+>   X25519 key share beside it, as Chrome 131+ sends), classical with `TALLOW_TLS_CLASSICAL=1`. JA4 does not encode groups, so the JA4 string is unchanged by the switch; the
 >   results now carry `groups` / `key_shares` / `pq_hybrid` (ja4) and `kx_group` / `pq_hybrid` (tls_posture).
-> * ring is still *linked* as a fallback inside reqwest 0.12 (`rustls-tls`) and ureq 3 (default
->   `rustls`). Those crates only use it when no process default is installed, which `main` always
->   does; dropping it needs reqwest's `-no-provider` features plus an install() before every client
->   build in library/embedding use.
+> * **ring is gone from every native build (2026-12-14).** `cargo tree -i ring --workspace -e all
+>   --all-features` prints nothing for the host target. Changes:
+>   * reqwest uses `rustls-tls-webpki-roots-no-provider` (root, `tallow-egress`).
+>   * ureq uses `rustls-no-provider` + `rustls-webpki-roots` (root, `tallow-locator`).
+>   * The `tls-ring` feature was removed; `TALLOW_TLS_CLASSICAL=1` is the classical opt-out.
+>   * Without a fallback, those clients *require* a provider, so `tls_provider::ensure_installed()` runs
+>     before every reqwest client is built, and every ureq agent carries the active provider explicitly
+>     (`tls_provider::ureq_tls_config()`). This also covers compiled (native) Tallow programs, which never run
+>     `main.rs`; before this change their ureq calls quietly used ring and classical groups.
+>   * **Residual:** `ring` still appears in `Cargo.lock`, and `cargo tree --target all` still shows it, because
+>     `quinn-proto` 0.11 declares an unconditional ring dependency for
+>     `cfg(all(target_family = "wasm", target_os = "unknown"))` (wasm32-unknown-unknown). Tallow doesn't
+>     build for that target, so ring is never compiled or linked. It goes away only if quinn-proto drops it
+>     upstream.
 > * Why the flip: Chrome has sent `X25519MLKEM768` by default since Chrome 131 (Nov 2024), so a
 >   classical-only ClientHello is now the *less* browser-like fingerprint, and rustls 0.23.48+
 >   deprecates its ring provider.

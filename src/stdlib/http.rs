@@ -178,6 +178,7 @@ fn detect_proxy() -> Option<ureq::Proxy> {
 fn build_agent_with(timeout: Option<Duration>, with_proxy: bool) -> ureq::Agent {
     let t = timeout.unwrap_or(Duration::from_secs(30));
     let mut builder = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_global(None)
         .timeout_per_call(Some(t))
         .timeout_resolve(Some(Duration::from_secs(10)))
@@ -808,6 +809,7 @@ fn http_batch(args: Vec<Value>) -> StdlibResult {
     static BATCH_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         let t = Duration::from_secs(30);
         ureq::Agent::config_builder()
+            .tls_config(crate::net::tls_provider::ureq_tls_config())
             .timeout_global(None)
             .timeout_per_call(Some(t))
             .timeout_resolve(Some(Duration::from_secs(10)))

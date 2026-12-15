@@ -230,6 +230,7 @@ pub fn proxy() -> Option<ureq::Proxy> {
 
 fn build_agent(global: Option<Duration>, per_call: Option<Duration>) -> ureq::Agent {
     let mut b = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_global(global)
         .timeout_per_call(per_call)
         // EGRESS-REDIRECTS.md requirement 1: no implicit follow. A 3xx is a
@@ -245,7 +246,7 @@ fn build_agent(global: Option<Duration>, per_call: Option<Duration>) -> ureq::Ag
     }
     if let Some(rc) = ca_bundle_root_certs() {
         // Same env var, same additive semantics as the stealth (wreq) path.
-        b = b.tls_config(ureq::tls::TlsConfig::builder().root_certs(rc).build());
+        b = b.tls_config(crate::net::tls_provider::ureq_tls_builder().root_certs(rc).build());
     }
     b.build().new_agent()
 }
@@ -468,6 +469,7 @@ impl std::fmt::Display for FollowRefusal {
 pub fn agent_for_follow(loopback_direct: bool, timeout: Option<Duration>) -> ureq::Agent {
     let per_call = timeout.unwrap_or(Duration::from_secs(30));
     let mut b = ureq::Agent::config_builder()
+        .tls_config(crate::net::tls_provider::ureq_tls_config())
         .timeout_global(None)
         .timeout_per_call(Some(per_call))
         .timeout_resolve(Some(Duration::from_secs(10)))
@@ -485,7 +487,7 @@ pub fn agent_for_follow(loopback_direct: bool, timeout: Option<Duration>) -> ure
         }
     }
     if let Some(rc) = ca_bundle_root_certs() {
-        b = b.tls_config(ureq::tls::TlsConfig::builder().root_certs(rc).build());
+        b = b.tls_config(crate::net::tls_provider::ureq_tls_builder().root_certs(rc).build());
     }
     b.build().new_agent()
 }

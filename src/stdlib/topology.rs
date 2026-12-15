@@ -3543,7 +3543,7 @@ mod tests {
         use crate::net::tls_provider::{selected, Choice};
         let hello = probe_hello(crate::net::tls_provider::probe_provider());
         if selected() != Choice::PqHybrid {
-            // TALLOW_TLS_CLASSICAL=1 or a tls-ring build: classical by request.
+            // TALLOW_TLS_CLASSICAL=1: classical by request.
             assert!(!hello.key_shares.contains(&GROUP_X25519MLKEM768), "{:?}", hello.key_shares);
             return;
         }
