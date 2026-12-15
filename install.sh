@@ -82,6 +82,24 @@ tar xzf "$src" -C "$tmp"
 [ -x "$tmp/tallow" ] || { echo "archive has no tallow binary" >&2; exit 1; }
 [ -f "$tmp/libtallow.a" ] || { echo "archive has no libtallow.a — the compiler cannot link programs" >&2; exit 1; }
 
+# Smoke-run the binary BEFORE installing it (CPU-1). A build compiled for CPU
+# features this machine lacks dies with SIGILL (exit 132) and no message; say so.
+set +e
+smoke="$("$tmp/tallow" --version 2>&1)"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 132 ]; then
+        echo "this CPU cannot run $(basename "$src"): the binary died with SIGILL (illegal instruction)." >&2
+        echo "  It was compiled for CPU features this machine lacks; see docs/ops/platform-build.md," >&2
+        echo "  or build from source for this CPU. Nothing was installed." >&2
+    else
+        echo "the tallow binary in $(basename "$src") failed to run (exit $rc): $smoke" >&2
+        echo "  Nothing was installed." >&2
+    fi
+    exit 1
+fi
+
 mkdir -p "$PREFIX/bin"
 install -m 0755 "$tmp/tallow" "$PREFIX/bin/tallow"
 install -m 0644 "$tmp/libtallow.a" "$PREFIX/bin/libtallow.a"
