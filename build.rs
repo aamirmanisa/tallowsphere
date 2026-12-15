@@ -51,6 +51,66 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/refs");
     println!("cargo:rerun-if-changed=build.rs");
     emit_stdlib_declarations();
+    guard_dalek_avx512_backend();
+}
+
+/// Refuse a nightly/dev rustc unless the dalek backend is pinned to serial.
+///
+/// curve25519-dalek 4.1.3 (RUSTSEC-2026-0620, still in the lockfile through
+/// ed25519-dalek 2.2) compiles its AVX-512 IFMA backend only when its own
+/// build script detects a nightly compiler; the backend is then picked at
+/// runtime by cpuid. The pinned stable toolchain (rust-toolchain.toml) never
+/// compiles it, so a nightly build is the one way to ship the affected path.
+/// Fail the build instead of relying on everyone remembering that.
+///
+/// Escape hatches: RUSTFLAGS='--cfg curve25519_dalek_backend="serial"' (safe:
+/// no SIMD backend at all), or TALLOW_ALLOW_NIGHTLY_DALEK=1 (explicit opt-in,
+/// e.g. for a local experiment). Remove this guard once the workspace is on
+/// curve25519-dalek >= 5.1.
+fn guard_dalek_avx512_backend() {
+    println!("cargo:rerun-if-env-changed=TALLOW_ALLOW_NIGHTLY_DALEK");
+    if std::env::var("TALLOW_ALLOW_NIGHTLY_DALEK").as_deref() == Ok("1") {
+        return;
+    }
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let Some(vv) = run(&rustc, &["-vV"]) else {
+        return;
+    };
+    if !rustc_is_unstable_channel(&vv) {
+        return;
+    }
+    let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    if rustflags_pin_serial_dalek(&flags) {
+        return;
+    }
+    panic!(
+        "refusing to build tallow with a nightly/dev rustc: curve25519-dalek 4.1.3 \
+         would compile its AVX-512 backend (RUSTSEC-2026-0620). Use the pinned stable \
+         toolchain, or set RUSTFLAGS='--cfg curve25519_dalek_backend=\"serial\"', or \
+         TALLOW_ALLOW_NIGHTLY_DALEK=1 to override."
+    );
+}
+
+/// True when "rustc -vV" output names a nightly or dev compiler.
+fn rustc_is_unstable_channel(vv: &str) -> bool {
+    vv.lines()
+        .find_map(|l| l.strip_prefix("release: "))
+        .map(|r| r.contains("-nightly") || r.contains("-dev"))
+        .unwrap_or(false)
+}
+
+/// True when the encoded rustflags (0x1f separated) set
+/// curve25519_dalek_backend="serial".
+fn rustflags_pin_serial_dalek(encoded: &str) -> bool {
+    let flags: Vec<&str> = encoded.split('\x1f').collect();
+    flags.iter().enumerate().any(|(i, f)| {
+        let cfg = if *f == "--cfg" {
+            flags.get(i + 1).copied().unwrap_or("")
+        } else {
+            f.strip_prefix("--cfg=").unwrap_or("")
+        };
+        cfg.replace(' ', "") == "curve25519_dalek_backend=\"serial\""
+    })
 }
 
 /// Embed every `stdlib/*.tl` source in the binary and emit the index that maps
