@@ -14,6 +14,9 @@ use crate::browser::error::BrowserError;
 /// Cached robots.txt entry for a single origin.
 struct CachedRobots {
     robot: texting_robots::Robot,
+    /// Site-wide AI-usage preferences (`Content-Signal` / `Content-Usage`)
+    /// declared in the same robots.txt. Empty when none were declared.
+    prefs: crate::browser::content_prefs::ContentPrefs,
     fetched_at: Instant,
 }
 
@@ -82,6 +85,7 @@ impl RobotsCache {
             eprintln!("runtime error: {} — {}", r.code(), r.explain());
             std::process::exit(1);
         }
+        let mut prefs = crate::browser::content_prefs::ContentPrefs::default();
         let robot = match crate::runtime::egress_http::get(&robots_url).call() {
             Ok(resp) => {
                 let status = resp.status();
@@ -90,6 +94,8 @@ impl RobotsCache {
                         .into_body()
                         .read_to_string()
                         .unwrap_or_default();
+                    prefs = crate::browser::content_prefs::ContentPrefs::from_robots_txt(&body);
+                    prefs.log(&origin);
                     texting_robots::Robot::new(&self.user_agent, body.as_bytes())
                         .unwrap_or_else(|_| {
                             // Parse error — treat as allow all
@@ -115,11 +121,20 @@ impl RobotsCache {
             origin,
             CachedRobots {
                 robot,
+                prefs,
                 fetched_at: Instant::now(),
             },
         );
 
         Ok(allowed)
+    }
+
+    /// Site-wide AI-usage preferences from the cached robots.txt of `origin`
+    /// (`scheme://host[:port]`), if it has been fetched. Call after
+    /// [`Self::is_allowed`] and consult `decision(Purpose::TrainAi)` etc.
+    /// before using fetched content for AI training or AI input.
+    pub fn content_prefs(&self, origin: &str) -> Option<&crate::browser::content_prefs::ContentPrefs> {
+        self.cache.get(origin).map(|c| &c.prefs)
     }
 
     /// Clear the entire cache.
@@ -364,6 +379,7 @@ mod tests {
         cache.cache.insert(
             "https://example.com".to_string(),
             CachedRobots {
+                prefs: Default::default(),
                 robot,
                 fetched_at: Instant::now(),
             },
@@ -382,6 +398,7 @@ mod tests {
         cache.cache.insert(
             "https://example.com".to_string(),
             CachedRobots {
+                prefs: Default::default(),
                 robot,
                 fetched_at: Instant::now(),
             },
@@ -400,6 +417,7 @@ mod tests {
         cache.cache.insert(
             "https://example.com".to_string(),
             CachedRobots {
+                prefs: Default::default(),
                 robot,
                 fetched_at: Instant::now() - Duration::from_secs(10), // expired 10 seconds ago
             },
