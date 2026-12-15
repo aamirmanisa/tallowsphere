@@ -217,6 +217,80 @@ pub fn declared_return(module: &str, method: &str) -> Option<RetKind> {
     None
 }
 
+/// The primitive kind a declared parameter must inhabit, or `None` when the
+/// declared type is not a scalar (a struct, a slice, a generic `T`, an
+/// optional, ...) and no kind check applies.
+///
+/// STD-4: the declarations were only consulted for *result* types; a call
+/// such as `math.sqrt("16")` passed `tallow check` and then failed differently on
+/// each plane (a runtime type error in the interpreter, an LLVM verifier error
+/// natively). The checker now reads parameter kinds from the same files.
+fn param_kind(ty: &TypeExpr) -> Option<&'static str> {
+    match &ty.kind {
+        TypeExprKind::Named(name) => match name.as_str() {
+            "Int" | "i64" | "i32" | "i16" | "i8" | "u8" | "u16" | "u32" | "u64" | "usize"
+            | "isize" => Some("int"),
+            "Float" | "f64" | "f32" => Some("float"),
+            "Bool" | "bool" => Some("bool"),
+            "String" | "str" => Some("str"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Every top-level declaration's parameter kinds, by qualified name. A name
+/// declared more than once keeps every spelling, so a caller can refuse to
+/// judge an overloaded name instead of picking one.
+fn param_table() -> &'static HashMap<String, Vec<Vec<Option<&'static str>>>> {
+    static TABLE: OnceLock<HashMap<String, Vec<Vec<Option<&'static str>>>>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut map: HashMap<String, Vec<Vec<Option<&'static str>>>> = HashMap::new();
+        for (stem, source) in STDLIB_SOURCES {
+            let (tokens, _errors) = crate::lexer::tokenize(source);
+            let Ok(program) = crate::parser::Parser::parse(tokens) else {
+                continue;
+            };
+            for item in &program.items {
+                if let Item::Fn(f) = item {
+                    let name = if f.name.contains('.') {
+                        f.name.clone()
+                    } else {
+                        format!("{stem}.{}", f.name)
+                    };
+                    let kinds = f
+                        .params
+                        .iter()
+                        .filter(|p| p.name != "self")
+                        .map(|p| param_kind(&p.ty))
+                        .collect();
+                    map.entry(name).or_default().push(kinds);
+                }
+            }
+        }
+        map
+    })
+}
+
+/// The declared parameter kinds of the module function `module.method`.
+///
+/// `None` when the name is not declared, or is declared more than once with
+/// different parameter lists (an overload this table cannot choose between).
+/// The module is looked up as spelled, then lower-cased; router aliases are
+/// not folded, because the checker only judges names the declarations spell.
+pub fn declared_params(module: &str, method: &str) -> Option<Vec<Option<&'static str>>> {
+    let table = param_table();
+    let found = table
+        .get(&format!("{module}.{method}"))
+        .or_else(|| table.get(&format!("{}.{method}", module.to_ascii_lowercase())))?;
+    let first = found.first()?;
+    if found.iter().all(|k| k == first) {
+        Some(first.clone())
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +383,13 @@ mod tests {
             rejected.is_empty(),
             "a stdlib file the parser rejects loses its declarations silently: {rejected:?}"
         );
+    }
+
+    /// STD-4: parameter kinds come from the same declarations.
+    #[test]
+    fn parameter_kinds_resolve() {
+        assert_eq!(declared_params("math", "sqrt"), Some(vec![Some("float")]));
+        assert_eq!(declared_params("math", "gcd"), Some(vec![Some("int"), Some("int")]));
+        assert_eq!(declared_params("finance", "not_a_function"), None);
     }
 }

@@ -41,7 +41,3 @@ native fn clamp_i(x: i64, lo: i64, hi: i64) -> i64
 native fn gcd(a: i64, b: i64) -> i64
 native fn lcm(a: i64, b: i64) -> i64
 
-// Infinity/NaN
-native fn is_nan(x: f64) -> bool
-native fn is_infinite(x: f64) -> bool
-native fn is_finite(x: f64) -> bool

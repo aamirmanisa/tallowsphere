@@ -9,10 +9,26 @@ tallow doctor --stdlib-drift     # every declaration vs the real resolution orde
 tallow doctor --crypto-surface   # every crypto declaration vs dispatch evidence
 ```
 
-Both run clean on the current tree (`unreachable: []`, `offenders: []`, rc 0), which is
-the invariant these files exist to protect: **a name a program can call is declared, and a
+The invariant these files exist to protect: **a name a program can call is declared, and a
 name declared is reachable.** The implementation lives in `src/stdlib/*.rs` and the
 dispatch tables in `src/interp.rs`; nothing here is compiled or linked.
+
+`--stdlib-drift` (schema `tallow.doctor.stdlib_drift.v2`) classifies each declaration with
+`tallow::stdlib::surface`, the same classifier behind the per-module counts in
+`doctor --capabilities`, so the two reports agree. Per declaration it reports the
+interpreter route (`dispatch`, `inline`, `method_by_name`, `tl_body_only` or
+`unimplemented`), the native route for module functions (`bridged`, `lowered` or
+`no_native_evidence`) and the status the declaration's own comments give (`real`,
+`simulated`, `refuses`). It exits 2 when any declaration is `unimplemented`.
+
+`tests/stdlib_surface.rs` is the CI gate. It fails on any unimplemented declaration, with
+no allowlist. It also ratchets two known gaps against
+`tests/data/stdlib_surface_baseline.txt`, which may only shrink: module functions with no
+native evidence, and dispatch arms that no declaration names. The evidence is static
+(source arms and quoted names), not execution.
+
+Argument kinds are enforced: a call `module.f(...)` is checked against the scalar
+parameter types declared here (`Int`, `Float`, `Bool`, `String`), with E0117 on a mismatch.
 
 ## Why they do not compile
 
@@ -33,7 +49,8 @@ these files are documentation with a machine check, and the machine check is
 ## Rules for editors
 
 - A new runtime function that a program can call needs a declaration here, or
-  `doctor --stdlib-drift` has nothing to verify it against.
+  `tests/stdlib_surface.rs` fails (it shows up as `implemented-undeclared`).
+- A declaration needs an implementation in the same change, or the same test fails.
 - Do not "fix" these files to satisfy the parser by adding bodies — a body here would be
   a mock, and `--crypto-surface` flags single-literal bodies as exactly that.
 - Do not move them: `tallow doctor` reads them at these paths.

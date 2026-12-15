@@ -317,45 +317,51 @@ struct AuthenticatedResponse {
     body:   String,
 }
 
-// ── Wordfence Bypass ──
+// STD-2: these were declared as free functions `page_<name>(self)`, a
+// spelling no plane dispatches. The interpreter implements them as
+// `Page` methods (src/interp.rs, `("Page", "<name>")`), so they are
+// declared on `Page` here (checked by tests/stdlib_surface.rs).
+impl Page {
+    // ── Wordfence Bypass ──
 
-/// Check if the current page is a Wordfence JS challenge page ("One moment, please...").
-// Runtime: checks document.title for "One moment, please..."
-native fn page_is_wordfence_challenge(self) -> Result<Bool>
+    /// Check if the current page is a Wordfence JS challenge page ("One moment, please...").
+    // Runtime: checks document.title for "One moment, please..."
+    native fn is_wordfence_challenge(self) -> Result<Bool>
 
-/// Bypass the Wordfence JS challenge on the current page.
-/// Executes the challenge JS and waits for auto-redirect.
-/// Returns the final URL after bypass.
-// Runtime: executes WF JS challenge, waits for redirect
-native fn page_bypass_wordfence(self) -> Result<String>
+    /// Bypass the Wordfence JS challenge on the current page.
+    /// Executes the challenge JS and waits for auto-redirect.
+    /// Returns the final URL after bypass.
+    // Runtime: executes WF JS challenge, waits for redirect
+    native fn bypass_wordfence(self) -> Result<String>
 
-/// Navigate to a URL automatically bypassing Wordfence if encountered.
-/// Combines page.goto() + wordfence detection + auto-bypass.
-// Runtime: navigate → detect WF → bypass → return final URL
-native fn page_navigate_bypass_wordfence(self, url: String) -> Result<String>
+    /// Navigate to a URL automatically bypassing Wordfence if encountered.
+    /// Combines page.goto() + wordfence detection + auto-bypass.
+    // Runtime: navigate → detect WF → bypass → return final URL
+    native fn navigate_bypass_wordfence(self, url: String) -> Result<String>
 
-// ── WordPress Auth Automation ──
+    // ── WordPress Auth Automation ──
 
-/// Extract the WordPress REST API nonce (wp_rest) from the current page.
-/// Returns nil if not found (not logged in, or not an admin page).
-// Runtime: evaluates wpApiSettings.nonce, hidden _wpnonce fields
-native fn page_wp_extract_rest_nonce(self) -> Result<WpNonce?>
+    /// Extract the WordPress REST API nonce (wp_rest) from the current page.
+    /// Returns nil if not found (not logged in, or not an admin page).
+    // Runtime: evaluates wpApiSettings.nonce, hidden _wpnonce fields
+    native fn wp_extract_rest_nonce(self) -> Result<WpNonce?>
 
-/// Check if the browser is currently logged into WordPress.
-/// Detects admin bar, logged-in body class, or logout links.
-// Runtime: checks for #wpadminbar, .logged-in, logout links
-native fn page_wp_is_logged_in(self) -> Result<Bool>
+    /// Check if the browser is currently logged into WordPress.
+    /// Detects admin bar, logged-in body class, or logout links.
+    // Runtime: checks for #wpadminbar, .logged-in, logout links
+    native fn wp_is_logged_in(self) -> Result<Bool>
 
-/// Attempt WordPress login via wp-login.php form.
-/// Navigates to login page, fills form, submits, detects outcome.
-/// Returns LoginResult with status: "success", "2fa_required", "failed", or "unknown".
-// Runtime: full wp-login.php flow → detect 2FA/success/failure
-native fn page_wp_login(self, username: String, password: String) -> Result<LoginResult>
+    /// Attempt WordPress login via wp-login.php form.
+    /// Navigates to login page, fills form, submits, detects outcome.
+    /// Returns LoginResult with status: "success", "2fa_required", "failed", or "unknown".
+    // Runtime: full wp-login.php flow → detect 2FA/success/failure
+    native fn wp_login(self, username: String, password: String) -> Result<LoginResult>
 
-/// Extract ALL WordPress nonces from the current page.
-/// Returns array of WpNonce structs (REST, admin, etc.).
-// Runtime: evaluates all nonce sources on page
-native fn page_wp_extract_all_nonces(self) -> Result<[]WpNonce>
+    /// Extract ALL WordPress nonces from the current page.
+    /// Returns array of WpNonce structs (REST, admin, etc.).
+    // Runtime: evaluates all nonce sources on page
+    native fn wp_extract_all_nonces(self) -> Result<[]WpNonce>
+}
 
 /// A WordPress nonce extracted from a page.
 struct WpNonce {
