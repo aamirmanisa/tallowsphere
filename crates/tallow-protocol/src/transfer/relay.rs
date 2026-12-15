@@ -9,7 +9,9 @@
 //!   attacks on a recorded transcript are not possible); a hybrid X25519+ML-KEM
 //!   component supplies PQ-hybrid session material.
 //! - The relay never sees plaintext: it only matches two sockets by room id and
-//!   pipes bytes. All payload crypto happens here.
+//!   pipes bytes. All payload crypto happens here. The relay never sees the code
+//!   either: clients send [`relay_pairing_token`] (Argon2id room id), and CPace
+//!   uses the other half of that derivation as its password.
 //! - Chunk crypto is *scoped*: `encrypt_chunk_scoped`/`decrypt_chunk_scoped` under
 //!   a per-transfer subkey derived from the session key + a fresh `transfer_id`
 //!   (ATK-4-3 / P10-R03 — no raw session-key chunk crypto, no (key, nonce) reuse
@@ -80,7 +82,52 @@ pub const ERR_CODE_AUTH: u8 = 2;
 pub const ERR_CODE_INTEGRITY: u8 = 3;
 pub const ERR_CODE_EXISTS: u8 = 4;
 
-/// Room id binding the CPace session to the code phrase (design T-4).
+/// Code-derived secrets for one relay-v1 session.
+///
+/// The code is never written to the wire. It is stretched once with the room
+/// Argon2id derivation ([`crate::room::code::resolve_room_and_phrase`]):
+/// the **pairing token** (hex of the room id) is the only value the relay sees,
+/// and the CPace password is the *other* half of the derivation, which the relay
+/// never learns. Before this split the relay received the raw code in the
+/// preamble and CPace used that same code as its password, so the (untrusted)
+/// relay could run CPace with each peer and read every transfer.
+pub struct RelayCodeSecrets {
+    /// Hex room id — the relay-visible pairing token for the preamble.
+    pub pairing_token: String,
+    /// CPace password (relay never sees it).
+    cpace_phrase: String,
+    /// CPace session id (room id bytes).
+    session_id: [u8; 32],
+}
+
+impl RelayCodeSecrets {
+    /// Derive the pairing token, CPace password and session id from a code.
+    pub fn derive(code: &str) -> Self {
+        let (room, phrase, _version) = crate::room::code::resolve_room_and_phrase(code.trim());
+        Self {
+            pairing_token: room.iter().map(|b| format!("{b:02x}")).collect(),
+            cpace_phrase: phrase,
+            session_id: room,
+        }
+    }
+}
+
+impl Drop for RelayCodeSecrets {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.cpace_phrase.zeroize();
+    }
+}
+
+/// The value a relay-v1 client puts on the wire to be paired with its peer.
+///
+/// Never the code itself: see [`RelayCodeSecrets`].
+pub fn relay_pairing_token(code: &str) -> String {
+    RelayCodeSecrets::derive(code).pairing_token.clone()
+}
+
+/// Legacy fast room id (BLAKE3). Kept for API compatibility; relay-v1 no longer
+/// uses it as the CPace session id (see [`RelayCodeSecrets`]).
 pub fn room_id(code: &str) -> [u8; 16] {
     let digest = blake3::derive_key("tallow-relay-room-v1", code.as_bytes());
     let mut out = [0u8; 16];
@@ -206,8 +253,8 @@ pub struct SenderHandshake {
 impl SenderHandshake {
     /// Build HELLO: `postcard(cpace_public || kem_public)` and keep the secrets.
     pub fn start(code: &str) -> Result<(Self, Vec<u8>)> {
-        let session_id = room_id(code);
-        let cpace = CpaceInitiator::new(code, &session_id);
+        let secrets = RelayCodeSecrets::derive(code);
+        let cpace = CpaceInitiator::new(&secrets.cpace_phrase, &secrets.session_id);
         let (kem_pk, kem_sk) = HybridKem::keygen().map_err(map_crypto)?;
         let payload = encode_hello(&cpace.public_message(), &kem_pk)?;
         Ok((
@@ -246,9 +293,9 @@ impl SenderHandshake {
 
 /// Receiver side: consume HELLO, produce HELLO_ACK and the session key.
 pub fn responder_handshake(code: &str, hello_payload: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
-    let session_id = room_id(code);
+    let secrets = RelayCodeSecrets::derive(code);
     let (their_cpace, kem_pk) = decode_hello(hello_payload)?;
-    let cpace = CpaceResponder::new(code, &session_id);
+    let cpace = CpaceResponder::new(&secrets.cpace_phrase, &secrets.session_id);
     let cpace_key = cpace.finish(&their_cpace).map_err(|_| {
         ProtocolError::HandshakeFailed("relay-v1: CPace confirmation failed".into())
     })?;
@@ -1075,6 +1122,40 @@ mod tests {
         let (ack2, resp_key2) = responder_handshake("999-wrong-word-here", &hello).unwrap();
         match init.finish(&ack2) {
             Ok(k) => assert_ne!(k, resp_key2, "wrong code phrase derived the same key"),
+            Err(_) => {}
+        }
+    }
+
+    /// Regression (round-2 audit R2-1): the relay-visible pairing token must not
+    /// be, contain, or stand in for the CPace password. A relay that knows only
+    /// the token (everything it sees on the wire) cannot complete either side.
+    #[test]
+    fn pairing_token_does_not_reveal_or_replace_the_code() {
+        let code = "K7M2QPHD"; // v4 passcode shape (the only accepted mint)
+        let token = relay_pairing_token(code);
+        assert_eq!(token.len(), 64, "token is hex(room id)");
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(token, code);
+        assert!(!token.to_ascii_uppercase().contains(code));
+        assert_eq!(token, relay_pairing_token(code), "both peers must agree");
+        assert_ne!(token, relay_pairing_token("K7M2QPHE"));
+
+        // Honest peers still agree.
+        let (init, hello) = SenderHandshake::start(code).unwrap();
+        let (ack, resp_key) = responder_handshake(code, &hello).unwrap();
+        assert_eq!(init.finish(&ack).unwrap(), resp_key);
+
+        // A MITM relay that uses what it saw (the token) as the password
+        // derives a different key on both legs.
+        let (ack_mitm, mitm_resp_key) = responder_handshake(&token, &hello).unwrap();
+        match init.finish(&ack_mitm) {
+            Ok(k) => assert_ne!(k, mitm_resp_key, "token must not work as the CPace password"),
+            Err(_) => {}
+        }
+        let (mitm_init, mitm_hello) = SenderHandshake::start(&token).unwrap();
+        let (ack_r, honest_resp_key) = responder_handshake(code, &mitm_hello).unwrap();
+        match mitm_init.finish(&ack_r) {
+            Ok(k) => assert_ne!(k, honest_resp_key, "token must not work as the CPace password"),
             Err(_) => {}
         }
     }
