@@ -878,12 +878,17 @@ struct SignedManifest {
     sender: String,
     timestamp: String,
     signed: bool,
+    scheme: String,
+    public_key: String,
 }
 
 struct ManifestVerification {
     valid: bool,
     sender: String,
     signature_match: bool,
+    integrity: bool,
+    authenticated: bool,
+    sender_match: bool,
 }
 
 struct TransferReceipt {
@@ -894,13 +899,18 @@ struct TransferReceipt {
     non_repudiation: bool,
 }
 
-/// Create a cryptographically signed transfer manifest (BLAKE3 keyed hash)
-// native: BLAKE3 keyed hash signature over manifest JSON
-native fn SignedManifest.create(files_json: String, sender_id: String = "anonymous") -> SignedManifest
+/// Create a transfer manifest. With an Ed25519 private key (hex seed, e.g.
+/// crypto.generate_keypair("ed25519").private_key) it is signed (signed = true,
+/// scheme = "ed25519"). Without one it carries only a BLAKE3 checksum that
+/// anyone can recompute (signed = false): no non-repudiation.
+// native: Ed25519 signature over the domain-separated manifest JSON
+native fn SignedManifest.create(files_json: String, sender_id: String = "anonymous", signing_key: String = "") -> SignedManifest
 
-/// Verify a signed manifest's integrity
-// native: recompute BLAKE3 keyed hash, compare
-native fn SignedManifest.verify(manifest: String, signature: String, sender_id: String) -> ManifestVerification
+/// Verify a manifest. valid is true only when public_key is the sender's
+/// Ed25519 key, the signature holds and the manifest names sender_id.
+/// Without public_key only integrity is checked and valid is false.
+// native: Ed25519 verify_strict, or the unkeyed checksum
+native fn SignedManifest.verify(manifest: String, signature: String, sender_id: String, public_key: String = "") -> ManifestVerification
 
 /// Create a transfer receipt (non-repudiation proof of delivery)
 // native: BLAKE3 hash of (file_hash || receiver_id || timestamp)
