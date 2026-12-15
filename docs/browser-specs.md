@@ -121,7 +121,9 @@ Controls Chrome launch parameters.
 - `--disable-component-update`, `--disable-domain-reliability`
 - `--disable-client-side-phishing-detection` ... and more
 
-**Max performance mode** adds: `--disable-site-isolation-trials`, `--renderer-process-limit=2`
+**Max performance mode** adds: `--disable-features=AudioServiceOutOfProcess`, `--renderer-process-limit=5`, `--js-flags=--max-old-space-size=512`
+
+**Site isolation is on in every preset** (stealth, performance, max performance). No preset passes `IsolateOrigins`/`site-per-process` to `--disable-features` or `--disable-site-isolation-trials`; a unit test enforces it. Turning isolation off lets a renderer exploit or side channel on one hostile page read other sites' data, and it is an unusual fingerprint. The only opt-out is explicit: append `tallow::browser::process::DISABLE_SITE_ISOLATION_FLAG` to your own launch args, merged into any other `--disable-features=` list (Chromium keeps only the last such switch).
 
 ### Transport Modes
 
