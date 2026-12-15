@@ -1097,6 +1097,13 @@ pub extern "C" fn tallow_page_resolve_antibot(
         Some(u) if !u.is_empty() => u.to_string(),
         _ => return fail("url must not be empty".to_string()),
     };
+    // Same opt-in + legal warning as the interpreter arm (src/browser/compliance.rs).
+    if let Err(refusal) = crate::browser::compliance::require_circumvention_opt_in(
+        crate::browser::compliance::Circumvention::BotChallengeBypass,
+        "Page.resolve_antibot",
+    ) {
+        return fail(refusal);
+    }
     let settings = crate::browser::AntiBotSettings {
         warmup_enabled: false,
         cookie_farm_enabled: false,

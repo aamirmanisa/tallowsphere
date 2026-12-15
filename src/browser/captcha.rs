@@ -1,5 +1,14 @@
 //! CAPTCHA detection, external solver integration, and manual solve mode.
 //!
+//! **Off by default; legal warning.** The solving / bypass entry points here are
+//! gated by `crate::browser::compliance::require_circumvention_opt_in`: refused
+//! until the run opts in (`TALLOW_ALLOW_CIRCUMVENTION=1`, `tallow run
+//! --allow-circumvention`, or `legal.allow_circumvention("I accept responsibility")`),
+//! and a warning is printed when they run. Circumventing CAPTCHAs, bot protection
+//! or paywalls may violate site terms, the DMCA anti-circumvention provisions
+//! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
+//! `docs/compliance/circumvention.md`.
+//!
 //! Supports reCAPTCHA v2/v3, hCaptcha, and Cloudflare Turnstile detection
 //! via DOM inspection. Integrates with 2Captcha-compatible solver APIs
 //! and provides a manual solve fallback for headful browsers.
@@ -400,6 +409,11 @@ pub fn solve_captcha(
     captcha: &CaptchaInfo,
     page_url: &str,
 ) -> Result<String, BrowserError> {
+    super::compliance::require_circumvention_opt_in(
+        super::compliance::Circumvention::CaptchaSolving,
+        "captcha::solve_captcha",
+    )
+    .map_err(BrowserError::CaptchaError)?;
     let base = config.backend.base_url();
     let submit_path = config.backend.submit_path();
     let result_path = config.backend.result_path();
@@ -791,6 +805,11 @@ pub async fn inject_captcha_solution(
     captcha: &CaptchaInfo,
     solution: &str,
 ) -> Result<(), BrowserError> {
+    super::compliance::require_circumvention_opt_in(
+        super::compliance::Circumvention::CaptchaSolving,
+        "captcha::inject_captcha_solution",
+    )
+    .map_err(BrowserError::CaptchaError)?;
     let js = build_inject_js(captcha, solution);
 
     let params = json!({

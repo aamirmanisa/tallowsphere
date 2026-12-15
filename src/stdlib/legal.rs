@@ -201,6 +201,13 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
         // ── Real persistence backend (C4) ────────────────────────────────
         "log_audit" => Some(log_audit(args)),
+        // Circumvention opt-in (src/browser/compliance.rs): CAPTCHA solving,
+        // bot-challenge and paywall bypass are refused until a program states
+        // legal.allow_circumvention("I accept responsibility").
+        "allow_circumvention" => Some(allow_circumvention(args)),
+        "circumvention_allowed" => Some(Ok(Value::Bool(
+            crate::browser::compliance::circumvention_allowed(),
+        ))),
         "read_audit_log" => Some(read_audit_log(args)),
         "consent_register" => Some(consent_register(args)),
         "consent_check" => Some(consent_check(args)),
@@ -251,6 +258,34 @@ fn first_object(args: &[Value]) -> Result<&Value, String> {
 /// `log_audit(entry: AuditEntry)` — persist one audit record (JSONL) to the
 /// legal data dir. The record keeps every declared AuditEntry field plus a
 /// server-side `recorded_at` timestamp and the writer identity.
+/// `legal.allow_circumvention(statement)`: opt this process in to the gated
+/// CAPTCHA-solving / bot-challenge / paywall-bypass surfaces. The statement
+/// must be exactly `"I accept responsibility"`; the legal warning is printed
+/// either way, and returned so a program can log it.
+fn allow_circumvention(args: Vec<Value>) -> StdlibResult {
+    use crate::browser::compliance as c;
+    let statement = match args.first() {
+        Some(Value::String(s)) => s.trim().to_string(),
+        _ => String::new(),
+    };
+    if statement != c::CIRCUMVENTION_ACK_PHRASE {
+        return Err(format!(
+            "legal.allow_circumvention: pass the statement \"{}\" to opt in. {}",
+            c::CIRCUMVENTION_ACK_PHRASE,
+            c::CIRCUMVENTION_LEGAL_WARNING
+        ));
+    }
+    if !c::CIRCUMVENTION_COMPILED {
+        return Err(
+            "legal.allow_circumvention: this build was compiled without the `circumvention` feature"
+                .to_string(),
+        );
+    }
+    c::acknowledge_circumvention();
+    eprintln!("tallow: WARNING: circumvention features enabled for this run: {}", c::CIRCUMVENTION_LEGAL_WARNING);
+    Ok(Value::String(c::CIRCUMVENTION_LEGAL_WARNING.to_string()))
+}
+
 fn log_audit(args: Vec<Value>) -> StdlibResult {
     let entry = first_object(&args)?;
     let mut json = serde_json::from_str::<serde_json::Value>(&value_to_json(entry))

@@ -1,5 +1,18 @@
 //! Standard library: `tallow.cxense` — Cxense-metered paywall bypass client.
 //!
+//! **Off by default; legal warning.** The solving / bypass entry points here are
+//! gated by `crate::browser::compliance::require_circumvention_opt_in`: refused
+//! until the run opts in (`TALLOW_ALLOW_CIRCUMVENTION=1`, `tallow run
+//! --allow-circumvention`, or `legal.allow_circumvention("I accept responsibility")`),
+//! and a warning is printed when they run. Circumventing CAPTCHAs, bot protection
+//! or paywalls may violate site terms, the DMCA anti-circumvention provisions
+//! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
+//! `docs/compliance/circumvention.md`.
+//!
+//! Gated: `get_article`, `get_with_referrer`, `reset_meter`. Not gated:
+//! `extract_jsonld` (one plain GET, no spoofed referrer or UA) and
+//! `referrer_map` (a pure lookup table).
+//!
 //! Cxense (Piano) meters news paywalls (WSJ, Barron's, MarketWatch, The Atlantic,
 //! The New Yorker, Foreign Policy, etc.) with a CLIENT-SIDE meter: the full
 //! article is already in the served HTML, but Cxense JS (cdn.cxense.com) gates it
@@ -94,6 +107,10 @@ fn should_use_googlebot(url: &str) -> bool {
 
 // ─── Dispatch ────────────────────────────────────────────────────
 
+/// Every function name `dispatch` answers (the circumvention classification
+/// test in `browser::compliance` checks each one is classified on purpose).
+pub const FUNCTIONS: &[&str] = &["get_article", "get_with_referrer", "extract_jsonld", "reset_meter", "referrer_map"];
+
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
         "get_article" => Some(cxense_get_article(args)),
@@ -150,7 +167,10 @@ fn fetch(url: &str, referer: &str, ua: &str, cookie_header: &str) -> Result<Stri
     // callers discard or normalise an `Err` (see the gate's own comment), so the
     // refusal has to happen before the builder is touched.
     gate(url);
-    let mut req = AGENT.get(url).header("User-Agent", ua).header("Referer", referer);
+    let mut req = AGENT.get(url).header("User-Agent", ua);
+    if !referer.is_empty() {
+        req = req.header("Referer", referer);
+    }
     if !cookie_header.is_empty() {
         req = req.header("Cookie", cookie_header);
     }
@@ -332,11 +352,13 @@ fn cxense_get_with_referrer(args: Vec<Value>) -> StdlibResult {
 
 /// cxense.extract_jsonld(url: str) -> Map
 ///
-/// Pure JSON-LD `articleBody` extraction for a URL (no referrer tricks).
+/// Pure JSON-LD `articleBody` extraction for a URL: one plain GET with a
+/// desktop browser UA, no spoofed referrer, no Googlebot identity and no meter
+/// cookies. It reads structured data the site publishes for search engines, so
+/// it is not gated (see `docs/compliance/circumvention.md`).
 fn cxense_extract_jsonld(args: Vec<Value>) -> StdlibResult {
     let url = arg_str(&args, 0, "extract_jsonld")?;
-    let ua = if should_use_googlebot(&url) { GOOGLEBOT_UA } else { DESKTOP_UA };
-    match fetch(&url, referrer_for(default_style(&url)), ua, "") {
+    match fetch(&url, "", DESKTOP_UA, "") {
         Ok(html) => {
             let (title, body) = extract_jsonld_body(&html);
             let found = !body.is_empty();

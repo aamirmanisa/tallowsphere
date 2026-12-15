@@ -320,6 +320,263 @@ fn current_epoch_secs() -> i64 {
         .unwrap_or(0)
 }
 
+// ── Circumvention opt-in: CAPTCHA solving, bot-challenge and paywall bypass ──
+//
+// Tallow keeps these features (owner decision, 2026-12-14) but they are OFF by
+// default, gated here, and every use prints a legal warning. The gate is the
+// single place the policy lives: the stdlib dispatcher, the `Page` methods in
+// the interpreter and the Rust entry points (`captcha::solve_captcha`,
+// `captcha::inject_captcha_solution`, `slider_captcha::solve_slider_with_cdp`,
+// `wordfence_bypass::*`) all call [`require_circumvention_opt_in`], and the
+// compile-time `circumvention_pass` warns from the same surface table
+// ([`classify_stdlib_call`], [`classify_page_method`]).
+//
+// Opting in (any one):
+//   * `TALLOW_ALLOW_CIRCUMVENTION=1` in the environment;
+//   * `tallow run --allow-circumvention` (sets the variable for the run);
+//   * `legal.allow_circumvention("I accept responsibility")` in a program;
+//   * [`acknowledge_circumvention`] from Rust.
+// Building without the default `circumvention` cargo feature removes the
+// opt-in entirely: every gated surface refuses.
+
+/// The three gated feature families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Circumvention {
+    /// Solving CAPTCHAs (external solver services, token injection, slider
+    /// trajectories, Turnstile solve chains).
+    CaptchaSolving,
+    /// Getting past bot-protection challenges (Wordfence and similar).
+    BotChallengeBypass,
+    /// Getting around paywalls, metering or membership access controls.
+    PaywallBypass,
+}
+
+impl Circumvention {
+    pub fn label(self) -> &'static str {
+        match self {
+            Circumvention::CaptchaSolving => "CAPTCHA-solving",
+            Circumvention::BotChallengeBypass => "bot-protection bypass",
+            Circumvention::PaywallBypass => "paywall / access-control bypass",
+        }
+    }
+}
+
+/// The warning every gated use prints (and the compile-time pass quotes).
+pub const CIRCUMVENTION_LEGAL_WARNING: &str =
+    "Circumventing CAPTCHAs, bot protection or paywalls may violate the site's terms of service, \
+     the DMCA anti-circumvention provisions (17 U.S.C. § 1201; in Reddit v. SerpApi, July 2026, \
+     the court treated bot checks as access controls), the Computer Fraud and Abuse Act (CFAA) \
+     and similar laws in other jurisdictions. You are responsible for having the right to access \
+     the content and for complying with those laws.";
+
+/// Environment variable that opts a process in.
+pub const CIRCUMVENTION_ENV: &str = "TALLOW_ALLOW_CIRCUMVENTION";
+
+/// The phrase `legal.allow_circumvention(...)` requires, so opting in from a
+/// program is a deliberate statement rather than a bare boolean.
+pub const CIRCUMVENTION_ACK_PHRASE: &str = "I accept responsibility";
+
+/// Whether this build compiled the opt-in at all (cargo feature `circumvention`).
+pub const CIRCUMVENTION_COMPILED: bool = cfg!(feature = "circumvention");
+
+static CIRCUMVENTION_ACKNOWLEDGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn circumvention_warned() -> &'static Mutex<std::collections::HashSet<String>> {
+    static W: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    W.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Opt this process in (the Rust-level equivalent of the env var).
+pub fn acknowledge_circumvention() {
+    CIRCUMVENTION_ACKNOWLEDGED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Withdraw an in-process acknowledgement (tests; long-lived hosts).
+pub fn revoke_circumvention_acknowledgement() {
+    CIRCUMVENTION_ACKNOWLEDGED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn circumvention_env_opt_in() -> bool {
+    std::env::var(CIRCUMVENTION_ENV)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+/// Is a gated feature usable right now?
+pub fn circumvention_allowed() -> bool {
+    CIRCUMVENTION_COMPILED
+        && (CIRCUMVENTION_ACKNOWLEDGED.load(std::sync::atomic::Ordering::SeqCst)
+            || circumvention_env_opt_in())
+}
+
+/// The refusal text for a surface that is not opted in.
+pub fn circumvention_refusal(kind: Circumvention, surface: &str) -> String {
+    if !CIRCUMVENTION_COMPILED {
+        return format!(
+            "{surface}: {} support is not compiled into this build (cargo feature `circumvention` is off).",
+            kind.label()
+        );
+    }
+    format!(
+        "{surface} is a {} feature and is OFF by default. {CIRCUMVENTION_LEGAL_WARNING} \
+         To opt in, set {CIRCUMVENTION_ENV}=1, run with `tallow run --allow-circumvention`, \
+         or call legal.allow_circumvention(\"{CIRCUMVENTION_ACK_PHRASE}\") first.",
+        kind.label()
+    )
+}
+
+/// Gate a circumvention surface: `Err` (with the warning) when not opted in;
+/// otherwise print the legal warning once per surface per process and `Ok`.
+pub fn require_circumvention_opt_in(kind: Circumvention, surface: &str) -> Result<(), String> {
+    if !circumvention_allowed() {
+        tracing::warn!(surface, kind = kind.label(), "circumvention feature refused: not opted in");
+        return Err(circumvention_refusal(kind, surface));
+    }
+    let first = circumvention_warned()
+        .lock()
+        .map(|mut w| w.insert(surface.to_string()))
+        .unwrap_or(true);
+    if first {
+        eprintln!("tallow: WARNING: {surface} ({}): {CIRCUMVENTION_LEGAL_WARNING}", kind.label());
+    }
+    tracing::warn!(surface, kind = kind.label(), "circumvention feature used (opted in)");
+    Ok(())
+}
+
+/// Which stdlib calls are gated. One table for the runtime gate (stdlib
+/// dispatch) and the compile-time warning pass.
+pub fn classify_stdlib_call(module: &str, function: &str) -> Option<Circumvention> {
+    use Circumvention::*;
+    match (module, function) {
+        // Paywall bypass: only the functions that defeat a meter or overlay.
+        // Plain reads of what a site serves to everyone (Medium's GraphQL /
+        // Twitter-card meta / Jina reader, Cxense JSON-LD, every wordpress.*
+        // REST/RSS/sitemap helper) are ordinary scraping and stay ungated.
+        (
+            "medium",
+            // referrer spoofing, meter reset, CSS-overlay extraction, bypass
+            // proxies (freedium) and cached copies fetched because they skip
+            // the paywall; get_article chains all of them.
+            "get_article" | "get_with_twitter_referrer" | "reset_meter" | "get_metered_content"
+            | "get_by_freedium" | "get_cached",
+        ) => Some(PaywallBypass),
+        // whitelisted-referrer spoofing and meter-cookie reset
+        ("cxense", "get_article" | "get_with_referrer" | "reset_meter") => Some(PaywallBypass),
+        ("substack", "cookie_bypass_info") => Some(PaywallBypass),
+        // JWT injection / premium content without a subscription.
+        ("beehiiv", "set_jwt" | "get_premium_posts") => Some(PaywallBypass),
+        ("turnstile", "solve_turnstile") => Some(CaptchaSolving),
+        // Anti-bot resolution (challenge wait, cookie farm, solver fallback).
+        ("browser", "resolve_antibot" | "antibot_resolve") => Some(BotChallengeBypass),
+        _ => None,
+    }
+}
+
+/// Which `Page` methods are gated.
+pub fn classify_page_method(method: &str) -> Option<Circumvention> {
+    match method {
+        "bypass_wordfence" | "navigate_bypass_wordfence" => {
+            Some(Circumvention::BotChallengeBypass)
+        }
+        "resolve_antibot" => Some(Circumvention::BotChallengeBypass),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod circumvention_tests {
+    use super::*;
+
+    /// Only the actual bypass functions are gated; the plain-read helpers in the
+    /// same modules run without an opt-in. Every dispatch name is listed so a new
+    /// function has to be classified on purpose.
+    #[test]
+    fn only_bypass_functions_in_medium_cxense_wordpress_are_gated() {
+        let gated = [
+            ("medium", "get_article"),
+            ("medium", "get_with_twitter_referrer"),
+            ("medium", "reset_meter"),
+            ("medium", "get_metered_content"),
+            ("medium", "get_by_freedium"),
+            ("medium", "get_cached"),
+            ("cxense", "get_article"),
+            ("cxense", "get_with_referrer"),
+            ("cxense", "reset_meter"),
+        ];
+        let ungated = [
+            ("medium", "get_by_graphql"),
+            ("medium", "get_twitter_card"),
+            ("medium", "get_by_jina"),
+            ("cxense", "extract_jsonld"),
+            ("cxense", "referrer_map"),
+            ("wordpress", "discover"),
+            ("wordpress", "get_posts"),
+            ("wordpress", "get_post"),
+            ("wordpress", "get_rss"),
+            ("wordpress", "detect_plugins"),
+            ("wordpress", "get_sitemap"),
+        ];
+        for (m, f) in gated {
+            assert_eq!(classify_stdlib_call(m, f), Some(Circumvention::PaywallBypass), "{m}.{f} must be gated");
+        }
+        for (m, f) in ungated {
+            assert_eq!(classify_stdlib_call(m, f), None, "{m}.{f} is a plain read and must not be gated");
+        }
+        // Every name each module dispatches is in exactly one of the lists above.
+        for (m, names) in [
+            ("medium", crate::stdlib::medium::FUNCTIONS),
+            ("cxense", crate::stdlib::cxense::FUNCTIONS),
+            ("wordpress", crate::stdlib::wordpress::FUNCTIONS),
+        ] {
+            for f in names {
+                // the list mirrors dispatch (empty args fail argument checks
+                // before any request, so this makes no network call)
+                let dispatched = match m {
+                    "medium" => crate::stdlib::medium::dispatch(f, vec![]),
+                    "cxense" => crate::stdlib::cxense::dispatch(f, vec![]),
+                    _ => crate::stdlib::wordpress::dispatch(f, vec![]),
+                };
+                assert!(dispatched.is_some(), "{m}::FUNCTIONS lists {f} but dispatch does not answer it");
+                let listed = gated.iter().chain(ungated.iter()).any(|&(gm, gf)| gm == m && gf == *f);
+                assert!(listed, "{m}.{f} is dispatched but not classified in this test");
+            }
+        }
+    }
+
+    // One test owns the process-global flag so parallel tests cannot race it.
+    #[test]
+    fn gate_refuses_by_default_warns_when_opted_in_and_classifies_surfaces() {
+        if circumvention_env_opt_in() {
+            eprintln!("{CIRCUMVENTION_ENV} is set in the test environment; skipping refusal half");
+        } else {
+            revoke_circumvention_acknowledgement();
+            let e = require_circumvention_opt_in(Circumvention::PaywallBypass, "medium.get_article")
+                .expect_err("must refuse without an opt-in");
+            assert!(e.contains("OFF by default"), "{e}");
+            assert!(e.contains("DMCA") && e.contains("Reddit v. SerpApi"), "{e}");
+            assert!(e.contains("CFAA") && e.contains("responsible"), "{e}");
+            assert!(e.contains(CIRCUMVENTION_ENV), "{e}");
+        }
+        if CIRCUMVENTION_COMPILED {
+            acknowledge_circumvention();
+            assert!(require_circumvention_opt_in(Circumvention::CaptchaSolving, "t.solve").is_ok());
+            revoke_circumvention_acknowledgement();
+        }
+
+        assert_eq!(classify_stdlib_call("medium", "get_article"), Some(Circumvention::PaywallBypass));
+        assert_eq!(classify_stdlib_call("cxense", "reset_meter"), Some(Circumvention::PaywallBypass));
+        assert_eq!(classify_stdlib_call("turnstile", "solve_turnstile"), Some(Circumvention::CaptchaSolving));
+        assert_eq!(classify_stdlib_call("beehiiv", "set_jwt"), Some(Circumvention::PaywallBypass));
+        assert_eq!(classify_stdlib_call("beehiiv", "get_post"), None);
+        assert_eq!(classify_stdlib_call("captcha", "detect"), None, "detection stays ungated");
+        assert_eq!(classify_stdlib_call("http", "get"), None);
+        assert_eq!(classify_page_method("bypass_wordfence"), Some(Circumvention::BotChallengeBypass));
+        assert_eq!(classify_page_method("is_wordfence_challenge"), None, "detection stays ungated");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

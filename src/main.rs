@@ -83,6 +83,13 @@ struct Cli {
     #[arg(short, long, global = true)]
     quiet: bool,
 
+    /// Opt in to CAPTCHA-solving, bot-protection-bypass and paywall-bypass
+    /// functions for this run (OFF by default; sets TALLOW_ALLOW_CIRCUMVENTION=1).
+    /// Circumventing those controls may violate site terms, the DMCA
+    /// anti-circumvention provisions and the CFAA; you are responsible.
+    #[arg(long, global = true)]
+    allow_circumvention: bool,
+
     /// Show verbose output
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -2732,6 +2739,20 @@ fn main() {
             std::env::set_var("RUST_MIN_STACK", (16 * 1024 * 1024).to_string());
         }
     }
+    // `--allow-circumvention` (a global flag, see Cli): export the opt-in as
+    // TALLOW_ALLOW_CIRCUMVENTION=1 here, while still single-threaded, so child
+    // processes (a natively compiled program run by `tallow run`) inherit it.
+    // Only flags before a `--` count; after it they belong to the script.
+    if std::env::args()
+        .skip(1)
+        .take_while(|a| a != "--")
+        .any(|a| a == "--allow-circumvention")
+    {
+        // SAFETY: single-threaded at this point in startup, as above.
+        unsafe {
+            std::env::set_var(tallow::browser::compliance::CIRCUMVENTION_ENV, "1");
+        }
+    }
 
     // TLS provider: install only when the operator opted into the PQ hybrid
     // (TALLOW_TLS_PQ). Default stays ring with classical groups, so today's
@@ -2844,6 +2865,15 @@ fn real_main() -> anyhow::Result<()> {
         }
     }
     let cli = Cli::parse_from(argv);
+    if cli.allow_circumvention {
+        // The env var itself is exported in main() before any thread exists,
+        // so a natively compiled program that `tallow run` spawns inherits it.
+        tallow::browser::compliance::acknowledge_circumvention();
+        eprintln!(
+            "tallow: WARNING: --allow-circumvention: {}",
+            tallow::browser::compliance::CIRCUMVENTION_LEGAL_WARNING
+        );
+    }
     let quiet = cli.quiet;
     let _verbose = cli.verbose;
     let _no_color = cli.no_color;
@@ -10468,6 +10498,12 @@ fn real_main() -> anyhow::Result<()> {
             // ── Phase 7: Stealth Pass ───────────────────────────────
             let stealth_diags = StealthPass::new(&program, &env).check();
 
+            // ── Phase 7a: Circumvention Pass (W0960) ─────────────────
+            // CAPTCHA-solving / bot-challenge / paywall-bypass calls: legal
+            // warning + how to opt in. Warning only; the runtime gate refuses.
+            let circumvention_diags =
+                tallow::circumvention_pass::CircumventionPass::new(&program).check();
+
             // ── Phase 7b: Fingerprint Policy Pass (U-101 / ag03 R-1) ─
             let fingerprint_policy_diags =
                 tallow::fingerprint_policy_pass::FingerprintPolicyPass::new(&program, &env).check();
@@ -10644,6 +10680,9 @@ fn real_main() -> anyhow::Result<()> {
                 all_diags.push(d);
             }
             for d in stealth_diags.items {
+                all_diags.push(d);
+            }
+            for d in circumvention_diags.items {
                 all_diags.push(d);
             }
             for d in fingerprint_policy_diags.items {

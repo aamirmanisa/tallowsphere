@@ -1,5 +1,19 @@
 //! Standard library: `tallow.medium` — site-18.example paywall bypass client.
 //!
+//! **Off by default; legal warning.** The solving / bypass entry points here are
+//! gated by `crate::browser::compliance::require_circumvention_opt_in`: refused
+//! until the run opts in (`TALLOW_ALLOW_CIRCUMVENTION=1`, `tallow run
+//! --allow-circumvention`, or `legal.allow_circumvention("I accept responsibility")`),
+//! and a warning is printed when they run. Circumventing CAPTCHAs, bot protection
+//! or paywalls may violate site terms, the DMCA anti-circumvention provisions
+//! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
+//! `docs/compliance/circumvention.md`.
+//!
+//! Gated: `get_article`, `get_with_twitter_referrer`, `reset_meter`,
+//! `get_metered_content`, `get_by_freedium`, `get_cached`. Not gated (plain
+//! reads of what Medium serves to everyone): `get_by_graphql`,
+//! `get_twitter_card`, `get_by_jina`.
+//!
 //! Medium uses a metered paywall: N free articles/month tracked via cookies
 //! (uid, sid, ob). After the limit, premium articles show a truncated preview.
 //!
@@ -26,6 +40,10 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 });
 
 // ─── Dispatch ────────────────────────────────────────────────────
+
+/// Every function name `dispatch` answers (the circumvention classification
+/// test in `browser::compliance` checks each one is classified on purpose).
+pub const FUNCTIONS: &[&str] = &["get_article", "get_by_graphql", "get_cached", "get_by_freedium", "get_twitter_card", "get_by_jina", "reset_meter", "get_with_twitter_referrer", "get_metered_content"];
 
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
