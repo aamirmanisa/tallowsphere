@@ -235,6 +235,16 @@ fn has_any(hay: &str, needles: &[&str]) -> bool {
 }
 
 /// Every `.rs` file under `src/`, keyed by manifest-relative path.
+/// Files holding test modules that tools/split_monoliths.py moved out of their
+/// parent (MON-1/MON-2). Their text used to sit after the parent's
+/// #[cfg(test)], which this gate already cut, so they are skipped here.
+fn is_split_test_module(rel: &str) -> bool {
+    include_str!("../tools/split_monoliths.moved")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .any(|l| rel.trim_start_matches('/').ends_with(l.trim()))
+}
+
 fn src_files() -> BTreeMap<String, String> {
     fn walk(dir: &Path, out: &mut BTreeMap<String, String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -249,6 +259,9 @@ fn src_files() -> BTreeMap<String, String> {
                     .expect("file under CARGO_MANIFEST_DIR")
                     .to_string_lossy()
                     .replace('\\', "/");
+                if is_split_test_module(&rel) {
+                    continue;
+                }
                 out.insert(rel, body);
             }
         }
