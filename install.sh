@@ -71,8 +71,15 @@ else
     curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset"
     if curl -fsSL --retry 3 -o "$tmp/$asset.sha256" "$base/$asset.sha256" 2>/dev/null; then
         (cd "$tmp" && sha256sum -c "$asset.sha256")
+    elif [ "${TALLOW_ALLOW_UNVERIFIED:-}" = "1" ]; then
+        echo "warning: no checksum published for $asset — installing unverified bytes (TALLOW_ALLOW_UNVERIFIED=1)" >&2
     else
-        echo "warning: no checksum published for $asset — installing unverified bytes" >&2
+        # Fail closed. release.yml refuses to publish an asset without its
+        # .sha256, so a missing checksum means the download is not what the
+        # release pipeline produced (truncated mirror, wrong base, tampering).
+        echo "error: no checksum published for $asset at $base — refusing to install unverified bytes" >&2
+        echo "  set TALLOW_ALLOW_UNVERIFIED=1 to override, or use --from <archive> you verified yourself" >&2
+        exit 3
     fi
     src="$tmp/$asset"
 fi
