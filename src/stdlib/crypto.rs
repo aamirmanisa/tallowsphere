@@ -8531,10 +8531,29 @@ fn ml_dsa_87_sign(args: &[Value]) -> StdlibResult {
     use ml_dsa::SigningKey;
 
     let message = get_string_arg(args, 0).ok_or_else(|| "message required".to_string())?;
-    let _sk_hex = get_string_arg(args, 1);
+    // The secret key is the 32-byte ML-DSA seed in hex, exactly what
+    // crypto.generate_keypair_mldsa("87") returns as secret_key and what
+    // crypto.sign_mldsa accepts. A key that is supplied (non-empty) is ALWAYS
+    // used; a malformed one is an error and never falls back to a random key.
+    let sk_hex = get_string_arg(args, 1).filter(|s| !s.is_empty());
 
-    // Generate a fresh keypair and sign (ML-DSA-87 is CNSA 2.0)
-    let sk = SigningKey::<ml_dsa::MlDsa87>::generate();
+    let sk = match sk_hex {
+        Some(sk_hex) => {
+            let sk_bytes = hex_decode(&sk_hex)
+                .map_err(|e| format!("crypto.ml_dsa_87_sign: secret key is not valid hex: {e}"))?;
+            let seed = ml_dsa::Seed::try_from(sk_bytes.as_slice()).map_err(|_| {
+                format!(
+                    "crypto.ml_dsa_87_sign: ML-DSA-87 secret key (seed) has wrong size (expected 32 bytes, got {})",
+                    sk_bytes.len()
+                )
+            })?;
+            SigningKey::<ml_dsa::MlDsa87>::from_seed(&seed)
+        }
+        // No key supplied: sign once with a throwaway key and return its
+        // public key so the signature can still be verified. The secret half
+        // is discarded, so this is a one-shot demo signature, not an identity.
+        None => SigningKey::<ml_dsa::MlDsa87>::generate(),
+    };
     let sig = sk.sign(message.as_bytes());
     let sig_bytes = sig.encode();
     let pk_hex = hex_encode(sk.verifying_key().encode().as_ref());
@@ -12950,6 +12969,51 @@ mod tests {
             }
             other => panic!("expected Struct, got {other:?}"),
         }
+    }
+
+    fn mldsa_field(v: &Value, key: &str) -> String {
+        match v {
+            Value::Struct { fields, .. } => fields.iter().find(|(k, _)| k == key).unwrap().1.as_string(),
+            other => panic!("expected Struct, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ml_dsa_87_sign_uses_the_callers_secret_key() {
+        // keygen -> sign with that sk -> the returned pk is the keygen pk and the
+        // signature verifies under it (it used to sign with a fresh random key).
+        let kp = crypto_generate_keypair_mldsa(&[Value::String("87".into())]).unwrap();
+        let (pk, sk) = (mldsa_field(&kp, "public_key"), mldsa_field(&kp, "secret_key"));
+        let signed = ml_dsa_87_sign(&[Value::String("msg".into()), Value::String(sk.clone())]).unwrap();
+        assert_eq!(mldsa_field(&signed, "public_key"), pk, "signature must come from the supplied key");
+        let sig = mldsa_field(&signed, "signature");
+        let ok = ml_dsa_87_verify(&[Value::String("msg".into()), Value::String(sig.clone()), Value::String(pk.clone())]).unwrap();
+        assert!(matches!(ok, Value::Bool(true)));
+        let bad = ml_dsa_87_verify(&[Value::String("other".into()), Value::String(sig), Value::String(pk)]).unwrap();
+        assert!(matches!(bad, Value::Bool(false)));
+        // Cross-check against the independent sign_mldsa path (same seed, same key).
+        let via_other = crypto_sign_mldsa(&[Value::String("msg".into()), Value::String(sk), Value::String("87".into())]).unwrap();
+        let again = ml_dsa_87_verify(&[Value::String("msg".into()), via_other, Value::String(mldsa_field(&kp, "public_key"))]).unwrap();
+        assert!(matches!(again, Value::Bool(true)));
+    }
+
+    #[test]
+    fn ml_dsa_87_sign_rejects_a_malformed_secret_key() {
+        for bad in ["zz", "00", &"00".repeat(31), &"00".repeat(33)] {
+            let r = ml_dsa_87_sign(&[Value::String("m".into()), Value::String(bad.to_string())]);
+            assert!(r.is_err(), "malformed sk {bad:?} must be an error, not a random-key signature");
+        }
+    }
+
+    #[test]
+    fn ml_dsa_87_sign_without_a_key_still_returns_a_verifiable_one_shot_signature() {
+        let signed = ml_dsa_87_sign(&[Value::String("m".into())]).unwrap();
+        let ok = ml_dsa_87_verify(&[
+            Value::String("m".into()),
+            Value::String(mldsa_field(&signed, "signature")),
+            Value::String(mldsa_field(&signed, "public_key")),
+        ]).unwrap();
+        assert!(matches!(ok, Value::Bool(true)));
     }
 
     #[test]
