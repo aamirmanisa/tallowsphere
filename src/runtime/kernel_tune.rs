@@ -182,8 +182,16 @@ pub extern "C" fn tallow_kernel_tune_apply() -> i32 {
 /// accepted for signature compatibility with the codegen declaration; the
 /// stored tuner is rolled back regardless. Safe to call with null / when
 /// nothing was applied.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_kernel_tune_rollback(_handle: *mut c_void) {
+pub unsafe extern "C" fn tallow_kernel_tune_rollback(_handle: *mut c_void) {
     if let Ok(mut guard) = ACTIVE_TUNER.lock() {
         if let Some(tuner) = guard.take() {
             if let Err(e) = tuner.rollback() {

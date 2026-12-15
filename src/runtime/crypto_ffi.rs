@@ -19,8 +19,16 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 /// Hash a null-terminated C string with BLAKE3. Returns hex-encoded hash.
 /// Caller must free the result with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_blake3_hash(data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_blake3_hash(data: *const c_char) -> *mut c_char {
     let s = match unsafe { cstr_to_str(data) } {
         Some(s) => s,
         None => {
@@ -34,8 +42,16 @@ pub extern "C" fn tallow_blake3_hash(data: *const c_char) -> *mut c_char {
 
 /// Hash raw bytes with BLAKE3. Returns hex-encoded hash.
 /// Caller must free the result with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_blake3_hash_bytes(data: *const u8, len: usize) -> *mut c_char {
+pub unsafe extern "C" fn tallow_blake3_hash_bytes(data: *const u8, len: usize) -> *mut c_char {
     if data.is_null() {
         set_last_error("null data".into());
         return std::ptr::null_mut();
@@ -54,8 +70,16 @@ pub extern "C" fn tallow_blake3_hash_bytes(data: *const u8, len: usize) -> *mut 
 /// - `out_len`: receives ciphertext length (plaintext + 16-byte auth tag)
 ///
 /// Returns heap-allocated ciphertext. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_aes256_gcm_encrypt(
+pub unsafe extern "C" fn tallow_aes256_gcm_encrypt(
     key: *const u8,
     nonce: *const u8,
     plaintext: *const u8,
@@ -97,8 +121,16 @@ pub extern "C" fn tallow_aes256_gcm_encrypt(
 /// - `out_len`: receives plaintext length
 ///
 /// Returns heap-allocated plaintext. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_aes256_gcm_decrypt(
+pub unsafe extern "C" fn tallow_aes256_gcm_decrypt(
     key: *const u8,
     nonce: *const u8,
     ciphertext: *const u8,
@@ -142,8 +174,16 @@ pub extern "C" fn tallow_aes256_gcm_decrypt(
 /// - `out_key`: 32-byte output buffer for the derived key
 ///
 /// Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_argon2id_hash(
+pub unsafe extern "C" fn tallow_argon2id_hash(
     password: *const c_char,
     salt: *const u8,
     salt_len: usize,
@@ -187,8 +227,16 @@ pub extern "C" fn tallow_argon2id_hash(
 
 /// SHA-256 hash of a null-terminated string. Returns hex-encoded hash.
 /// Caller must free with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_sha256(data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_sha256(data: *const c_char) -> *mut c_char {
     let s = match unsafe { cstr_to_str(data) } {
         Some(s) => s,
         None => return std::ptr::null_mut(),
@@ -200,8 +248,16 @@ pub extern "C" fn tallow_sha256(data: *const c_char) -> *mut c_char {
 
 /// SHA-384 hash of a null-terminated string. Returns hex-encoded hash.
 /// Caller must free with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_sha384(data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_sha384(data: *const c_char) -> *mut c_char {
     let s = match unsafe { cstr_to_str(data) } {
         Some(s) => s,
         None => return std::ptr::null_mut(),
@@ -213,8 +269,16 @@ pub extern "C" fn tallow_sha384(data: *const c_char) -> *mut c_char {
 
 /// SHA-512 hash of a null-terminated string. Returns hex-encoded hash.
 /// Caller must free with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_sha512(data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_sha512(data: *const c_char) -> *mut c_char {
     let s = match unsafe { cstr_to_str(data) } {
         Some(s) => s,
         None => return std::ptr::null_mut(),
@@ -228,8 +292,16 @@ pub extern "C" fn tallow_sha512(data: *const c_char) -> *mut c_char {
 
 /// SHA3-256 hash of a null-terminated string. Returns hex-encoded hash.
 /// Caller must free with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_sha3_256(data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_sha3_256(data: *const c_char) -> *mut c_char {
     let s = match unsafe { cstr_to_str(data) } {
         Some(s) => s,
         None => return std::ptr::null_mut(),
@@ -243,8 +315,16 @@ pub extern "C" fn tallow_sha3_256(data: *const c_char) -> *mut c_char {
 
 /// HMAC-SHA-256. Returns hex-encoded MAC.
 /// Caller must free with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_hmac_sha256(key: *const c_char, data: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_hmac_sha256(key: *const c_char, data: *const c_char) -> *mut c_char {
     let k = match unsafe { cstr_to_str(key) } {
         Some(s) => s,
         None => return std::ptr::null_mut(),
@@ -275,8 +355,16 @@ pub extern "C" fn tallow_hmac_sha256(key: *const c_char, data: *const c_char) ->
 /// - `out` + `out_len`: output buffer for derived key material
 ///
 /// Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_hkdf_sha256(
+pub unsafe extern "C" fn tallow_hkdf_sha256(
     ikm: *const u8,
     ikm_len: usize,
     salt: *const u8,
@@ -330,8 +418,16 @@ pub extern "C" fn tallow_hkdf_sha256(
 /// - `signature_out`: 64-byte buffer for the signature
 ///
 /// Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ed25519_sign(
+pub unsafe extern "C" fn tallow_ed25519_sign(
     secret_key: *const u8,
     message: *const u8,
     message_len: usize,
@@ -366,8 +462,16 @@ pub extern "C" fn tallow_ed25519_sign(
 /// - `signature`: 64-byte signature
 ///
 /// Returns 0 if valid, -1 if invalid or error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_ed25519_verify(
+pub unsafe extern "C" fn tallow_ed25519_verify(
     public_key: *const u8,
     message: *const u8,
     message_len: usize,
@@ -408,8 +512,16 @@ pub extern "C" fn tallow_ed25519_verify(
 /// "sha512", "sha3_256"). Shared implementation with the interpreter
 /// (`stdlib::crypto::hash_by_algo`). Returns hex-encoded digest; null on
 /// error (see tallow_last_error). Caller frees with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_crypto_hash_alg(
+pub unsafe extern "C" fn tallow_crypto_hash_alg(
     data: *const c_char,
     algo: *const c_char,
 ) -> *mut c_char {
@@ -439,8 +551,16 @@ pub extern "C" fn tallow_crypto_hash_alg(
 /// Ed25519 verify with hex-encoded inputs (public key 32B, message,
 /// signature 64B — all hex). Returns 1 = valid, 0 = invalid,
 /// -1 = error (fail-closed: callers must treat only 1 as verified).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_hacl_ed25519_verify(
+pub unsafe extern "C" fn tallow_hacl_ed25519_verify(
     public_key_hex: *const c_char,
     message_hex: *const c_char,
     signature_hex: *const c_char,
@@ -466,8 +586,16 @@ pub extern "C" fn tallow_hacl_ed25519_verify(
 /// Ed25519 sign with hex-encoded inputs (secret key 32B, message — both
 /// hex). Returns hex signature; null on error. Caller frees with
 /// `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_hacl_ed25519_sign(
+pub unsafe extern "C" fn tallow_hacl_ed25519_sign(
     secret_key_hex: *const c_char,
     message_hex: *const c_char,
 ) -> *mut c_char {
@@ -490,8 +618,16 @@ pub extern "C" fn tallow_hacl_ed25519_sign(
 /// SHA-256 over hex-decoded input, returned as hex (HACL-shaped binding;
 /// interpreter parity: `crypto.hacl_sha256`). Caller frees with
 /// `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_hacl_sha256(data_hex: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_hacl_sha256(data_hex: *const c_char) -> *mut c_char {
     let d = match unsafe { cstr_to_str(data_hex) } {
         Some(s) => s,
         None => {
@@ -512,8 +648,16 @@ pub extern "C" fn tallow_hacl_sha256(data_hex: *const c_char) -> *mut c_char {
 /// print the runtime error (tallow_last_error) to stderr and exit(1) — a
 /// cryptographic primitive must never silently continue with a NULL result
 /// (fail-closed). Never returns when NULL; a no-op otherwise.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_check_string(s: *const c_char) {
+pub unsafe extern "C" fn tallow_check_string(s: *const c_char) {
     if s.is_null() {
         let err_ptr = super::tallow_last_error();
         let err = if err_ptr.is_null() {
@@ -536,8 +680,16 @@ pub extern "C" fn tallow_check_string(s: *const c_char) {
 /// - `shared_secret_out`: 32-byte buffer for the shared secret
 ///
 /// Returns 0 on success, -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_x25519(
+pub unsafe extern "C" fn tallow_x25519(
     secret_key: *const u8,
     public_key: *const u8,
     shared_secret_out: *mut u8,
@@ -564,8 +716,16 @@ pub extern "C" fn tallow_x25519(
 // ── Random ─────────────────────────────────────────────────────────────────
 
 /// Fill a buffer with cryptographically secure random bytes.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_random_bytes(out: *mut u8, len: usize) {
+pub unsafe extern "C" fn tallow_random_bytes(out: *mut u8, len: usize) {
     if out.is_null() {
         return;
     }
@@ -609,8 +769,16 @@ pub extern "C" fn tallow_random_hex(count: i64) -> *mut c_char {
 /// - `out_len`: receives compressed data length
 ///
 /// Returns heap-allocated compressed data. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_zstd_compress(
+pub unsafe extern "C" fn tallow_zstd_compress(
     data: *const u8,
     data_len: usize,
     level: i32,
@@ -641,8 +809,16 @@ pub extern "C" fn tallow_zstd_compress(
 /// - `out_len`: receives decompressed data length
 ///
 /// Returns heap-allocated decompressed data. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_zstd_decompress(
+pub unsafe extern "C" fn tallow_zstd_decompress(
     data: *const u8,
     data_len: usize,
     out_len: *mut usize,
@@ -674,8 +850,16 @@ pub extern "C" fn tallow_zstd_decompress(
 /// - `out_len`: receives compressed data length
 ///
 /// Returns heap-allocated compressed data. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_lz4_compress(
+pub unsafe extern "C" fn tallow_lz4_compress(
     data: *const u8,
     data_len: usize,
     out_len: *mut usize,
@@ -698,8 +882,16 @@ pub extern "C" fn tallow_lz4_compress(
 /// - `out_len`: receives decompressed data length
 ///
 /// Returns heap-allocated decompressed data. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_lz4_decompress(
+pub unsafe extern "C" fn tallow_lz4_decompress(
     data: *const u8,
     data_len: usize,
     out_len: *mut usize,
@@ -733,8 +925,16 @@ pub extern "C" fn tallow_lz4_decompress(
 /// - `out_len`: receives ciphertext length (plaintext + 16-byte tag)
 ///
 /// Returns heap-allocated ciphertext. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_chacha20_poly1305_encrypt(
+pub unsafe extern "C" fn tallow_chacha20_poly1305_encrypt(
     key: *const u8,
     nonce: *const u8,
     plaintext: *const u8,
@@ -776,8 +976,16 @@ pub extern "C" fn tallow_chacha20_poly1305_encrypt(
 /// - `out_len`: receives plaintext length
 ///
 /// Returns heap-allocated plaintext. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_chacha20_poly1305_decrypt(
+pub unsafe extern "C" fn tallow_chacha20_poly1305_decrypt(
     key: *const u8,
     nonce: *const u8,
     ciphertext: *const u8,
@@ -821,8 +1029,16 @@ pub extern "C" fn tallow_chacha20_poly1305_decrypt(
 /// - `out_len`: receives total output length (all shards concatenated)
 ///
 /// Returns heap-allocated buffer of all shards. Free with `tallow_free_bytes`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_reed_solomon_encode(
+pub unsafe extern "C" fn tallow_reed_solomon_encode(
     data: *const u8,
     data_len: usize,
     data_shards: usize,
@@ -868,8 +1084,16 @@ pub extern "C" fn tallow_reed_solomon_encode(
 
 /// Free a byte buffer previously returned by a runtime FFI function.
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_free_bytes(ptr: *mut u8, len: usize) {
+pub unsafe extern "C" fn tallow_free_bytes(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
         unsafe {
             let _ = Box::from_raw(std::slice::from_raw_parts_mut(ptr, len));
@@ -887,63 +1111,63 @@ mod tests {
     #[test]
     fn test_blake3_hash_ffi() {
         let input = CString::new("hello").unwrap();
-        let result = tallow_blake3_hash(input.as_ptr());
+        let result = unsafe { tallow_blake3_hash(input.as_ptr()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(hash.len(), 64); // 32 bytes = 64 hex chars
         // Verify against known BLAKE3 hash of "hello"
         let expected = blake3::hash(b"hello").to_hex().to_string();
         assert_eq!(hash, expected);
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_blake3_hash_null() {
-        let result = tallow_blake3_hash(std::ptr::null());
+        let result = unsafe { tallow_blake3_hash(std::ptr::null()) };
         assert!(result.is_null());
     }
 
     #[test]
     fn test_blake3_hash_bytes_ffi() {
         let data = b"hello world";
-        let result = tallow_blake3_hash_bytes(data.as_ptr(), data.len());
+        let result = unsafe { tallow_blake3_hash_bytes(data.as_ptr(), data.len()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(hash.len(), 64);
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_sha256_ffi() {
         let input = CString::new("hello").unwrap();
-        let result = tallow_sha256(input.as_ptr());
+        let result = unsafe { tallow_sha256(input.as_ptr()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         // SHA-256 of "hello" = 2cf24dba...
         assert!(hash.starts_with("2cf24dba"));
         assert_eq!(hash.len(), 64);
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_crypto_hash_alg_sha256_vector() {
         let data = CString::new("abc").unwrap();
         let algo = CString::new("sha256").unwrap();
-        let result = tallow_crypto_hash_alg(data.as_ptr(), algo.as_ptr());
+        let result = unsafe { tallow_crypto_hash_alg(data.as_ptr(), algo.as_ptr()) };
         assert!(!result.is_null());
         let digest = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(
             digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_crypto_hash_alg_rejects_unknown_label() {
         let data = CString::new("abc").unwrap();
         let algo = CString::new("not-a-hash").unwrap();
-        let result = tallow_crypto_hash_alg(data.as_ptr(), algo.as_ptr());
+        let result = unsafe { tallow_crypto_hash_alg(data.as_ptr(), algo.as_ptr()) };
         assert!(
             result.is_null(),
             "unknown algo labels must be errors, never a silent fallback"
@@ -968,15 +1192,15 @@ mod tests {
 
         let sk_s = CString::new(sk_hex).unwrap();
         let msg_s = CString::new(msg_hex).unwrap();
-        let sig_ptr = tallow_hacl_ed25519_sign(sk_s.as_ptr(), msg_s.as_ptr());
+        let sig_ptr = unsafe { tallow_hacl_ed25519_sign(sk_s.as_ptr(), msg_s.as_ptr()) };
         assert!(!sig_ptr.is_null(), "sign must succeed");
         let sig_hex = unsafe { CStr::from_ptr(sig_ptr).to_str().unwrap().to_string() };
-        super::super::tallow_free_string(sig_ptr);
+        unsafe { super::super::tallow_free_string(sig_ptr) };
 
         let vk_s = CString::new(vk_hex).unwrap();
         let sig_s = CString::new(sig_hex).unwrap();
         assert_eq!(
-            tallow_hacl_ed25519_verify(vk_s.as_ptr(), msg_s.as_ptr(), sig_s.as_ptr()),
+            unsafe { tallow_hacl_ed25519_verify(vk_s.as_ptr(), msg_s.as_ptr(), sig_s.as_ptr()) },
             1,
             "valid signature must verify"
         );
@@ -986,7 +1210,7 @@ mod tests {
         tampered[0] = if tampered[0] == b'0' { b'1' } else { b'0' };
         let tampered_s = CString::new(tampered).unwrap();
         assert_eq!(
-            tallow_hacl_ed25519_verify(vk_s.as_ptr(), msg_s.as_ptr(), tampered_s.as_ptr()),
+            unsafe { tallow_hacl_ed25519_verify(vk_s.as_ptr(), msg_s.as_ptr(), tampered_s.as_ptr()) },
             0,
             "tampered signature must NOT verify"
         );
@@ -994,7 +1218,7 @@ mod tests {
         // Malformed hex: hard error (-1) — fail-closed, never a silent pass.
         let bad = CString::new("zz").unwrap();
         assert_eq!(
-            tallow_hacl_ed25519_verify(vk_s.as_ptr(), msg_s.as_ptr(), bad.as_ptr()),
+            unsafe { tallow_hacl_ed25519_verify(vk_s.as_ptr(), msg_s.as_ptr(), bad.as_ptr()) },
             -1,
             "malformed hex must be an error"
         );
@@ -1003,42 +1227,42 @@ mod tests {
     #[test]
     fn test_sha384_ffi() {
         let input = CString::new("hello").unwrap();
-        let result = tallow_sha384(input.as_ptr());
+        let result = unsafe { tallow_sha384(input.as_ptr()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(hash.len(), 96); // 48 bytes = 96 hex chars
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_sha512_ffi() {
         let input = CString::new("hello").unwrap();
-        let result = tallow_sha512(input.as_ptr());
+        let result = unsafe { tallow_sha512(input.as_ptr()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(hash.len(), 128); // 64 bytes = 128 hex chars
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_sha3_256_ffi() {
         let input = CString::new("hello").unwrap();
-        let result = tallow_sha3_256(input.as_ptr());
+        let result = unsafe { tallow_sha3_256(input.as_ptr()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(hash.len(), 64);
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
     fn test_hmac_sha256_ffi() {
         let key = CString::new("secret-key").unwrap();
         let data = CString::new("message").unwrap();
-        let result = tallow_hmac_sha256(key.as_ptr(), data.as_ptr());
+        let result = unsafe { tallow_hmac_sha256(key.as_ptr(), data.as_ptr()) };
         assert!(!result.is_null());
         let mac = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(mac.len(), 64); // 32 bytes = 64 hex chars
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
     }
 
     #[test]
@@ -1047,26 +1271,26 @@ mod tests {
         let nonce = [0u8; 12];
         let plaintext = b"hello world";
         let mut ct_len: usize = 0;
-        let ct = tallow_aes256_gcm_encrypt(
+        let ct = unsafe { tallow_aes256_gcm_encrypt(
             key.as_ptr(),
             nonce.as_ptr(),
             plaintext.as_ptr(),
             plaintext.len(),
             &mut ct_len,
-        );
+        ) };
         assert!(!ct.is_null());
         assert!(ct_len > plaintext.len()); // ciphertext + 16-byte tag
 
         let mut pt_len: usize = 0;
         let pt =
-            tallow_aes256_gcm_decrypt(key.as_ptr(), nonce.as_ptr(), ct, ct_len, &mut pt_len);
+            unsafe { tallow_aes256_gcm_decrypt(key.as_ptr(), nonce.as_ptr(), ct, ct_len, &mut pt_len) };
         assert!(!pt.is_null());
         assert_eq!(pt_len, plaintext.len());
         let recovered = unsafe { std::slice::from_raw_parts(pt, pt_len) };
         assert_eq!(recovered, plaintext);
 
-        tallow_free_bytes(ct, ct_len);
-        tallow_free_bytes(pt, pt_len);
+        unsafe { tallow_free_bytes(ct, ct_len) };
+        unsafe { tallow_free_bytes(pt, pt_len) };
     }
 
     #[test]
@@ -1076,26 +1300,26 @@ mod tests {
         let nonce = [0u8; 12];
         let plaintext = b"secret";
         let mut ct_len: usize = 0;
-        let ct = tallow_aes256_gcm_encrypt(
+        let ct = unsafe { tallow_aes256_gcm_encrypt(
             key.as_ptr(),
             nonce.as_ptr(),
             plaintext.as_ptr(),
             plaintext.len(),
             &mut ct_len,
-        );
+        ) };
         assert!(!ct.is_null());
 
         let mut pt_len: usize = 0;
-        let pt = tallow_aes256_gcm_decrypt(
+        let pt = unsafe { tallow_aes256_gcm_decrypt(
             wrong_key.as_ptr(),
             nonce.as_ptr(),
             ct,
             ct_len,
             &mut pt_len,
-        );
+        ) };
         assert!(pt.is_null()); // decryption should fail
 
-        tallow_free_bytes(ct, ct_len);
+        unsafe { tallow_free_bytes(ct, ct_len) };
     }
 
     #[test]
@@ -1104,31 +1328,31 @@ mod tests {
         let nonce = [0x01u8; 12];
         let plaintext = b"chacha test data";
         let mut ct_len: usize = 0;
-        let ct = tallow_chacha20_poly1305_encrypt(
+        let ct = unsafe { tallow_chacha20_poly1305_encrypt(
             key.as_ptr(),
             nonce.as_ptr(),
             plaintext.as_ptr(),
             plaintext.len(),
             &mut ct_len,
-        );
+        ) };
         assert!(!ct.is_null());
         assert!(ct_len > plaintext.len());
 
         let mut pt_len: usize = 0;
-        let pt = tallow_chacha20_poly1305_decrypt(
+        let pt = unsafe { tallow_chacha20_poly1305_decrypt(
             key.as_ptr(),
             nonce.as_ptr(),
             ct,
             ct_len,
             &mut pt_len,
-        );
+        ) };
         assert!(!pt.is_null());
         assert_eq!(pt_len, plaintext.len());
         let recovered = unsafe { std::slice::from_raw_parts(pt, pt_len) };
         assert_eq!(recovered, plaintext);
 
-        tallow_free_bytes(ct, ct_len);
-        tallow_free_bytes(pt, pt_len);
+        unsafe { tallow_free_bytes(ct, ct_len) };
+        unsafe { tallow_free_bytes(pt, pt_len) };
     }
 
     #[test]
@@ -1136,14 +1360,14 @@ mod tests {
         let pw = CString::new("password123").unwrap();
         let salt = b"TallowSaltDflt!";
         let mut out = [0u8; 32];
-        let ret = tallow_argon2id_hash(pw.as_ptr(), salt.as_ptr(), salt.len(), out.as_mut_ptr());
+        let ret = unsafe { tallow_argon2id_hash(pw.as_ptr(), salt.as_ptr(), salt.len(), out.as_mut_ptr()) };
         assert_eq!(ret, 0);
         // Key should not be all zeros after hashing
         assert!(out.iter().any(|&b| b != 0));
 
         // Same password + salt should produce same key
         let mut out2 = [0u8; 32];
-        let ret2 = tallow_argon2id_hash(pw.as_ptr(), salt.as_ptr(), salt.len(), out2.as_mut_ptr());
+        let ret2 = unsafe { tallow_argon2id_hash(pw.as_ptr(), salt.as_ptr(), salt.len(), out2.as_mut_ptr()) };
         assert_eq!(ret2, 0);
         assert_eq!(out, out2);
     }
@@ -1154,7 +1378,7 @@ mod tests {
         let msg = b"sign this message";
         let mut sig = [0u8; 64];
         assert_eq!(
-            tallow_ed25519_sign(sk.as_ptr(), msg.as_ptr(), msg.len(), sig.as_mut_ptr()),
+            unsafe { tallow_ed25519_sign(sk.as_ptr(), msg.as_ptr(), msg.len(), sig.as_mut_ptr()) },
             0
         );
 
@@ -1162,14 +1386,14 @@ mod tests {
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&sk);
         let pk = signing_key.verifying_key().to_bytes();
         assert_eq!(
-            tallow_ed25519_verify(pk.as_ptr(), msg.as_ptr(), msg.len(), sig.as_ptr()),
+            unsafe { tallow_ed25519_verify(pk.as_ptr(), msg.as_ptr(), msg.len(), sig.as_ptr()) },
             0
         );
 
         // Tamper with the message — verification should fail
         let wrong_msg = b"tampered message!";
         assert_eq!(
-            tallow_ed25519_verify(pk.as_ptr(), wrong_msg.as_ptr(), wrong_msg.len(), sig.as_ptr()),
+            unsafe { tallow_ed25519_verify(pk.as_ptr(), wrong_msg.as_ptr(), wrong_msg.len(), sig.as_ptr()) },
             -1
         );
     }
@@ -1187,14 +1411,14 @@ mod tests {
         ];
         let mut alice_pk = [0u8; 32];
         let mut bob_pk = [0u8; 32];
-        assert_eq!(tallow_x25519(alice_sk.as_ptr(), base_point.as_ptr(), alice_pk.as_mut_ptr()), 0);
-        assert_eq!(tallow_x25519(bob_sk.as_ptr(), base_point.as_ptr(), bob_pk.as_mut_ptr()), 0);
+        assert_eq!(unsafe { tallow_x25519(alice_sk.as_ptr(), base_point.as_ptr(), alice_pk.as_mut_ptr()) }, 0);
+        assert_eq!(unsafe { tallow_x25519(bob_sk.as_ptr(), base_point.as_ptr(), bob_pk.as_mut_ptr()) }, 0);
 
         // Compute shared secrets
         let mut alice_shared = [0u8; 32];
         let mut bob_shared = [0u8; 32];
-        assert_eq!(tallow_x25519(alice_sk.as_ptr(), bob_pk.as_ptr(), alice_shared.as_mut_ptr()), 0);
-        assert_eq!(tallow_x25519(bob_sk.as_ptr(), alice_pk.as_ptr(), bob_shared.as_mut_ptr()), 0);
+        assert_eq!(unsafe { tallow_x25519(alice_sk.as_ptr(), bob_pk.as_ptr(), alice_shared.as_mut_ptr()) }, 0);
+        assert_eq!(unsafe { tallow_x25519(bob_sk.as_ptr(), alice_pk.as_ptr(), bob_shared.as_mut_ptr()) }, 0);
 
         // Both should agree on the same shared secret
         assert_eq!(alice_shared, bob_shared);
@@ -1203,7 +1427,7 @@ mod tests {
     #[test]
     fn test_random_bytes_ffi() {
         let mut buf = [0u8; 32];
-        tallow_random_bytes(buf.as_mut_ptr(), 32);
+        unsafe { tallow_random_bytes(buf.as_mut_ptr(), 32) };
         // Very unlikely all zeros after random fill
         assert!(buf.iter().any(|&b| b != 0));
     }
@@ -1249,36 +1473,36 @@ mod tests {
     fn test_zstd_roundtrip_ffi() {
         let data = b"hello world hello world hello world";
         let mut ct_len: usize = 0;
-        let ct = tallow_zstd_compress(data.as_ptr(), data.len(), 3, &mut ct_len);
+        let ct = unsafe { tallow_zstd_compress(data.as_ptr(), data.len(), 3, &mut ct_len) };
         assert!(!ct.is_null());
 
         let mut pt_len: usize = 0;
-        let pt = tallow_zstd_decompress(ct, ct_len, &mut pt_len);
+        let pt = unsafe { tallow_zstd_decompress(ct, ct_len, &mut pt_len) };
         assert!(!pt.is_null());
         assert_eq!(pt_len, data.len());
         let recovered = unsafe { std::slice::from_raw_parts(pt, pt_len) };
         assert_eq!(recovered, data);
 
-        tallow_free_bytes(ct, ct_len);
-        tallow_free_bytes(pt, pt_len);
+        unsafe { tallow_free_bytes(ct, ct_len) };
+        unsafe { tallow_free_bytes(pt, pt_len) };
     }
 
     #[test]
     fn test_lz4_roundtrip_ffi() {
         let data = b"lz4 compression test data repeated repeated repeated";
         let mut ct_len: usize = 0;
-        let ct = tallow_lz4_compress(data.as_ptr(), data.len(), &mut ct_len);
+        let ct = unsafe { tallow_lz4_compress(data.as_ptr(), data.len(), &mut ct_len) };
         assert!(!ct.is_null());
 
         let mut pt_len: usize = 0;
-        let pt = tallow_lz4_decompress(ct, ct_len, &mut pt_len);
+        let pt = unsafe { tallow_lz4_decompress(ct, ct_len, &mut pt_len) };
         assert!(!pt.is_null());
         assert_eq!(pt_len, data.len());
         let recovered = unsafe { std::slice::from_raw_parts(pt, pt_len) };
         assert_eq!(recovered, data);
 
-        tallow_free_bytes(ct, ct_len);
-        tallow_free_bytes(pt, pt_len);
+        unsafe { tallow_free_bytes(ct, ct_len) };
+        unsafe { tallow_free_bytes(pt, pt_len) };
     }
 
     #[test]
@@ -1288,7 +1512,7 @@ mod tests {
         let info = b"context info";
         let mut out = [0u8; 32];
 
-        let ret = tallow_hkdf_sha256(
+        let ret = unsafe { tallow_hkdf_sha256(
             ikm.as_ptr(),
             ikm.len(),
             salt.as_ptr(),
@@ -1297,13 +1521,13 @@ mod tests {
             info.len(),
             out.as_mut_ptr(),
             32,
-        );
+        ) };
         assert_eq!(ret, 0);
         assert!(out.iter().any(|&b| b != 0));
 
         // Same inputs produce same output (deterministic)
         let mut out2 = [0u8; 32];
-        let ret2 = tallow_hkdf_sha256(
+        let ret2 = unsafe { tallow_hkdf_sha256(
             ikm.as_ptr(),
             ikm.len(),
             salt.as_ptr(),
@@ -1312,7 +1536,7 @@ mod tests {
             info.len(),
             out2.as_mut_ptr(),
             32,
-        );
+        ) };
         assert_eq!(ret2, 0);
         assert_eq!(out, out2);
     }
@@ -1321,17 +1545,17 @@ mod tests {
     fn test_reed_solomon_encode_ffi() {
         let data = b"reed solomon test data for erasure coding ffi";
         let mut out_len: usize = 0;
-        let result = tallow_reed_solomon_encode(data.as_ptr(), data.len(), 4, 2, &mut out_len);
+        let result = unsafe { tallow_reed_solomon_encode(data.as_ptr(), data.len(), 4, 2, &mut out_len) };
         assert!(!result.is_null());
         // Output should be larger: 4 data shards + 2 recovery shards
         assert!(out_len > data.len());
-        tallow_free_bytes(result, out_len);
+        unsafe { tallow_free_bytes(result, out_len) };
     }
 
     #[test]
     fn test_free_bytes_null() {
         // Should not panic or crash
-        tallow_free_bytes(std::ptr::null_mut(), 0);
-        tallow_free_bytes(std::ptr::null_mut(), 100);
+        unsafe { tallow_free_bytes(std::ptr::null_mut(), 0) };
+        unsafe { tallow_free_bytes(std::ptr::null_mut(), 100) };
     }
 }

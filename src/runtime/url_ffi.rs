@@ -35,8 +35,16 @@ pub const URL_PARSE_SLOTS: usize = 9;
 ///
 /// Null on a non-map argument, or if any slot fails to read as a string; the
 /// emitted code turns a null into a message-bearing `exit(1)`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_url_encode_query(map: *const i64) -> *mut c_char {
+pub unsafe extern "C" fn tallow_url_encode_query(map: *const i64) -> *mut c_char {
     if map.is_null() {
         set_last_error("url.encode_query: expected a Map<String, String> argument".to_string());
         return std::ptr::null_mut();
@@ -95,8 +103,16 @@ pub extern "C" fn tallow_url_encode_query(map: *const i64) -> *mut c_char {
 /// The string slots are heap copies owned by the returned struct, exactly like
 /// every other struct-returning arm (the arena has no drop hook, so they are
 /// never freed — a leak, not a dangling pointer).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_url_parse(raw: *const c_char, out: *mut i64) -> i32 {
+pub unsafe extern "C" fn tallow_url_parse(raw: *const c_char, out: *mut i64) -> i32 {
     if out.is_null() {
         set_last_error("url.parse: null output buffer".to_string());
         return -1;
@@ -177,7 +193,7 @@ mod tests {
     }
 
     fn call(slots: &[i64]) -> Option<String> {
-        let p = tallow_url_encode_query(slots.as_ptr());
+        let p = unsafe { tallow_url_encode_query(slots.as_ptr()) };
         if p.is_null() {
             return None;
         }
@@ -204,7 +220,7 @@ mod tests {
 
     #[test]
     fn null_map_fails_closed() {
-        assert!(tallow_url_encode_query(std::ptr::null()).is_null());
+        assert!(unsafe { tallow_url_encode_query(std::ptr::null()) }.is_null());
     }
 
     /// Read one slot as a string (`0` is the null pointer).
@@ -220,7 +236,7 @@ mod tests {
     fn url_parse_flattens_every_declared_field() {
         let raw = CString::new("https://user:pw@h.example:8443/a/b?q=1#frag").unwrap();
         let mut slots = [0i64; URL_PARSE_SLOTS];
-        assert_eq!(tallow_url_parse(raw.as_ptr(), slots.as_mut_ptr()), 0);
+        assert_eq!(unsafe { tallow_url_parse(raw.as_ptr(), slots.as_mut_ptr()) }, 0);
         assert_eq!(slot_str(&slots, 0).as_deref(), Some("https"));
         assert_eq!(slot_str(&slots, 1).as_deref(), Some("h.example"));
         assert_eq!(slots[2], 8443);
@@ -238,7 +254,7 @@ mod tests {
     fn url_parse_reports_absent_optionals_as_null() {
         let raw = CString::new("https://example.com/x").unwrap();
         let mut slots = [0i64; URL_PARSE_SLOTS];
-        assert_eq!(tallow_url_parse(raw.as_ptr(), slots.as_mut_ptr()), 0);
+        assert_eq!(unsafe { tallow_url_parse(raw.as_ptr(), slots.as_mut_ptr()) }, 0);
         assert_eq!(slot_str(&slots, 1).as_deref(), Some("example.com"));
         assert_eq!(slot_str(&slots, 4).as_deref(), Some("/x"));
         assert_eq!(slots[3], 0, "no port in the input");
@@ -250,9 +266,9 @@ mod tests {
     #[test]
     fn url_parse_null_input_fails_closed() {
         let mut slots = [0i64; URL_PARSE_SLOTS];
-        assert_eq!(tallow_url_parse(std::ptr::null(), slots.as_mut_ptr()), -1);
+        assert_eq!(unsafe { tallow_url_parse(std::ptr::null(), slots.as_mut_ptr()) }, -1);
         assert_eq!(
-            tallow_url_parse(CString::new("x").unwrap().as_ptr(), std::ptr::null_mut()),
+            unsafe { tallow_url_parse(CString::new("x").unwrap().as_ptr(), std::ptr::null_mut()) },
             -1
         );
     }

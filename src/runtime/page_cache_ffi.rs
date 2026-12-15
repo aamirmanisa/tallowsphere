@@ -43,8 +43,16 @@ pub const PAGE_CACHE_INT_FIELDS: usize = 5;
 ///
 /// The five integer fields are written into `out_fields` in declaration order and
 /// `keyed_by` is returned.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_page_cache_create(
+pub unsafe extern "C" fn tallow_page_cache_create(
     out_fields: *mut i64,
     has_age: i32,
     max_age_seconds: i64,
@@ -93,13 +101,13 @@ mod tests {
     /// Call the FFI the way codegen does and return `(int fields, keyed_by)`.
     fn page_cache(age: Option<i64>, size: Option<i64>) -> (Vec<i64>, String) {
         let mut slots = [0i64; PAGE_CACHE_INT_FIELDS];
-        let ptr = tallow_page_cache_create(
+        let ptr = unsafe { tallow_page_cache_create(
             slots.as_mut_ptr(),
             age.is_some() as i32,
             age.unwrap_or(0),
             size.is_some() as i32,
             size.unwrap_or(0),
-        );
+        ) };
         assert!(!ptr.is_null(), "keyed_by must be returned on the happy path");
         let keyed_by = unsafe { CStr::from_ptr(ptr) }
             .to_str()
@@ -138,7 +146,7 @@ mod tests {
     /// A null out-buffer is a codegen bug: refuse, never write through it.
     #[test]
     fn null_out_buffer_fails_closed() {
-        let ptr = tallow_page_cache_create(std::ptr::null_mut(), 0, 0, 0, 0);
+        let ptr = unsafe { tallow_page_cache_create(std::ptr::null_mut(), 0, 0, 0, 0) };
         assert!(ptr.is_null());
     }
 }

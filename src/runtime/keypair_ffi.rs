@@ -32,8 +32,15 @@ fn fail(msg: String) -> *mut KeyPairRaw {
     std::ptr::null_mut()
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_generate_keypair(algo: *const c_char) -> *mut KeyPairRaw {
+pub unsafe extern "C" fn tallow_generate_keypair(algo: *const c_char) -> *mut KeyPairRaw {
     let algo = if algo.is_null() {
         "ed25519".to_string()
     } else {
@@ -83,13 +90,13 @@ mod tests {
 
     unsafe fn s(p: *mut c_char) -> String {
         assert!(!p.is_null());
-        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+        unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 
     #[test]
     fn ed25519_produces_a_conventional_pair() {
         let algo = CString::new("ed25519").unwrap();
-        let rec = tallow_generate_keypair(algo.as_ptr());
+        let rec = unsafe { tallow_generate_keypair(algo.as_ptr()) };
         assert!(!rec.is_null());
         unsafe {
             assert_eq!(s((*rec).algorithm), "ed25519");
@@ -102,6 +109,6 @@ mod tests {
     #[test]
     fn an_unsupported_algorithm_refuses_by_name() {
         let algo = CString::new("ml-kem-1024").unwrap();
-        assert!(tallow_generate_keypair(algo.as_ptr()).is_null());
+        assert!(unsafe { tallow_generate_keypair(algo.as_ptr()) }.is_null());
     }
 }

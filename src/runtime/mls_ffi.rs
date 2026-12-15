@@ -53,8 +53,15 @@ fn fail<T>(msg: String) -> *mut T {
     std::ptr::null_mut()
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_key_package(identity: *const c_char) -> *mut StrStrRaw {
+pub unsafe extern "C" fn tallow_mls_key_package(identity: *const c_char) -> *mut StrStrRaw {
     let Some(id) = (unsafe { borrow(identity) }) else {
         return fail("crypto.mls_key_package: null identity".into());
     };
@@ -73,8 +80,15 @@ pub extern "C" fn tallow_mls_key_package(identity: *const c_char) -> *mut StrStr
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_create_group(identity: *const c_char) -> *mut StrStrRaw {
+pub unsafe extern "C" fn tallow_mls_create_group(identity: *const c_char) -> *mut StrStrRaw {
     let Some(id) = (unsafe { borrow(identity) }) else {
         return fail("crypto.mls_create_group: null identity".into());
     };
@@ -93,8 +107,15 @@ pub extern "C" fn tallow_mls_create_group(identity: *const c_char) -> *mut StrSt
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_add_member(
+pub unsafe extern "C" fn tallow_mls_add_member(
     handle: *const c_char,
     key_package: *const c_char,
 ) -> *mut StrIntRaw {
@@ -116,8 +137,15 @@ pub extern "C" fn tallow_mls_add_member(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_join(
+pub unsafe extern "C" fn tallow_mls_join(
     pending: *const c_char,
     welcome: *const c_char,
 ) -> *mut StrIntRaw {
@@ -139,8 +167,15 @@ pub extern "C" fn tallow_mls_join(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_encrypt(
+pub unsafe extern "C" fn tallow_mls_encrypt(
     handle: *const c_char,
     plaintext_hex: *const c_char,
 ) -> *mut StrIntRaw {
@@ -162,8 +197,15 @@ pub extern "C" fn tallow_mls_encrypt(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_process(
+pub unsafe extern "C" fn tallow_mls_process(
     handle: *const c_char,
     message: *const c_char,
 ) -> *mut StrStrIntRaw {
@@ -186,8 +228,15 @@ pub extern "C" fn tallow_mls_process(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mls_info(handle: *const c_char) -> *mut IntIntRaw {
+pub unsafe extern "C" fn tallow_mls_info(handle: *const c_char) -> *mut IntIntRaw {
     let Some(h) = (unsafe { borrow(handle) }) else {
         return fail("crypto.mls_info: null handle".into());
     };

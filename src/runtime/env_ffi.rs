@@ -50,11 +50,11 @@ mod tests {
 
     /// Read element `i` out of a native array.
     unsafe fn elem(arr: *mut c_void, i: usize) -> String {
-        let count = *(arr as *const i64);
+        let count = unsafe { *(arr as *const i64) };
         assert!(count >= 0);
-        let slot = (arr as *const i64).add(i + 1);
-        let s = *slot as *const std::ffi::c_char;
-        std::ffi::CStr::from_ptr(s).to_str().unwrap().to_string()
+        let slot = unsafe { (arr as *const i64).add(i + 1) };
+        let s = unsafe { *slot } as *const std::ffi::c_char;
+        unsafe { std::ffi::CStr::from_ptr(s) }.to_str().unwrap().to_string()
     }
 
     #[test]

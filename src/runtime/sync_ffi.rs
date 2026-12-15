@@ -38,8 +38,16 @@ pub extern "C" fn tallow_channel_create(cap: i64) -> *mut c_void {
 
 /// Send a string value on the channel. Blocks until the value can be sent
 /// (for bounded channels, until capacity is available).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_channel_send(handle: *mut c_void, value: *const c_char) {
+pub unsafe extern "C" fn tallow_channel_send(handle: *mut c_void, value: *const c_char) {
     let Some(chan) = chan_handle(handle) else {
         return;
     };
@@ -65,8 +73,16 @@ pub extern "C" fn tallow_channel_send(handle: *mut c_void, value: *const c_char)
 /// Receive a string value from the channel. Blocks until a value is available.
 /// Returns a heap C string (free with `tallow_free_string`), or null when the
 /// channel is closed and empty (check `tallow_last_error`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_channel_recv(handle: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_channel_recv(handle: *mut c_void) -> *mut c_char {
     let Some(chan) = chan_handle(handle) else {
         return std::ptr::null_mut();
     };
@@ -84,8 +100,16 @@ pub extern "C" fn tallow_channel_recv(handle: *mut c_void) -> *mut c_char {
 
 /// Close a channel: drops the sender side (receivers see end-of-stream).
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_channel_close(handle: *mut c_void) {
+pub unsafe extern "C" fn tallow_channel_close(handle: *mut c_void) {
     if !handle.is_null() {
         unsafe {
             drop(Box::from_raw(handle as *mut ChanHandle));
@@ -97,8 +121,16 @@ pub extern "C" fn tallow_channel_close(handle: *mut c_void) {
 /// or null on error. Free with `tallow_mutex_unlock`? No — mutexes have no
 /// explicit close FFI; the handle is leaked unless the program exits (the
 /// codegen only emits create/lock/unlock).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mutex_create(value: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_mutex_create(value: *const c_char) -> *mut c_void {
     let stored = if value.is_null() {
         None
     } else {
@@ -110,8 +142,16 @@ pub extern "C" fn tallow_mutex_create(value: *const c_char) -> *mut c_void {
 /// Lock the mutex and return a copy of its stored value as a heap C string
 /// (free with `tallow_free_string`). The lock is released before returning;
 /// see the module docs for why the codegen contract prevents holding a guard.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mutex_lock(handle: *mut c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_mutex_lock(handle: *mut c_void) -> *mut c_char {
     let Some(mtx) = mutex_handle(handle) else {
         return std::ptr::null_mut();
     };
@@ -134,8 +174,16 @@ pub extern "C" fn tallow_mutex_lock(handle: *mut c_void) -> *mut c_char {
 /// (which cannot hold a guard across separate FFI calls); this call acquires
 /// and immediately releases the lock so the codegen's lock()/unlock() pairing
 /// stays well-formed.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mutex_unlock(handle: *mut c_void) {
+pub unsafe extern "C" fn tallow_mutex_unlock(handle: *mut c_void) {
     let Some(mtx) = mutex_handle(handle) else {
         return;
     };
@@ -172,30 +220,30 @@ mod tests {
         let chan = tallow_channel_create(0);
         assert!(!chan.is_null());
         let hello = CString::new("hello channel").unwrap();
-        tallow_channel_send(chan, hello.as_ptr());
-        let got = tallow_channel_recv(chan);
+        unsafe { tallow_channel_send(chan, hello.as_ptr()) };
+        let got = unsafe { tallow_channel_recv(chan) };
         assert!(!got.is_null());
         assert_eq!(
             unsafe { std::ffi::CStr::from_ptr(got).to_str().unwrap() },
             "hello channel"
         );
         unsafe { super::super::tallow_free_string(got) };
-        tallow_channel_close(chan);
+        unsafe { tallow_channel_close(chan) };
     }
 
     #[test]
     fn mutex_lock_unlock_via_ffi() {
         let initial = CString::new("guarded value").unwrap();
-        let mtx = tallow_mutex_create(initial.as_ptr());
+        let mtx = unsafe { tallow_mutex_create(initial.as_ptr()) };
         assert!(!mtx.is_null());
-        let got = tallow_mutex_lock(mtx);
+        let got = unsafe { tallow_mutex_lock(mtx) };
         assert!(!got.is_null());
         assert_eq!(
             unsafe { std::ffi::CStr::from_ptr(got).to_str().unwrap() },
             "guarded value"
         );
         unsafe { super::super::tallow_free_string(got) };
-        tallow_mutex_unlock(mtx);
+        unsafe { tallow_mutex_unlock(mtx) };
         // No close FFI exists for mutexes; drop the box directly.
         unsafe { drop(Box::from_raw(mtx as *mut Mutex<Option<CString>>)) };
     }
@@ -203,8 +251,8 @@ mod tests {
     #[test]
     fn recv_on_null_handle_is_honest_error() {
         // Null handle must return null (honest error), never crash.
-        let got = tallow_channel_recv(std::ptr::null_mut());
+        let got = unsafe { tallow_channel_recv(std::ptr::null_mut()) };
         assert!(got.is_null());
-        tallow_channel_send(std::ptr::null_mut(), std::ptr::null());
+        unsafe { tallow_channel_send(std::ptr::null_mut(), std::ptr::null()) };
     }
 }

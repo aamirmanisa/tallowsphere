@@ -36,8 +36,16 @@ pub extern "C" fn tallow_time_now_ms() -> i64 {
 /// `time.parse_iso(s)` -> milliseconds since the Unix epoch, or
 /// [`TIME_PARSE_FAILED`] (with `tallow_last_error` set) when `s` is not a valid
 /// RFC 3339 timestamp carrying an explicit offset.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_time_parse_iso(input: *const c_char) -> i64 {
+pub unsafe extern "C" fn tallow_time_parse_iso(input: *const c_char) -> i64 {
     let Some(s) = (unsafe { cstr_to_str(input) }) else {
         set_last_error("expected string argument".to_string());
         return TIME_PARSE_FAILED;
@@ -68,7 +76,7 @@ mod tests {
     #[test]
     fn parse_iso_matches_chrono_millis() {
         let s = CString::new("2026-10-12T00:00:00Z").unwrap();
-        assert_eq!(tallow_time_parse_iso(s.as_ptr()), 1_791_763_200_000);
+        assert_eq!(unsafe { tallow_time_parse_iso(s.as_ptr()) }, 1_791_763_200_000);
     }
 
     #[test]
@@ -76,7 +84,7 @@ mod tests {
         // RFC 3339 requires an offset; the interpreter refuses to guess local
         // time, so the native path must refuse too (see the stdlib doc comment).
         let s = CString::new("2026-10-12T00:00:00").unwrap();
-        assert_eq!(tallow_time_parse_iso(s.as_ptr()), TIME_PARSE_FAILED);
+        assert_eq!(unsafe { tallow_time_parse_iso(s.as_ptr()) }, TIME_PARSE_FAILED);
     }
 }
 

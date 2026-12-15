@@ -34,8 +34,16 @@ pub struct ProcessOutputRaw {
 /// reason in `stderr`: the declared return type is `Output`, not `Result`, so
 /// the native plane cannot hand back an `Err` value. Every field is still
 /// true — the command did not run, and the reason is visible.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_process_exec(
+pub unsafe extern "C" fn tallow_process_exec(
     cmd: *const c_char,
     argv: *const c_char,
     argc: i64,
@@ -86,8 +94,16 @@ pub extern "C" fn tallow_process_exec(
 /// `tallow_array_len` / `tallow_array_get` to build the pointer array in IR and
 /// hands it here. The blob entry point above stays for literal arrays, which
 /// need no loop.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_process_execv(
+pub unsafe extern "C" fn tallow_process_execv(
     cmd: *const c_char,
     argv: *const *const c_char,
     argc: i64,

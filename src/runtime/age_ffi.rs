@@ -26,7 +26,7 @@ unsafe fn borrow<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
         return None;
     }
-    std::ffi::CStr::from_ptr(p).to_str().ok()
+    unsafe { std::ffi::CStr::from_ptr(p) }.to_str().ok()
 }
 
 /// Returns a heap `AgeKeypairRaw`; both strings are heap C strings.
@@ -43,8 +43,15 @@ pub extern "C" fn tallow_age_keygen() -> *mut AgeKeypairRaw {
     Box::into_raw(Box::new(rec))
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_age_encrypt(
+pub unsafe extern "C" fn tallow_age_encrypt(
     recipient: *const c_char,
     plaintext_hex: *const c_char,
 ) -> *mut c_char {
@@ -63,8 +70,15 @@ pub extern "C" fn tallow_age_encrypt(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_age_decrypt(
+pub unsafe extern "C" fn tallow_age_decrypt(
     identity: *const c_char,
     ciphertext_hex: *const c_char,
 ) -> *mut c_char {

@@ -167,15 +167,31 @@ fn note_nested_default() {
 }
 
 /// `print(<map>)` → the interpreter's `{…}` text.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_display_map(buf: *const i64, keys_are_strings: i32) -> *mut c_char {
+pub unsafe extern "C" fn tallow_display_map(buf: *const i64, keys_are_strings: i32) -> *mut c_char {
     to_cstring(unsafe { render_map(buf, keys_are_strings) })
 }
 
 /// `print(<array>)` → the interpreter's `[…]` text. `elem_kind` is the
 /// emitter's statically-known element kind (`ELEM_*`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_display_array(buf: *const i64, elem_kind: i32) -> *mut c_char {
+pub unsafe extern "C" fn tallow_display_array(buf: *const i64, elem_kind: i32) -> *mut c_char {
     to_cstring(unsafe { render_array(buf, elem_kind) })
 }
 
@@ -298,7 +314,7 @@ mod tests {
     #[test]
     fn ffi_entry_points_return_c_strings() {
         let buf = array_buf(&[1, 2, 3]);
-        let p = tallow_display_array(buf, ELEM_INT);
+        let p = unsafe { tallow_display_array(buf, ELEM_INT) };
         assert!(!p.is_null());
         let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_str().unwrap();
         assert_eq!(s, "[1, 2, 3]");

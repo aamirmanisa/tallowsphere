@@ -19,8 +19,16 @@ enum NetHandle {
 
 /// Connect to `host:port` (e.g. "example.com:80"). Returns an opaque handle,
 /// or null on error. Free with `tallow_net_close`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_net_connect(addr: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_net_connect(addr: *const c_char) -> *mut c_void {
     let addr_str = match unsafe { cstr_to_str(addr) } {
         Some(s) => s,
         None => {
@@ -45,8 +53,16 @@ pub extern "C" fn tallow_net_connect(addr: *const c_char) -> *mut c_void {
 
 /// Bind a TCP listener on `host:port` (e.g. "127.0.0.1:8080"). Returns an
 /// opaque handle, or null on error. Free with `tallow_net_close`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_net_listen(addr: *const c_char) -> *mut c_void {
+pub unsafe extern "C" fn tallow_net_listen(addr: *const c_char) -> *mut c_void {
     let addr_str = match unsafe { cstr_to_str(addr) } {
         Some(s) => s,
         None => {
@@ -65,8 +81,16 @@ pub extern "C" fn tallow_net_listen(addr: *const c_char) -> *mut c_void {
 
 /// Close a handle previously returned by `tallow_net_connect`/`tallow_net_listen`.
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_net_close(handle: *mut c_void) {
+pub unsafe extern "C" fn tallow_net_close(handle: *mut c_void) {
     if !handle.is_null() {
         unsafe {
             drop(Box::from_raw(handle as *mut NetHandle));
@@ -82,10 +106,10 @@ mod tests {
     #[test]
     fn net_listen_and_close_via_ffi() {
         let addr = CString::new("127.0.0.1:0").unwrap();
-        let handle = tallow_net_listen(addr.as_ptr());
+        let handle = unsafe { tallow_net_listen(addr.as_ptr()) };
         assert!(!handle.is_null());
-        tallow_net_close(handle);
-        tallow_net_close(std::ptr::null_mut());
+        unsafe { tallow_net_close(handle) };
+        unsafe { tallow_net_close(std::ptr::null_mut()) };
     }
 
     #[test]
@@ -93,7 +117,7 @@ mod tests {
         // Port 1 on localhost is virtually never listening; connect must fail
         // fast rather than fake success.
         let addr = CString::new("127.0.0.1:1").unwrap();
-        let handle = tallow_net_connect(addr.as_ptr());
+        let handle = unsafe { tallow_net_connect(addr.as_ptr()) };
         assert!(handle.is_null());
     }
 }

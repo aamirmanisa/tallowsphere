@@ -158,14 +158,30 @@ fn note_nested_default() {
 }
 
 /// `json.stringify(<map>)`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_json_stringify_map(buf: *const i64, keys_are_strings: i32) -> *mut c_char {
+pub unsafe extern "C" fn tallow_json_stringify_map(buf: *const i64, keys_are_strings: i32) -> *mut c_char {
     to_cstring(unsafe { stringify_map(buf, keys_are_strings) })
 }
 
 /// `json.stringify(<array>)`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_json_stringify_array(buf: *const i64, elem_kind: i32) -> *mut c_char {
+pub unsafe extern "C" fn tallow_json_stringify_array(buf: *const i64, elem_kind: i32) -> *mut c_char {
     to_cstring(unsafe { stringify_array(buf, elem_kind) })
 }
 
