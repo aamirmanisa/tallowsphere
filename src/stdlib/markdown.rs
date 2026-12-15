@@ -34,17 +34,20 @@ fn html_to_markdown(html: &str, strip_noise: bool, main_only: bool) -> String {
         }
 
         // Remove common ad/sidebar classes
+        // The `regex` crate has no backreferences, so </\1> cannot pair the
+        // closing tag with the opening one; build one pattern per tag instead.
         for cls in &["sidebar", "advertisement", "cookie-banner", "modal", "popup", "overlay"] {
-            let re = Regex::new(&format!(r#"(?is)<(div|section|aside)[^>]*class="[^"]*{}[^"]*"[^>]*>.*?</\1>"#, cls)).unwrap();
-            html = re.replace_all(&html, "").to_string();
+            for tag in &["div", "section", "aside"] {
+                let re = Regex::new(&format!(r#"(?is)<{tag}\b[^>]*class="[^"]*{cls}[^"]*"[^>]*>.*?</{tag}>"#)).unwrap();
+                html = re.replace_all(&html, "").to_string();
+            }
         }
     }
 
     // Try to extract main content
     if main_only {
-        let re_main = Regex::new(r"(?is)<(main|article)[^>]*>(.*?)</\1>").unwrap();
-        if let Some(caps) = re_main.captures(&html) {
-            html = caps.get(2).map(|m| m.as_str().to_string()).unwrap_or(html);
+        if let Some(inner) = main_content(&html) {
+            html = inner;
         }
     }
 
@@ -52,20 +55,25 @@ fn html_to_markdown(html: &str, strip_noise: bool, main_only: bool) -> String {
     let mut md = html;
 
     // Headings
-    let re_h = Regex::new(r"(?i)<h([1-6])[^>]*>(.*?)</h\1>").unwrap();
-    md = re_h.replace_all(&md, |caps: &regex::Captures| {
-        let level: usize = caps[1].parse().unwrap();
-        let content = strip_tags(&caps[2]);
-        format!("\n{} {}\n", "#".repeat(level), content.trim())
-    }).to_string();
+    for level in 1..=6usize {
+        let re_h = Regex::new(&format!(r"(?i)<h{level}\b[^>]*>(.*?)</h{level}>")).unwrap();
+        md = re_h.replace_all(&md, |caps: &regex::Captures| {
+            let content = strip_tags(&caps[1]);
+            format!("\n{} {}\n", "#".repeat(level), content.trim())
+        }).to_string();
+    }
 
     // Bold/strong
-    let re_b = Regex::new(r"(?is)<(strong|b)[^>]*>(.*?)</\1>").unwrap();
-    md = re_b.replace_all(&md, "**${2}**").to_string();
+    for tag in &["strong", "b"] {
+        let re_b = Regex::new(&format!(r"(?is)<{tag}\b[^>]*>(.*?)</{tag}>")).unwrap();
+        md = re_b.replace_all(&md, "**${1}**").to_string();
+    }
 
     // Italic/em
-    let re_i = Regex::new(r"(?is)<(em|i)[^>]*>(.*?)</\1>").unwrap();
-    md = re_i.replace_all(&md, "*${2}*").to_string();
+    for tag in &["em", "i"] {
+        let re_i = Regex::new(&format!(r"(?is)<{tag}\b[^>]*>(.*?)</{tag}>")).unwrap();
+        md = re_i.replace_all(&md, "*${1}*").to_string();
+    }
 
     // Links
     let re_a = Regex::new(r#"(?is)<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#).unwrap();
@@ -134,6 +142,15 @@ fn html_to_markdown(html: &str, strip_noise: bool, main_only: bool) -> String {
     result.trim().to_string()
 }
 
+/// Inner HTML of the first <main> or <article> element, whichever opens
+/// first. One alternative per tag pairs each opening tag with its own closing
+/// tag, which </\1> was meant to do but the regex crate rejects.
+fn main_content(html: &str) -> Option<String> {
+    let re = Regex::new(r"(?is)<main\b[^>]*>(.*?)</main>|<article\b[^>]*>(.*?)</article>").unwrap();
+    let caps = re.captures(html)?;
+    caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str().to_string())
+}
+
 fn strip_tags(html: &str) -> String {
     let re = Regex::new(r"<[^>]+>").unwrap();
     re.replace_all(html, "").to_string()
@@ -151,10 +168,8 @@ fn clean_html_only(html: &str, main_only: bool) -> String {
 
     // Try main extraction
     if main_only {
-        if let Ok(re) = Regex::new(r"(?is)<(main|article)[^>]*>(.*?)</\1>") {
-            if let Some(caps) = re.captures(&h) {
-                h = caps.get(2).map(|m| m.as_str().to_string()).unwrap_or(h);
-            }
+        if let Some(inner) = main_content(&h) {
+            h = inner;
         }
     }
 
@@ -203,5 +218,73 @@ fn expect_first_str<'a>(args: &'a [Value], name: &str) -> Result<&'a String, Str
         Some(Value::String(s)) => Ok(s),
         Some(o) => Err(format!("Expected String {name}, got {}", type_name(o))),
         None => Err(format!("Missing {name} argument")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every Regex::new(r"...") / Regex::new(r#"..."#) literal in this file
+    /// must compile. The regex crate rejects backreferences and look-around,
+    /// and the old code unwrapped (panicked on) or silently skipped them.
+    #[test]
+    fn every_static_regex_in_this_file_compiles() {
+        let n = crate::stdlib::regex_lint::assert_static_regexes_compile(include_str!("markdown.rs"));
+        assert!(n >= 15, "expected to find the file's static regexes, found {n}");
+    }
+
+    #[test]
+    fn extract_main_does_not_panic_and_pairs_main_tags() {
+        let html = "<nav>menu</nav><main id=m><p>Body <b>text</b></p></main><footer>f</footer>";
+        let md = html_to_markdown(html, true, true);
+        assert_eq!(md, "Body **text**");
+    }
+
+    #[test]
+    fn extract_main_takes_article_when_it_opens_first() {
+        let html = "<article><p>A</p></article><main><p>M</p></main>";
+        assert_eq!(html_to_markdown(html, true, true), "A");
+        assert_eq!(main_content(html).as_deref(), Some("<p>A</p>"));
+        // A <main> cannot be closed by </article> (what the backreference meant).
+        assert_eq!(main_content("<main>x</article>"), None);
+    }
+
+    #[test]
+    fn headings_pair_by_level() {
+        let md = html_to_markdown("<h2 class=t>Title</h2><h3>Sub</h3>", false, false);
+        assert_eq!(md, "## Title\n\n### Sub");
+        // A mismatched close does not turn into a heading.
+        let md = html_to_markdown("<h2>Bad</h3>", false, false);
+        assert_eq!(md, "Bad");
+    }
+
+    #[test]
+    fn bold_and_italic_pair_by_tag_and_skip_lookalike_tags() {
+        let md = html_to_markdown(
+            "<p><strong>S</strong> <b>B</b> <em>E</em> <i>I</i></p>",
+            false,
+            false,
+        );
+        assert_eq!(md, "**S** **B** *E* *I*");
+        // <br> and <body> are not <b>.
+        let md = html_to_markdown("<body>x<br>y</b></body>", false, false);
+        assert!(!md.contains("**"), "{md:?}");
+    }
+
+    #[test]
+    fn noise_class_blocks_are_removed_per_tag() {
+        let html = r#"<div class="x sidebar y">ads</div><section class="modal">m</section><p>keep</p>"#;
+        assert_eq!(html_to_markdown(html, true, false), "keep");
+    }
+
+    #[test]
+    fn convert_and_strip_noise_entry_points_do_not_panic() {
+        let args = vec![Value::String("<h1>T</h1><p>x</p>".into())];
+        assert!(dispatch("convert", args.clone()).unwrap().is_ok());
+        assert!(dispatch("extract_main", args.clone()).unwrap().is_ok());
+        assert!(dispatch("strip_noise", args).unwrap().is_ok());
+        let h = clean_html_only("<header>h</header><main><p>M</p></main>", true);
+        assert_eq!(h, "<p>M</p>");
     }
 }
