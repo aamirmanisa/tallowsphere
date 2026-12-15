@@ -172,7 +172,7 @@ fn tls_posture_reports_the_handshake_it_saw() {
         rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("cert params");
     let cert = params.self_signed(&key).expect("self-sign");
 
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_config = std::sync::Arc::new(
         rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -220,6 +220,12 @@ fn tls_posture_reports_the_handshake_it_saw() {
     assert!(
         stdout.contains("chain_len=1"),
         "the presented chain length must be reported:\n{stdout}"
+    );
+    // The probe offers the post-quantum hybrid like Chrome, and an aws-lc-rs
+    // server that speaks it picks it.
+    assert!(
+        stdout.contains("kx_group=X25519MLKEM768 pq_hybrid=true"),
+        "the probe must negotiate the PQ hybrid with a server that supports it:\n{stdout}"
     );
 }
 
@@ -275,7 +281,7 @@ fn ja4_describes_the_hello_that_was_sent() {
     let key = rcgen::KeyPair::generate().expect("keygen");
     let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("params");
     let cert = params.self_signed(&key).expect("self-sign");
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_config = std::sync::Arc::new(
         rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -344,6 +350,12 @@ fn ja4_describes_the_hello_that_was_sent() {
     assert!(
         b_field.ends_with("h2"),
         "the b-field must carry the negotiated ALPN token, got '{b_field}':\n{stdout}"
+    );    // The hello offers the hybrid first, with an X25519 share beside it.
+    assert!(stdout.contains("pq_hybrid=true"), "the probe hello must carry an X25519MLKEM768 key share:\n{stdout}");
+    assert!(
+        stdout.contains("key_shares=[\"X25519MLKEM768\", \"X25519\"]")
+            || stdout.contains("key_shares=[X25519MLKEM768, X25519]"),
+        "key shares must be the hybrid then X25519:\n{stdout}"
     );
 }
 

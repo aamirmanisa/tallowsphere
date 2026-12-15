@@ -172,12 +172,14 @@ pub fn provider_for(choice: Choice) -> CryptoProvider {
 }
 
 /// Provider for the measurement probes in `stdlib/topology.rs` (JA4, TLS
-/// posture). They pin a classical provider on their own `ClientConfig` so the
-/// probe's ClientHello does not depend on the process-wide choice: ring in a
-/// `tls-ring` build (byte-identical to before), aws-lc-rs without ML-KEM
-/// otherwise.
+/// posture). They pin it on their own `ClientConfig` (so a second provider in
+/// the graph can't make the default ambiguous), and it follows the same rule as
+/// the process default: by default the post-quantum hybrid, offering
+/// `X25519MLKEM768` first with an `X25519` key share beside it, as Chrome has
+/// since 131. `TALLOW_TLS_CLASSICAL=1` (or a `tls-ring` build without
+/// `TALLOW_TLS_PQ`) makes the probes classical again.
 pub fn probe_provider() -> Arc<CryptoProvider> {
-    Arc::new(classical_provider())
+    Arc::new(provider_for(selected()))
 }
 
 fn group_names(provider: &CryptoProvider) -> Vec<String> {

@@ -266,8 +266,11 @@ refuses by name: `crypto.hpke_suite() has no native lowering`).
 > * Runtime opt-out: `TALLOW_TLS_CLASSICAL=1` keeps aws-lc-rs but drops the ML-KEM groups.
 > * Build opt-out: `--features tls-ring` compiles Tallow's ring paths back in and makes ring
 >   (classical) the process default; `TALLOW_TLS_PQ=1` still selects PQ in that build.
-> * The `stdlib/topology.rs` JA4/posture probes pin a classical provider per connection
->   (`tls_provider::probe_provider()`: ring with `tls-ring`, aws-lc-rs minus ML-KEM otherwise).
+> * The `stdlib/topology.rs` JA4/posture probes pin `tls_provider::probe_provider()` per connection,
+>   which follows the same rule as the process default: **post-quantum hybrid** (X25519MLKEM768 first,
+>   X25519 key share beside it, as Chrome 131+ sends), classical with `TALLOW_TLS_CLASSICAL=1` or a
+>   `tls-ring` build. JA4 does not encode groups, so the JA4 string is unchanged by the switch; the
+>   results now carry `groups` / `key_shares` / `pq_hybrid` (ja4) and `kx_group` / `pq_hybrid` (tls_posture).
 > * ring is still *linked* as a fallback inside reqwest 0.12 (`rustls-tls`) and ureq 3 (default
 >   `rustls`). Those crates only use it when no process default is installed, which `main` always
 >   does; dropping it needs reqwest's `-no-provider` features plus an install() before every client
