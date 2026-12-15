@@ -1606,7 +1606,9 @@ fn tls_posture_fn(args: Vec<Value>) -> StdlibResult {
     // rustls refuses to guess when more than one provider is linked, and the
     // panic happens deep inside the verifier rather than at the call site, so
     // the provider is installed once here before any rustls type is built.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Process-wide provider selection lives in one place so TALLOW_TLS_PQ
+    // and the provider report stay truthful; the probe pins ring per-config below.
+    let _ = crate::net::tls_provider::install();
 
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -2124,7 +2126,9 @@ fn ja4_fn(args: Vec<Value>) -> StdlibResult {
     // looked up at all.
     require_authorized(&target)?;
     let addr = resolve_v4(&target)?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Process-wide provider selection lives in one place so TALLOW_TLS_PQ
+    // and the provider report stay truthful; the probe pins ring per-config below.
+    let _ = crate::net::tls_provider::install();
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
