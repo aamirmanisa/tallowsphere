@@ -1154,6 +1154,25 @@ jobs:
       - name: Regenerate CBOM seed and fail on drift
         run: python3 scripts/crypto-inventory.py --check scripts/crypto-inventory.json
 
+  # ── Installer tests (blocking) ─────────────────────────────────────────────
+  # No toolchain, no network: a local file:// mock release with stand-in cosign
+  # and gh binaries (the real ones on the runner are hidden by a minimal PATH).
+  # Covers the checksum gate and the Sigstore-bundle / attestation gate, under
+  # bash and under dash, since the one-liner pipes the script into whatever sh is.
+  installer:
+    name: Installer tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Syntax check (bash and POSIX sh)
+        run: bash -n install.sh && dash -n install.sh
+      - name: Checksum gate
+        run: bash scripts/test-install-checksum.sh install.sh
+      - name: Signature / attestation gate (bash)
+        run: bash scripts/test-install-provenance.sh install.sh
+      - name: Signature / attestation gate (dash)
+        run: INST_SHELL=dash bash scripts/test-install-provenance.sh install.sh
+
   claims-ledger:
     name: Claims-ledger gate
     runs-on: ubuntu-latest
