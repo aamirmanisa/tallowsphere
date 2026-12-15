@@ -9,6 +9,8 @@ use crate::interp::Value;
 pub type StdlibResult = Result<Value, String>;
 
 pub mod browser;
+#[cfg(test)]
+pub(crate) mod regex_lint;
 pub mod algos;
 pub mod cnam_dip;
 pub mod compress;
