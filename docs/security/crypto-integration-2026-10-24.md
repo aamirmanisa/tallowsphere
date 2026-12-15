@@ -254,7 +254,35 @@ key refusal) and `tests/hpke_rfc9180.rs` 4/4 (the language surface opens the RFC
 seal→open round-trip; forged ciphertext refused with `authentication failed`; the compiled plane
 refuses by name: `crypto.hpke_suite() has no native lowering`).
 
-### P2 — PQ-hybrid transport — **DONE (2026-10-24), opt-in**
+### P2 — PQ-hybrid transport — **DONE (2026-10-24); DEFAULT since 2026-12-14**
+
+> **Update 2026-12-14 — post-quantum TLS is the default.** The root crate's rustls now runs on
+> aws-lc-rs (`default-features = false`, `aws_lc_rs` + `prefer-post-quantum`), hickory's DoH uses
+> `https-aws-lc-rs`, root `quinn` uses `rustls-aws-lc-rs` and root `rcgen` uses `aws_lc_rs`,
+> matching `crates/tallow-net`. `main` always calls `tls_provider::install()`, which installs aws-lc-rs
+> with `X25519MLKEM768` forced to the front of the group list (classical groups kept as fallback), so
+> reqwest, ureq, tungstenite and quinn all pick it up via `CryptoProvider::get_default()`.
+>
+> * Runtime opt-out: `TALLOW_TLS_CLASSICAL=1` keeps aws-lc-rs but drops the ML-KEM groups.
+> * Build opt-out: `--features tls-ring` compiles Tallow's ring paths back in and makes ring
+>   (classical) the process default; `TALLOW_TLS_PQ=1` still selects PQ in that build.
+> * The `stdlib/topology.rs` JA4/posture probes pin `tls_provider::probe_provider()` per connection,
+>   which follows the same rule as the process default: **post-quantum hybrid** (X25519MLKEM768 first,
+>   X25519 key share beside it, as Chrome 131+ sends), classical with `TALLOW_TLS_CLASSICAL=1` or a
+>   `tls-ring` build. JA4 does not encode groups, so the JA4 string is unchanged by the switch; the
+>   results now carry `groups` / `key_shares` / `pq_hybrid` (ja4) and `kx_group` / `pq_hybrid` (tls_posture).
+> * ring is still *linked* as a fallback inside reqwest 0.12 (`rustls-tls`) and ureq 3 (default
+>   `rustls`). Those crates only use it when no process default is installed, which `main` always
+>   does; dropping it needs reqwest's `-no-provider` features plus an install() before every client
+>   build in library/embedding use.
+> * Why the flip: Chrome has sent `X25519MLKEM768` by default since Chrome 131 (Nov 2024), so a
+>   classical-only ClientHello is now the *less* browser-like fingerprint, and rustls 0.23.48+
+>   deprecates its ring provider.
+> * Verification: `tests/pq_tls_group.rs` now includes a loopback test in which **reqwest on the default
+>   provider** negotiates `X25519MLKEM768`. `net::tls_provider` unit tests cover the selection rule,
+>   the group order, the default handshake, the classical fallback and the opt-out.
+>
+> The text below describes the original opt-in landing and is kept for history.
 `src/net/tls_provider.rs` is now the single place a TLS provider is chosen. Every former local
 `ring` install (`net.rs`, `transfer_net.rs`, `relay.rs` — five call sites) goes through it.
 

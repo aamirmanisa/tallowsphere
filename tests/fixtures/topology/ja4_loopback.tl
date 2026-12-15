@@ -11,4 +11,5 @@ fn main() with Net {
     let j = topology.ja4("127.0.0.1", 46006, 3000, "localhost")
     print("ja4={j.ja4}")
     print("ciphers={j.ciphers} extensions={j.extensions} sni={j.sni}")
+    print("pq_hybrid={j.pq_hybrid} key_shares={j.key_shares}")
 }
