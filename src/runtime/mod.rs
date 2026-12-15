@@ -175,4 +175,5 @@ pub extern "C" fn tallow_print_optional(boxed: *const OptionalBox) {
     }
 }
 pub mod log_ffi;
+pub mod math_ffi;
 pub mod json_ffi;

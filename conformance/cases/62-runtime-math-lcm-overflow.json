@@ -1,0 +1,4 @@
+{
+  "kind": "runtime",
+  "message": "math.lcm: result overflows i64"
+}
