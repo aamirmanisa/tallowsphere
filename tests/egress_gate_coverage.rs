@@ -478,7 +478,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4823,
+        line: 4824,
         guard: "unix",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -559,7 +559,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/stdlib/topology.rs",
-        line: 2570,
+        line: 2575,
         guard: "unix",
         class: "raw",
         view: PlatformView::AbsentOnWindows,
@@ -568,7 +568,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/stdlib/topology.rs",
-        line: 2603,
+        line: 2608,
         guard: "unix",
         class: "udp",
         view: PlatformView::AbsentOnWindows,
@@ -614,7 +614,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4983,
+        line: 4984,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -623,7 +623,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4994,
+        line: 4995,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -632,7 +632,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5002,
+        line: 5003,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
