@@ -3298,6 +3298,13 @@ impl<'a> TypeChecker<'a> {
             );
             self.diags.error("E0117", msg, value.span);
         }
+        // COE-1: every one of these positions is also a primitive slot. A
+        // `str` passed to an `i64` parameter, a `f64` returned from a
+        // `-> i64` function, or a `bool` stored in a `String` field used to
+        // check clean; the interpreter then failed (or computed with the
+        // wrong type) and the native plane printed a reinterpreted value with
+        // exit 0. Same rule and code as a `let` annotation (E0117).
+        self.check_primitive_slot(declared, value, locals, position);
         // G01 P0.3: a slot is a slot for a *row* too, not only for a
         // capability. The same positions — return, argument, struct field,
         // default — must not launder a rowwed function into a rowless type.
@@ -3306,6 +3313,55 @@ impl<'a> TypeChecker<'a> {
         // here — not at each call site — is what keeps `return`, `f(id)`,
         // `Point { id: id }` and `fn f(id: UserId = ..)` under one rule.
         self.check_newtype_slot(declared, value, locals, position);
+    }
+
+    /// COE-1: a value whose inferred primitive kind cannot inhabit the
+    /// declared primitive slot is refused, at every producer position
+    /// (`return`, call argument, struct field, default value).
+    ///
+    /// The rule is the one `check_declared_literal` applies to `let`: the
+    /// kinds must match, and the only widening is an integer into a float slot
+    /// (spec §3, pinned by conformance; see COE-4). Anything inference cannot
+    /// name as a primitive (`Unknown`, a struct, a generic `T`, a privacy
+    /// wrapper) is left alone — no rule is invented from missing evidence.
+    fn check_primitive_slot(
+        &mut self,
+        declared: &Type,
+        value: &Expr,
+        locals: &HashMap<String, VarInfo>,
+        position: &str,
+    ) {
+        let mut slot = declared;
+        loop {
+            match slot {
+                Type::Optional(inner) => slot = inner,
+                _ => break,
+            }
+        }
+        let want = base_kind(slot);
+        if want.is_empty() {
+            return;
+        }
+        let got = self.infer_expr_type(value, locals);
+        let have = base_kind(&got);
+        if have.is_empty() {
+            return;
+        }
+        let fits = want == have || (have == "int" && want == "float");
+        if fits {
+            return;
+        }
+        let msg = format!(
+            "cannot {position} `{}` where `{}` is required: no implicit conversion is applied",
+            type_label(&got),
+            type_label(declared)
+        );
+        self.diags.push(
+            crate::error::Diagnostic::error("E0117", msg, value.span).with_help(format!(
+                "convert the value explicitly to `{}` first, or change the declared type",
+                type_label(declared)
+            )),
+        );
     }
 
     /// G10: the assignability rule for a newtype, applied wherever a value is
@@ -7100,6 +7156,51 @@ mod tests {
             "fn main() { let x: i64 = 1\n print(x) }",
             "fn main() { let x: str? = \"a\"\n print(x) }",
             "fn main() { let x: bool = true\n print(x) }",
+        ] {
+            let (_, diags) = check(src);
+            assert!(
+                !diags.items.iter().any(|d| d.code == "E0117"),
+                "unexpected E0117 for {src}: {:?}",
+                diags.items.iter().map(|d| (d.code, &d.msg)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// COE-1: a call argument, return value or default whose primitive kind
+    /// cannot inhabit the declared slot is E0117 — the `let` rule, at every
+    /// producer position.
+    #[test]
+    fn call_argument_and_return_kind_mismatches_are_e0117() {
+        for src in [
+            "fn dbl(a: i64) -> i64 { a * 2 }\nfn main() { print(dbl(\"21\")) }",
+            "fn dbl(a: i64) -> i64 { a * 2 }\nfn main() { print(dbl(2.7)) }",
+            "fn shout(s: String) -> String { s + \"!\" }\nfn main() { print(shout(5)) }",
+            "fn f() -> i64 { 2.5 }\nfn main() { print(f()) }",
+            "fn f() -> i64 { return \"x\" }\nfn main() { print(f()) }",
+            "fn g(b: bool) -> bool { b }\nfn main() { print(g(1)) }",
+            "fn h(x: i64 = \"d\") -> i64 { x }\nfn main() { print(h()) }",
+            "fn s() -> String { \"a\" }\nfn dbl(a: i64) -> i64 { a }\nfn main() { print(dbl(s())) }",
+        ] {
+            let (_, diags) = check(src);
+            assert!(
+                diags.items.iter().any(|d| d.code == "E0117"),
+                "expected E0117 for {src}: {:?}",
+                diags.items.iter().map(|d| (d.code, &d.msg)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// COE-1: what the rule must not refuse — matching kinds, the int→float
+    /// widening the spec keeps (COE-4), generics and unknown inference.
+    #[test]
+    fn call_argument_and_return_kinds_that_fit_stay_clean() {
+        for src in [
+            "fn dbl(a: i64) -> i64 { a * 2 }\nfn main() { print(dbl(21)) }",
+            "fn half(a: f64) -> f64 { a / 2.0 }\nfn main() { print(half(3)) }",
+            "fn f() -> f64 { 2 }\nfn main() { print(f()) }",
+            "fn id<T>(x: T) -> T { x }\nfn main() { print(id(\"a\")) }",
+            "fn n(xs: []i64) -> i64 { xs.len() }\nfn main() { print(n([1, 2])) }",
+            "fn o(x: i64?) -> i64 { 1 }\nfn main() { print(o(nil)) }",
         ] {
             let (_, diags) = check(src);
             assert!(
