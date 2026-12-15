@@ -130,11 +130,14 @@ pub struct BrowserConfig {
 /// store where a keyring exists, the `basic` fallback otherwise. The profile
 /// dirs these runs use are per-run, owner-only (0700) and deleted on exit;
 /// restore the flag via `browser.extra_args` if an environment requires it.
-const STEALTH_LAUNCH_FLAGS: [&str; 24] = [
+const STEALTH_LAUNCH_FLAGS: [&str; 23] = [
     "--disable-blink-features=AutomationControlled",
     "--disable-infobars",
-    "--disable-features=TranslateUI,BlinkGenPropertyTrees,ChromeWhatsNewUI",
-    "--disable-features=IsolateOrigins,site-per-process",
+    // ONE --disable-features switch. Chromium's CommandLine keeps the last
+    // value of a repeated switch, so two of them silently discarded the first
+    // list (TranslateUI, BlinkGenPropertyTrees, ChromeWhatsNewUI were never
+    // actually disabled). The effective set is unchanged for the second list.
+    "--disable-features=TranslateUI,BlinkGenPropertyTrees,ChromeWhatsNewUI,IsolateOrigins,site-per-process",
     "--disable-component-extensions-with-background-pages",
     "--disable-field-trial-config",
     "--disable-background-networking",
@@ -2281,6 +2284,33 @@ mod tests {
         );
     }
 
+    /// Chromium keeps only the LAST value of a repeated switch, so a second
+    /// `--disable-features=` (or `--enable-features=`) silently drops the
+    /// first list. No launch preset may repeat a switch.
+    #[test]
+    fn no_launch_preset_repeats_a_switch() {
+        fn switch_name(f: &str) -> &str {
+            f.split_once('=').map(|(k, _)| k).unwrap_or(f)
+        }
+        let presets: Vec<(&str, Vec<String>)> = vec![
+            ("stealth", STEALTH_LAUNCH_FLAGS.iter().map(|s| s.to_string()).collect()),
+            ("performance", BrowserConfig::performance_flags()),
+            ("max_performance", BrowserConfig::max_performance_flags()),
+        ];
+        for (name, flags) in presets {
+            let mut seen = std::collections::HashSet::new();
+            for f in &flags {
+                assert!(
+                    seen.insert(switch_name(f).to_string()),
+                    "{name} preset repeats {} — Chromium would keep only the last one",
+                    switch_name(f)
+                );
+            }
+        }
+        assert!(STEALTH_LAUNCH_FLAGS.iter().any(|f| f.contains("TranslateUI")
+            && f.contains("site-per-process")));
+    }
+
     #[test]
     fn test_stealth_launch_flags_do_not_downgrade_password_store() {
         for flag in STEALTH_LAUNCH_FLAGS {
@@ -2291,7 +2321,7 @@ mod tests {
         }
         // The list is the pre-W2-10 stealth set minus the password-store
         // downgrade (25 launch flags before, 24 now).
-        assert_eq!(STEALTH_LAUNCH_FLAGS.len(), 24);
+        assert_eq!(STEALTH_LAUNCH_FLAGS.len(), 23);
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--disable-blink-features=AutomationControlled"));
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--use-gl=swiftshader"));
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--enable-features=NetworkService,NetworkServiceInProcess"));
