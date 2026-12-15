@@ -8,7 +8,7 @@ W=$(mktemp -d); mkdir -p "$W/pkg" "$W/rel"
 printf '#!/bin/sh\necho 7\n' > "$W/pkg/tallow"; chmod +x "$W/pkg/tallow"; : > "$W/pkg/libtallow.a"
 tar czf "$W/rel/$asset" -C "$W/pkg" tallow libtallow.a
 fail=0
-run() { PREFIX="$W/p-$1" TALLOW_RELEASE_BASE="file://$W/rel" bash "$INST" --version $V >"$W/$1.log" 2>&1; echo $?; }
+run() { TALLOW_VERIFY=checksum PREFIX="$W/p-$1" TALLOW_RELEASE_BASE="file://$W/rel" bash "$INST" --version $V >"$W/$1.log" 2>&1; echo $?; }
 # a) no checksum -> refuse, nothing installed
 rc=$(run a); [ "$rc" = 3 ] && [ ! -e "$W/p-a/bin/tallow" ] && echo "PASS a: missing checksum refused (rc=3)" || { echo "FAIL a rc=$rc"; cat "$W/a.log"; fail=1; }
 # b) override
