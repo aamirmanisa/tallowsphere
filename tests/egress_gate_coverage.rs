@@ -559,7 +559,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/stdlib/topology.rs",
-        line: 2570,
+        line: 2574,
         guard: "unix",
         class: "raw",
         view: PlatformView::AbsentOnWindows,
@@ -568,7 +568,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/stdlib/topology.rs",
-        line: 2603,
+        line: 2607,
         guard: "unix",
         class: "udp",
         view: PlatformView::AbsentOnWindows,
