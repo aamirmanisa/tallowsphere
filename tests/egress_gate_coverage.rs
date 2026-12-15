@@ -478,7 +478,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4824,
+        line: 4825,
         guard: "unix",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -614,7 +614,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4984,
+        line: 4985,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -623,7 +623,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4995,
+        line: 4996,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -632,7 +632,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5003,
+        line: 5004,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
