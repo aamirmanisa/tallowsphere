@@ -367,11 +367,11 @@ pub fn dispatch_method(_object: &Value, _method: &str, _args: Vec<Value>) -> Opt
 // Hex helpers (no external hex crate)
 // ---------------------------------------------------------------------------
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
     if s.len() % 2 != 0 {
         return Err("hex string must have even length".into());
     }
