@@ -2362,6 +2362,10 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare ptr @tallow_redact_privacy(ptr)\n");
         ir.push_str("declare ptr @tallow_mask_privacy(ptr)\n");
         ir.push_str("declare ptr @tallow_log_timestamp()\n");
+        // tallow.ffi — host-declared dynamic libraries (src/stdlib/ffi.rs).
+        ir.push_str("declare i32 @tallow_ffi_has(ptr, ptr)\n");
+        ir.push_str("declare i64 @tallow_ffi_call_i64(ptr, ptr, i32, ptr)\n");
+        ir.push_str("declare ptr @tallow_ffi_call_str(ptr, ptr, ptr)\n");
         ir.push_str("@stderr = external global ptr\n");
         ir.push_str("declare i32 @fprintf(ptr, ptr, ...)\n");
         ir.push_str("declare ptr @tallow_sha384(ptr)\n");
@@ -11157,6 +11161,7 @@ void tallow_async_runtime_shutdown(void) {
             match module_name.as_str() {
                 "math" | "env" | "time" | "fs" | "json" | "crypto" | "http" | "net" | "db"
                 | "compress" | "regex" | "rand" | "log" | "process" | "url" | "provenance"
+                | "ffi"
                 | "browser" | "Browser" | "llm" | "Llm" | "Mesh" | "mesh" | "FileCopy"
                 | "filecopy" => {
                     // A local binding of the same name shadows the namespace:
@@ -26812,6 +26817,7 @@ impl<'a> CodeGen<'a> {
             "net" => self.emit_stdlib_net(method, args),
             "db" => self.emit_stdlib_db(method, args),
             "compress" => self.emit_stdlib_compress(method, args),
+            "ffi" => self.emit_stdlib_ffi(method, args),
             "regex" => self.emit_stdlib_regex(method, args),
             "rand" => self.emit_stdlib_rand(method, args),
             "log" => self.emit_stdlib_log(method, args),
@@ -31587,6 +31593,120 @@ impl<'a> CodeGen<'a> {
     }
 
     // ── Compress module codegen ───────────────────────────────────────────
+
+    /// `tallow.ffi` — host-declared dynamic libraries (src/stdlib/ffi.rs).
+    ///
+    /// Call-site contract mirrors the interpreter: `ffi.has(lib, name) -> bool`
+    /// and `ffi.call_i64(lib, name, a0..aN) -> i64` (N <= 8; each arg is i64 —
+    /// coercion is the caller's job, as in every other module), and
+    /// `ffi.call_str(lib, name, arg) -> String`. The manifest is host-captured
+    /// (`capture_manifest`), so a refusal comes back as `tallow_last_error`,
+    /// which is turned into a message-bearing exit here rather than a 0.
+    fn emit_stdlib_ffi(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+    ) -> Result<Option<LLValue>, String> {
+        match method {
+            "has" => {
+                if args.len() != 2 {
+                    return Err(format!("ffi.has expects (lib, name), got {} arg(s)", args.len()));
+                }
+                let lib_v = self.emit_expr(&args[0].value)?;
+                let lib = self.coerce_to_string(&lib_v)?;
+                let name_v = self.emit_expr(&args[1].value)?;
+                let name = self.coerce_to_string(&name_v)?;
+                let r = self.fresh_reg();
+                self.emit_line(&format!("{r} = call i32 @tallow_ffi_has(ptr {lib}, ptr {name})"));
+                let b = self.fresh_reg();
+                self.emit_line(&format!("{b} = icmp ne i32 {r}, 0"));
+                // Bool, not I64: the interpreter returns Value::Bool and prints
+                // `true`; an I64 here printed `1` — a two-plane value divergence.
+                Ok(Some(LLValue::new(b, LLType::I1)))
+            }
+            "call_i64" => {
+                if args.len() < 2 {
+                    return Err("ffi.call_i64 expects (lib, name, args...)".into());
+                }
+                let n = args.len() - 2;
+                if n > 8 {
+                    return Err(format!("ffi.call_i64 takes at most 8 arguments, got {n}"));
+                }
+                let lib_v = self.emit_expr(&args[0].value)?;
+                let lib = self.coerce_to_string(&lib_v)?;
+                let name_v = self.emit_expr(&args[1].value)?;
+                let name = self.coerce_to_string(&name_v)?;
+                let slots = self.fresh_reg();
+                self.emit_line(&format!("{slots} = alloca [8 x i64]"));
+                for i in 0..n {
+                    let v = self.emit_expr(&args[2 + i].value)?;
+                    let iv = self.coerce_to_i64(&v)?;
+                    let p = self.fresh_reg();
+                    self.emit_line(&format!("{p} = getelementptr i64, ptr {slots}, i64 {i}"));
+                    self.emit_line(&format!("store i64 {iv}, ptr {p}"));
+                }
+                if n == 0 {
+                    // Zero slots: pass null so the runtime never reads a stale alloca byte.
+                    let res = self.fresh_reg();
+                    self.emit_line(&format!(
+                        "{res} = call i64 @tallow_ffi_call_i64(ptr {lib}, ptr {name}, i32 0, ptr null)"
+                    ));
+                    return Ok(Some(LLValue::new(res, LLType::I64)));
+                }
+                let res = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{res} = call i64 @tallow_ffi_call_i64(ptr {lib}, ptr {name}, i32 {n}, ptr {slots})"
+                ));
+                // Failure is signalled by a non-null `tallow_last_error`. The
+                // runtime returns 0 on refusal, so 0 is not itself an error —
+                // only a set last_error is. Check it the same way every other
+                // module does (an error string is non-null).
+                let err = self.fresh_reg();
+                self.emit_line(&format!("{err} = call ptr @tallow_last_error()"));
+                let has_err = self.fresh_reg();
+                self.emit_line(&format!("{has_err} = icmp ne ptr {err}, null"));
+                let fail_b = self.fresh_label("ffi.call.fail");
+                let ok_b = self.fresh_label("ffi.call.ok");
+                self.emit_line(&format!("br i1 {has_err}, label %{fail_b}, label %{ok_b}"));
+                self.body.push_str(&format!("{fail_b}:\n"));
+                let err2 = self.fresh_reg();
+                self.emit_line(&format!("{err2} = call ptr @tallow_last_error()"));
+                self.emit_fatal_exit1("ffi.call_i64: ", &err2);
+                self.body.push_str(&format!("{ok_b}:\n"));
+                Ok(Some(LLValue::new(res, LLType::I64)))
+            }
+            "call_str" => {
+                if args.len() != 3 {
+                    return Err(format!("ffi.call_str expects (lib, name, arg), got {} arg(s)", args.len()));
+                }
+                let lib_v = self.emit_expr(&args[0].value)?;
+                let lib = self.coerce_to_string(&lib_v)?;
+                let name_v = self.emit_expr(&args[1].value)?;
+                let name = self.coerce_to_string(&name_v)?;
+                let arg_v = self.emit_expr(&args[2].value)?;
+                let arg = self.coerce_to_string(&arg_v)?;
+                let r = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{r} = call ptr @tallow_ffi_call_str(ptr {lib}, ptr {name}, ptr {arg})"
+                ));
+                let is_null = self.fresh_reg();
+                self.emit_line(&format!("{is_null} = icmp eq ptr {r}, null"));
+                let fail_b = self.fresh_label("ffi.str.fail");
+                let ok_b = self.fresh_label("ffi.str.ok");
+                self.emit_line(&format!("br i1 {is_null}, label %{fail_b}, label %{ok_b}"));
+                self.body.push_str(&format!("{fail_b}:\n"));
+                let err = self.fresh_reg();
+                self.emit_line(&format!("{err} = call ptr @tallow_last_error()"));
+                self.emit_fatal_exit1("ffi.call_str: ", &err);
+                self.body.push_str(&format!("{ok_b}:\n"));
+                Ok(Some(LLValue::new(r, LLType::I8Ptr)))
+            }
+            other => Ok(None).and_then(|_: Option<LLValue>| {
+                let _ = other;
+                self.emit_stdlib_stub("ffi", method)
+            }),
+        }
+    }
 
     fn emit_stdlib_compress(
         &mut self,

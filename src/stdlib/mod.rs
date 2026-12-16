@@ -12,6 +12,7 @@ pub mod browser;
 pub mod algos;
 pub mod cnam_dip;
 pub mod compress;
+pub mod ffi;
 pub mod copy;
 pub mod copy_engine;
 pub mod crypto;
@@ -166,6 +167,7 @@ pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<Stdlib
         "algos" => algos::dispatch(function, args),
         "browser" => browser::dispatch(function, args),
         "compress" => compress::dispatch(function, args),
+        "ffi" => ffi::dispatch(function, args),
         "copy" => copy::dispatch(function, args),
         "crypto" => crypto::dispatch(function, args),
         "deals" => deals::dispatch(function, args),
@@ -365,7 +367,7 @@ pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<Stdlib
 /// module` arms in [`dispatch`]; a test in `tests/module_value.rs` pins the
 /// names the interpreter's bare-identifier path relies on.
 const REGISTERED_MODULES: &[&str] = &[
-    "algos", "browser", "compress", "copy",
+    "algos", "browser", "compress", "copy", "ffi",
     "crypto", "deals", "docs", "edgar",
     "env", "filter", "filings", "forensics",
     "fs", "html", "http", "json",

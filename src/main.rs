@@ -2757,6 +2757,10 @@ fn main() {
     // RT-FIX-6: capture the HSM module env host-side BEFORE any script code can
     // run — script-level env.set must never influence the native `dlopen` path.
     tallow::stdlib::crypto::capture_hsm_env();
+    // Same rule for the foreign-library manifest: the path to the TOML that
+    // names `dlopen`-able libraries is host-authoritative, captured before any
+    // script code runs. `tallow.ffi` reads only this capture.
+    tallow::stdlib::ffi::capture_manifest();
 
     // Root-crate logging standard (T-127): tracing + redaction + JSONL sink 0600.
     if let Err(err) = tallow::logging::init_logging() {

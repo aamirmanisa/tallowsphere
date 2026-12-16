@@ -41,11 +41,39 @@ cross it.
 
 ## Tallow → Rust (a Tallow program calling Rust code)
 
-Not supported, and not planned. A Tallow program's runtime is the Rust runtime
-that ships with the compiler; the seam in that direction is the stdlib module
-system (`src/stdlib/*.rs` plus the `.tl` declarations beside it), which is a
-compiler feature, not a foreign-function one. Adding a second mechanism would
-mean two runtimes in one process with two allocation policies.
+Supported through `tallow.ffi`: a Rust `cdylib` (or any C-ABI shared library)
+listed in a **host-declared manifest** can be called from `.tl` by
+`(library, function)` name. The manifest path comes from `TALLOW_FFI_MANIFEST`,
+captured at process start before any script code runs — a script can name a
+library, it cannot name a path (the same rule as the PKCS#11 module path).
+
+```toml
+# ffi-manifest.toml — the TOML named by TALLOW_FFI_MANIFEST
+[[lib]]
+name = "mylib"
+path = "/abs/path/libtallow_mylib.so"
+
+[[lib.fn]]
+name = "add"
+sig = "i64,i64->i64"     # args: i64 | str, return: i64 | str | void
+```
+
+```tallow
+ffi.has("mylib", "add")                                   // true
+ffi.call_i64("mylib", "add", 40, 2, 0, 0, 0, 0, 0, 0)     // 42 (manifest arity 2)
+ffi.call_str("mylib", "shout", "hello")                   // "HELLO"
+```
+
+The boundary is the same C ABI as the other direction: i64 scalars and
+NUL-terminated strings, at most 8 arguments. A manifest entry with another
+signature refuses the whole library by name; an undeclared library or symbol
+refuses at the call; a non-zero slot past the declared arity refuses. The
+runtime side (`src/stdlib/ffi.rs`) is shared by both planes, so `tallow run`
+and `tallow build` enforce the same manifest rules.
+
+What is still **not** a seam: linking `libtallow_runtime.a` into a foreign
+program (see below). The manifest is for calling *out*, not for exposing the
+compiler's own runtime.
 
 ## The runtime archive is NOT the seam
 

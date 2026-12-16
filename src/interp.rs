@@ -1689,6 +1689,7 @@ impl Interpreter {
                 | "regex"
                 | "crypto"
                 | "compress"
+                | "ffi"
                 | "http"
                 | "beehiiv"
                 | "medium"
@@ -3222,6 +3223,7 @@ impl Interpreter {
                                 }
                                 "advisory" => Ok(Value::Module("advisory")),
                                 "compress" => Ok(Value::Module("compress")),
+                                "ffi" => Ok(Value::Module("ffi")),
                                 "mime" => Ok(Value::Module("mime")),
                                 "cli" => Ok(Value::Module("cli")),
                                 "config" => Ok(Value::Module("config")),

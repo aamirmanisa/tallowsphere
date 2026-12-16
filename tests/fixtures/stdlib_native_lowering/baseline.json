@@ -161,6 +161,13 @@
     "status": "lowers"
   },
   {
+    "checked_at": "b7340172c9b23303b16d4ba756ad4a5d783f34cd",
+    "evidence": "",
+    "function": "ffi.has(\"probe\", \"probe\")",
+    "module": "ffi",
+    "status": "lowers"
+  },
+  {
     "checked_at": "4a8db9aec1cf38feb084e540461ee4996069078d",
     "evidence": "",
     "function": "filings.parse(\"probe\", \"probe\")",
