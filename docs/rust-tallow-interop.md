@@ -47,7 +47,7 @@ listed in a **host-declared manifest** can be called from `.tl` by
 captured at process start before any script code runs — a script can name a
 library, it cannot name a path (the same rule as the PKCS#11 module path).
 
-```toml
+```toml skip:manifest file, not a program; the ffi_e2e test writes one
 # ffi-manifest.toml — the TOML named by TALLOW_FFI_MANIFEST
 [[lib]]
 name = "mylib"
@@ -58,7 +58,7 @@ name = "add"
 sig = "i64,i64->i64"     # args: i64 | str, return: i64 | str | void
 ```
 
-```tallow
+```tallow skip:needs TALLOW_FFI_MANIFEST and a third-party cdylib; covered by tests/ffi_e2e.rs
 ffi.has("mylib", "add")                                   // true
 ffi.call_i64("mylib", "add", 40, 2, 0, 0, 0, 0, 0, 0)     // 42 (manifest arity 2)
 ffi.call_str("mylib", "shout", "hello")                   // "HELLO"

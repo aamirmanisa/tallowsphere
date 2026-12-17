@@ -28,6 +28,7 @@ pub mod fingerprint_ffi;
 pub mod page_cache_ffi;
 pub mod crawler_ffi;
 pub mod compress_ffi;
+pub mod ffi_ffi;
 pub mod display_ffi;
 pub mod dns_guard;
 pub mod egress_http;
