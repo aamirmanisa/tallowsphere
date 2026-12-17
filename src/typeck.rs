@@ -123,6 +123,16 @@ fn base_kind(t: &Type) -> &'static str {
     }
 }
 
+/// COE-4: an integer literal, optionally negated (`2`, `-2`). Only these fill a
+/// float slot implicitly; they are exact, so `2` is `2.0`.
+fn is_int_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::IntLit(_) => true,
+        ExprKind::Unary { op: UnOp::Neg, operand } => is_int_literal(operand),
+        _ => false,
+    }
+}
+
 /// Human-readable name for a type in diagnostics.
 fn type_label(t: &Type) -> String {
     match t {
@@ -2262,10 +2272,20 @@ impl<'a> TypeChecker<'a> {
                     "NavigationResult"
                 )
             {
-                self.diags.warning(
-                    "W0100",
-                    format!("type `{name}` is not defined in this scope"),
-                    span,
+                // COE-3 (decided 2026-12-14): an unknown type name is an
+                // error. It used to be W0100 and fall back to the default
+                // integer, so a typo in a type position silently changed the
+                // value's type. (legal_pass.rs reuses the code W0100 for an
+                // unrelated fetch()/personal_data advisory; that stays a warning.)
+                self.diags.push(
+                    crate::error::Diagnostic::error(
+                        "E0127",
+                        format!("type `{name}` is not defined in this scope"),
+                        span,
+                    )
+                    .with_help(
+                        "declare the type or fix its spelling; an unknown type name is no longer treated as the default integer",
+                    ),
                 );
             }
         }
@@ -2520,6 +2540,7 @@ impl<'a> TypeChecker<'a> {
                 if ty.is_some() {
                     self.check_optional_binding(&resolved, value, locals, "bind", value.span);
                     self.check_declared_literal(&resolved, value, value.span);
+                    self.check_int_to_float_slot(&resolved, value, locals, "bind");
                     self.check_grant_binding(&resolved, value, locals, value.span);
                     // G01 P0.3: `let f: fn() = worker` is a slot, and a
                     // rowwed value may not be laundered into it.
@@ -2552,6 +2573,7 @@ impl<'a> TypeChecker<'a> {
                 if ty.is_some() {
                     self.check_optional_binding(&resolved, value, locals, "bind", value.span);
                     self.check_declared_literal(&resolved, value, value.span);
+                    self.check_int_to_float_slot(&resolved, value, locals, "bind");
                     self.check_grant_binding(&resolved, value, locals, value.span);
                     // G01 P0.3: `let f: fn() = worker` is a slot, and a
                     // rowwed value may not be laundered into it.
@@ -3298,6 +3320,13 @@ impl<'a> TypeChecker<'a> {
             );
             self.diags.error("E0117", msg, value.span);
         }
+        // COE-1: every one of these positions is also a primitive slot. A
+        // `str` passed to an `i64` parameter, a `f64` returned from a
+        // `-> i64` function, or a `bool` stored in a `String` field used to
+        // check clean; the interpreter then failed (or computed with the
+        // wrong type) and the native plane printed a reinterpreted value with
+        // exit 0. Same rule and code as a `let` annotation (E0117).
+        self.check_primitive_slot(declared, value, locals, position);
         // G01 P0.3: a slot is a slot for a *row* too, not only for a
         // capability. The same positions — return, argument, struct field,
         // default — must not launder a rowwed function into a rowless type.
@@ -3306,6 +3335,101 @@ impl<'a> TypeChecker<'a> {
         // here — not at each call site — is what keeps `return`, `f(id)`,
         // `Point { id: id }` and `fn f(id: UserId = ..)` under one rule.
         self.check_newtype_slot(declared, value, locals, position);
+    }
+
+    /// COE-1: a value whose inferred primitive kind cannot inhabit the
+    /// declared primitive slot is refused, at every producer position
+    /// (`return`, call argument, struct field, default value).
+    ///
+    /// The rule is the one `check_declared_literal` applies to `let`: the
+    /// kinds must match, and the only widening is an integer into a float slot
+    /// (spec §3, pinned by conformance; see COE-4). Anything inference cannot
+    /// name as a primitive (`Unknown`, a struct, a generic `T`, a privacy
+    /// wrapper) is left alone — no rule is invented from missing evidence.
+    /// COE-4: the E0117 for a non-literal integer placed where a float is
+    /// required. The help names the language's two explicit conversions.
+    fn push_int_to_float(&mut self, value: &Expr, position: &str) {
+        self.diags.push(
+            crate::error::Diagnostic::error(
+                "E0117",
+                format!(
+                    "cannot {position} an `int` value where `float` is required: only an integer literal converts implicitly"
+                ),
+                value.span,
+            )
+            .with_help(
+                "convert explicitly with `as f64` (e.g. `n as f64`) or `.to_float()`, or write a float literal",
+            ),
+        );
+    }
+
+    /// COE-4 at a `let`/`var` annotation and at an assignment: only the
+    /// int-into-float case. (Other kind mismatches of non-literals at these
+    /// sites are not part of this rule.)
+    fn check_int_to_float_slot(
+        &mut self,
+        declared: &Type,
+        value: &Expr,
+        locals: &HashMap<String, VarInfo>,
+        position: &str,
+    ) {
+        let mut slot = declared;
+        while let Type::Optional(inner) | Type::Private(inner) | Type::Secret(inner) = slot {
+            slot = inner;
+        }
+        if base_kind(slot) != "float" || is_int_literal(value) {
+            return;
+        }
+        let got = self.infer_expr_type(value, locals);
+        if base_kind(&got) == "int" {
+            self.push_int_to_float(value, position);
+        }
+    }
+
+    fn check_primitive_slot(
+        &mut self,
+        declared: &Type,
+        value: &Expr,
+        locals: &HashMap<String, VarInfo>,
+        position: &str,
+    ) {
+        let mut slot = declared;
+        loop {
+            match slot {
+                Type::Optional(inner) => slot = inner,
+                _ => break,
+            }
+        }
+        let want = base_kind(slot);
+        if want.is_empty() {
+            return;
+        }
+        let got = self.infer_expr_type(value, locals);
+        let have = base_kind(&got);
+        if have.is_empty() {
+            return;
+        }
+        // COE-4 (decided 2026-12-14): an integer LITERAL fills a float slot
+        // exactly (`2` is `2.0`); any other integer value does not.
+        let fits = want == have || (have == "int" && want == "float" && is_int_literal(value));
+        if fits {
+            return;
+        }
+        if have == "int" && want == "float" {
+            self.push_int_to_float(value, position);
+            return;
+        }
+        let msg = format!(
+            "cannot {position} `{}` where `{}` is required: no implicit conversion is applied",
+            type_label(&got),
+            type_label(declared)
+        );
+        self.diags.push(
+            crate::error::Diagnostic::error("E0117", msg, value.span).with_help(format!(
+                "convert the value explicitly to `{}` first, or change the declared type",
+                type_label(declared)
+            )),
+        );
     }
 
     /// G10: the assignability rule for a newtype, applied wherever a value is
@@ -4306,6 +4430,7 @@ impl<'a> TypeChecker<'a> {
                         // G10: an assignment is a slot. `var id = UserId("x");
                         // id = "y"` must not turn a `UserId` into a `String`.
                         self.check_newtype_slot(&declared, value, locals, "assign to");
+                        self.check_int_to_float_slot(&declared, value, locals, "assign");
                     }
                 }
                 // Check that target is mutable
@@ -7110,6 +7235,93 @@ mod tests {
         }
     }
 
+    /// COE-1: a call argument, return value or default whose primitive kind
+    /// cannot inhabit the declared slot is E0117 — the `let` rule, at every
+    /// producer position.
+    #[test]
+    fn call_argument_and_return_kind_mismatches_are_e0117() {
+        for src in [
+            "fn dbl(a: i64) -> i64 { a * 2 }\nfn main() { print(dbl(\"21\")) }",
+            "fn dbl(a: i64) -> i64 { a * 2 }\nfn main() { print(dbl(2.7)) }",
+            "fn shout(s: String) -> String { s + \"!\" }\nfn main() { print(shout(5)) }",
+            "fn f() -> i64 { 2.5 }\nfn main() { print(f()) }",
+            "fn f() -> i64 { return \"x\" }\nfn main() { print(f()) }",
+            "fn g(b: bool) -> bool { b }\nfn main() { print(g(1)) }",
+            "fn h(x: i64 = \"d\") -> i64 { x }\nfn main() { print(h()) }",
+            "fn s() -> String { \"a\" }\nfn dbl(a: i64) -> i64 { a }\nfn main() { print(dbl(s())) }",
+        ] {
+            let (_, diags) = check(src);
+            assert!(
+                diags.items.iter().any(|d| d.code == "E0117"),
+                "expected E0117 for {src}: {:?}",
+                diags.items.iter().map(|d| (d.code, &d.msg)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// COE-1: what the rule must not refuse — matching kinds, the int→float
+    /// widening the spec keeps (COE-4), generics and unknown inference.
+    #[test]
+    fn call_argument_and_return_kinds_that_fit_stay_clean() {
+        for src in [
+            "fn dbl(a: i64) -> i64 { a * 2 }\nfn main() { print(dbl(21)) }",
+            "fn half(a: f64) -> f64 { a / 2.0 }\nfn main() { print(half(3)) }",
+            "fn f() -> f64 { 2 }\nfn main() { print(f()) }",
+            "fn id<T>(x: T) -> T { x }\nfn main() { print(id(\"a\")) }",
+            "fn n(xs: []i64) -> i64 { xs.len() }\nfn main() { print(n([1, 2])) }",
+            "fn o(x: i64?) -> i64 { 1 }\nfn main() { print(o(nil)) }",
+        ] {
+            let (_, diags) = check(src);
+            assert!(
+                !diags.items.iter().any(|d| d.code == "E0117"),
+                "unexpected E0117 for {src}: {:?}",
+                diags.items.iter().map(|d| (d.code, &d.msg)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// COE-3: an unknown type name is E0127, an error; W0100 is gone from the checker.
+    #[test]
+    fn unknown_type_name_is_e0127_error() {
+        let (_, diags) = check("fn f(x: Strng) -> i64 { 1 }\nfn main() { print(f(1)) }");
+        let d = diags.items.iter().find(|d| d.code == "E0127").expect("E0127");
+        assert_eq!(d.severity, crate::error::Severity::Error);
+        assert!(!diags.items.iter().any(|d| d.code == "W0100"));
+    }
+
+    /// COE-4: a non-literal int in a float slot is E0117 at every slot kind.
+    #[test]
+    fn non_literal_int_into_float_is_e0117() {
+        for src in [
+            "fn half(a: f64) -> f64 { a / 2.0 }\nfn main() { let n = 3\n print(half(n)) }",
+            "fn c() -> i64 { 3 }\nfn r() -> f64 { c() }\nfn main() { print(r()) }",
+            "fn main() { let n = 3\n let y: f64 = n\n print(y) }",
+            "fn main() { let n = 3\n var y: f64 = 1.5\n y = n + 1\n print(y) }",
+        ] {
+            let (_, diags) = check(src);
+            let hit = diags.items.iter().find(|d| d.code == "E0117");
+            assert!(hit.is_some(), "expected E0117 for {src}: {:?}",
+                diags.items.iter().map(|d| (d.code, &d.msg)).collect::<Vec<_>>());
+            let help = hit.and_then(|d| d.help.clone()).unwrap_or_default();
+            assert!(help.contains("as f64") && help.contains(".to_float()"), "{help}");
+        }
+    }
+
+    /// COE-4: integer literals (also negated) and explicit conversions stay clean.
+    #[test]
+    fn int_literals_and_explicit_conversions_into_float_stay_clean() {
+        for src in [
+            "fn half(a: f64) -> f64 { a / 2.0 }\nfn main() { print(half(-5)) }",
+            "fn main() { let y: f64 = 2\n var z: f64 = 1.5\n z = 4\n print(y + z) }",
+            "fn half(a: f64) -> f64 { a / 2.0 }\nfn main() { let n = 3\n print(half(n as f64)) }",
+            "fn half(a: f64) -> f64 { a / 2.0 }\nfn main() { let n = 3\n print(half(n.to_float())) }",
+        ] {
+            let (_, diags) = check(src);
+            assert!(!diags.items.iter().any(|d| d.code == "E0117"), "unexpected E0117 for {src}: {:?}",
+                diags.items.iter().map(|d| (d.code, &d.msg)).collect::<Vec<_>>());
+        }
+    }
+
     #[test]
     fn resolves_void_return_type() {
         let (env, _) = check("fn noop() { }");
@@ -8733,7 +8945,7 @@ mod tests {
     #[test]
     fn omitted_trailing_default_is_not_an_arity_error() {
         let source = r#"
-fn greet(name: string, punct: string = "!") -> string { return name + punct; }
+fn greet(name: String, punct: String = "!") -> String { return name + punct; }
 fn main() { print(greet("hi")); }
 "#;
         let (env, diags) = check(source);

@@ -14,7 +14,7 @@ struct Config {
 impl Point {
     fn distance(self) -> f64 {
         // Simplified: just return magnitude squared
-        self.x * self.x + self.y * self.y
+        (self.x * self.x + self.y * self.y) as f64
     }
 }
 
