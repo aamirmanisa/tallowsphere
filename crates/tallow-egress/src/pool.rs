@@ -8,6 +8,15 @@
 //! A shard only counts when it delivers exactly the bytes it asked for; each
 //! shard is retried with exponential backoff, and one shard failing never cuts
 //! another shard's transfer short — the plan finishes or fails as a unit.
+//!
+//! # Crate boundary
+//!
+//! `tallow-egress` is a **standalone benchmark and egress crate** that lives
+//! outside the main application's authorization scope engine (`src/scope.rs`).
+//! Callers integrating it into scoped operations must enforce scope checks
+//! before passing target URLs to [`HttpRangeFetcher`]. Automatic HTTP
+//! redirects are disabled (`redirect::Policy::none()`) so requests never
+//! silently chase cross-origin targets.
 
 use crate::plan::ShardPlan;
 use serde::{Deserialize, Serialize};
@@ -143,14 +152,43 @@ thread_local! {
     static REQUEST_TIMEOUT: Cell<Option<Duration>> = Cell::new(None);
 }
 
+/// Read `TALLOW_TOR_PROXY` if set and non-empty.
+///
+/// Standard proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+/// `ALL_PROXY`) are also honored automatically by `reqwest` when
+/// `TALLOW_TOR_PROXY` is unset because `.no_proxy()` is not called.
+fn configured_proxy_url() -> Option<String> {
+    std::env::var("TALLOW_TOR_PROXY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn build_client(proxy_url: Option<&str>) -> Result<reqwest::blocking::Client, FetchError> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        // Do not silently chase cross-origin (or any) redirects outside the
+        // caller's target URL.
+        .redirect(reqwest::redirect::Policy::none());
+
+    if let Some(proxy) = proxy_url {
+        let parsed = reqwest::Proxy::all(proxy).map_err(|err| {
+            FetchError::Transport(format!("invalid proxy URL {proxy:?}: {err}"))
+        })?;
+        builder = builder.proxy(parsed);
+    }
+
+    builder
+        .build()
+        .map_err(|err| FetchError::Transport(format!("could not build the HTTP client: {err}")))
+}
+
 fn client() -> Result<&'static reqwest::blocking::Client, FetchError> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let built = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|err| FetchError::Transport(format!("could not build the HTTP client: {err}")))?;
+    let proxy = configured_proxy_url();
+    let built = build_client(proxy.as_deref())?;
     Ok(CLIENT.get_or_init(|| built))
 }
 
@@ -733,5 +771,54 @@ mod tests {
         let err = fetch_plan(&plan, &PanicFetcher, &config(1, 0, 1))
             .expect_err("a panicking fetcher must fail the transfer");
         assert!(matches!(err, FetchError::WorkerPanic), "got {err:?}");
+    }
+
+    #[test]
+    fn redirect_response_is_not_followed() {
+        let target = MockServer::start(ServerCfg::default());
+        let target_url = target.url();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect server");
+        let redirect_addr = listener.local_addr().expect("redirect local addr");
+        let accept = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {target_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let fetcher = HttpRangeFetcher::new(format!("http://{redirect_addr}/start"));
+        let err = fetcher
+            .fetch_range(0, 16)
+            .expect_err("302 redirect must not be followed");
+        let _ = accept.join();
+
+        match err {
+            FetchError::Transport(msg) => {
+                assert!(msg.contains("302"), "expected 302 in error: {msg}");
+            }
+            other => panic!("expected Transport error on redirect, got {other:?}"),
+        }
+        assert_eq!(
+            target.hits(),
+            0,
+            "redirect target must never be contacted"
+        );
+    }
+
+    #[test]
+    fn build_client_handles_valid_and_invalid_proxy_urls() {
+        assert!(build_client(Some("socks5h://127.0.0.1:9050")).is_ok());
+        assert!(build_client(Some("http://127.0.0.1:8080")).is_ok());
+        assert!(build_client(None).is_ok());
+
+        let err = build_client(Some("://not-a-valid-proxy-url"))
+            .expect_err("invalid proxy URL must fail");
+        assert!(matches!(err, FetchError::Transport(_)), "got {err:?}");
     }
 }

@@ -487,11 +487,41 @@ fn split_host_path(input: &str) -> Result<(String, String), Refusal> {
     Ok((host, path))
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Pure-Rust `%XX` percent-decoder used before matching [`AUTH_PATH_MARKERS`]
+/// so encoded variants like `%2flogin` or `/%6cogin` cannot bypass the gate.
+/// Invalid escape sequences are kept verbatim.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn is_authentication_path(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
-    if p.is_empty() {
+    if path.is_empty() {
         return false;
     }
+    let p = percent_decode(path).to_ascii_lowercase();
     AUTH_PATH_MARKERS.iter().any(|m| p.contains(m))
 }
 
@@ -986,6 +1016,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn percent_encoded_auth_paths_are_refused() {
+        assert!(is_authentication_path("%2flogin"));
+        assert!(is_authentication_path("/%2flogin"));
+        assert!(is_authentication_path("/%6cogin"));
+        assert!(is_authentication_path("%2f%6cogin"));
+
+        let r = register_with(vec![entry("owned.example", Basis::Ownership, None)]);
+        for path in [
+            "/%2flogin",
+            "/%6cogin",
+            "/%2F%4Cogin",
+            "/%2fadmin",
+        ] {
+            let url = format!("https://owned.example{path}");
+            let d = r.authorize(&url, "GET", T);
+            assert!(
+                matches!(d.refusal(), Some(Refusal::AuthenticationSurface { .. })),
+                "encoded auth path {path} should be refused, got {}",
+                d.render()
+            );
+        }
+        // Benign percent-encoded paths remain allowed.
+        assert!(r
+            .authorize("https://owned.example/docs/getting%20started", "GET", T)
+            .is_allowed());
     }
 
     #[test]

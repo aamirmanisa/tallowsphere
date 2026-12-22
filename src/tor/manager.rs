@@ -29,9 +29,9 @@ pub struct TorInstance {
 }
 
 impl TorInstance {
-    /// Returns the SOCKS5 proxy URL for this instance.
+    /// Returns the SOCKS5h proxy URL for this instance (remote DNS resolution via Tor).
     pub fn socks_url(&self) -> String {
-        format!("socks5://127.0.0.1:{}", self.socks_port)
+        format!("socks5h://127.0.0.1:{}", self.socks_port)
     }
 
     /// Lazily connect to the control port, returning a mutable reference
@@ -121,13 +121,8 @@ impl TorManager {
             let control_port = 9051u16.saturating_add((i as u16) * 2);
             let data_dir = base_dir.join(format!("instance_{i}"));
 
-            // Ensure the data directory exists.
-            std::fs::create_dir_all(&data_dir).map_err(|e| {
-                TorError::Io(format!(
-                    "cannot create data dir {}: {e}",
-                    data_dir.display()
-                ))
-            })?;
+            // Ensure the data directory exists with owner-only permissions on Unix.
+            ensure_data_dir(&data_dir)?;
 
             // Write a minimal torrc. `CookieAuthFile` is pinned to the
             // instance data dir (audit finding B2): the manager's control
@@ -231,19 +226,48 @@ impl Drop for TorManager {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Create the instance data directory and, on Unix, restrict it to `0700`
+/// so cookie auth material and Tor state are not readable by other local users.
+fn ensure_data_dir(data_dir: &std::path::Path) -> Result<(), TorError> {
+    std::fs::create_dir_all(data_dir).map_err(|e| {
+        TorError::Io(format!(
+            "cannot create data dir {}: {e}",
+            data_dir.display()
+        ))
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700)).map_err(
+            |e| {
+                TorError::Io(format!(
+                    "cannot set 0700 permissions on data dir {}: {e}",
+                    data_dir.display()
+                ))
+            },
+        )?;
+    }
+
+    Ok(())
+}
+
 /// Render the torrc for one managed instance.
 ///
 /// The `CookieAuthFile` line is explicit (not Tor's implicit
 /// `<DataDirectory>/control_auth_cookie` default) so the manager's control
 /// client can authenticate against the exact path it knows — audit finding
-/// B2 fix. Pure so it is unit-testable without spawning a daemon.
+/// B2 fix. Ports are bound explicitly to `127.0.0.1` with stream isolation
+/// and safe defaults. Pure so it is unit-testable without spawning a daemon.
 fn render_torrc(socks_port: u16, control_port: u16, data_dir: &PathBuf) -> String {
     format!(
-        "SocksPort {socks_port}\n\
-         ControlPort {control_port}\n\
+        "SocksPort 127.0.0.1:{socks_port} IsolateSOCKSAuth IsolateClientAddr\n\
+         ControlPort 127.0.0.1:{control_port}\n\
          DataDirectory {dir}\n\
          CookieAuthentication 1\n\
-         CookieAuthFile {cookie}\n",
+         CookieAuthFile {cookie}\n\
+         SafeSocks 1\n\
+         SafeLogging 1\n",
         dir = data_dir.display(),
         cookie = data_dir.join("control_auth_cookie").display(),
     )
@@ -340,7 +364,7 @@ mod tests {
             child: None,
             control: None,
         };
-        assert_eq!(instance.socks_url(), "socks5://127.0.0.1:9050");
+        assert_eq!(instance.socks_url(), "socks5h://127.0.0.1:9050");
 
         let instance2 = TorInstance {
             pid: 5678,
@@ -350,7 +374,7 @@ mod tests {
             child: None,
             control: None,
         };
-        assert_eq!(instance2.socks_url(), "socks5://127.0.0.1:9060");
+        assert_eq!(instance2.socks_url(), "socks5h://127.0.0.1:9060");
     }
 
     #[test]
@@ -419,9 +443,63 @@ mod tests {
             format!("CookieAuthFile {}", expected.display()),
             "rendered CookieAuthFile must equal the instance cookie path"
         );
-        // Ports still rendered.
-        assert!(torrc.contains("SocksPort 9056"));
-        assert!(torrc.contains("ControlPort 9057"));
+        // Ports are explicitly bound to loopback with isolation and safe defaults.
+        assert!(
+            torrc.contains("SocksPort 127.0.0.1:9056 IsolateSOCKSAuth IsolateClientAddr"),
+            "torrc must bind SocksPort to 127.0.0.1 with isolation flags: {torrc}"
+        );
+        assert!(
+            torrc.contains("ControlPort 127.0.0.1:9057"),
+            "torrc must bind ControlPort to 127.0.0.1: {torrc}"
+        );
+        assert!(
+            torrc.contains("SafeSocks 1"),
+            "torrc must enable SafeSocks 1: {torrc}"
+        );
+        assert!(
+            torrc.contains("SafeLogging 1"),
+            "torrc must enable SafeLogging 1: {torrc}"
+        );
         assert!(torrc.contains("DataDirectory /tmp/tor-test/instance_3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_data_dir_enforces_0700_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = std::env::temp_dir().join(format!(
+            "tallow-tor-perm-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&unique);
+
+        ensure_data_dir(&unique).expect("ensure_data_dir should succeed");
+        let mode = std::fs::metadata(&unique)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "expected 0700 on data_dir, got {mode:o}");
+
+        // Re-running after loosening permissions must tighten them back to 0700.
+        std::fs::set_permissions(&unique, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen permissions");
+        ensure_data_dir(&unique).expect("ensure_data_dir should re-tighten");
+        let mode_after = std::fs::metadata(&unique)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode_after, 0o700,
+            "expected 0700 after re-run on data_dir, got {mode_after:o}"
+        );
+
+        let _ = std::fs::remove_dir_all(&unique);
     }
 }

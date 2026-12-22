@@ -160,23 +160,24 @@ pub extern "C" fn tallow_argon2id_hash(
         set_last_error("null output buffer".into());
         return -1;
     }
-    // Argon2 requires salt >= 8 bytes
-    let salt_slice = if salt.is_null() || salt_len < 8 {
-        &[0x4eu8, 0x69, 0x78, 0x65, 0x53, 0x61, 0x6c, 0x74, // "TallowSalt"
-          0x44, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x21][..] // "Default!"
-    } else {
-        unsafe { std::slice::from_raw_parts(salt, salt_len) }
-    };
+    // Argon2 requires salt >= 8 bytes; fail closed instead of falling back to a fixed salt.
+    if salt.is_null() || salt_len < 8 {
+        set_last_error("argon2: salt must be non-null and at least 8 bytes".into());
+        return -1;
+    }
+    let salt_slice = unsafe { std::slice::from_raw_parts(salt, salt_len) };
 
-    let mut key = [0u8; 32];
-    match argon2::Argon2::default().hash_password_into(pw.as_bytes(), salt_slice, &mut key) {
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    match argon2::Argon2::default().hash_password_into(pw.as_bytes(), salt_slice, &mut *key) {
         Ok(()) => {
             unsafe {
                 std::ptr::copy_nonoverlapping(key.as_ptr(), out_key, 32);
             }
+            zeroize::Zeroize::zeroize(&mut *key);
             0
         }
         Err(e) => {
+            zeroize::Zeroize::zeroize(&mut *key);
             set_last_error(format!("argon2: {e}"));
             -1
         }
@@ -1146,6 +1147,32 @@ mod tests {
         let ret2 = tallow_argon2id_hash(pw.as_ptr(), salt.as_ptr(), salt.len(), out2.as_mut_ptr());
         assert_eq!(ret2, 0);
         assert_eq!(out, out2);
+    }
+
+    #[test]
+    fn test_argon2id_hash_rejects_null_or_short_salt() {
+        let pw = CString::new("password123").unwrap();
+        let mut out = [0u8; 32];
+
+        // Null salt must fail closed
+        assert_eq!(
+            tallow_argon2id_hash(pw.as_ptr(), std::ptr::null(), 16, out.as_mut_ptr()),
+            -1
+        );
+        assert_eq!(out, [0u8; 32]);
+
+        // Salt shorter than 8 bytes must fail closed
+        let short_salt = b"1234567";
+        assert_eq!(
+            tallow_argon2id_hash(
+                pw.as_ptr(),
+                short_salt.as_ptr(),
+                short_salt.len(),
+                out.as_mut_ptr()
+            ),
+            -1
+        );
+        assert_eq!(out, [0u8; 32]);
     }
 
     #[test]

@@ -83,8 +83,9 @@ pub fn tor_chrome_profile() -> StealthProfile {
 /// Returns `true` if the proxy URL looks like a Tor SOCKS proxy.
 ///
 /// Checks for `socks5://` or `socks5h://` schemes pointing to localhost
-/// (`127.0.0.1` or `localhost`) on standard Tor ports 9050-9059
-/// (multi-instance range).
+/// (`127.0.0.1` or `localhost`), with an optional RFC 1929 `user:pass@`
+/// authority prefix, on standard Tor ports 9050-9059 (multi-instance range)
+/// or 9150 (Tor Browser default).
 pub fn is_tor_proxy(proxy: &str) -> bool {
     let lower = proxy.to_lowercase();
 
@@ -97,38 +98,39 @@ pub fn is_tor_proxy(proxy: &str) -> bool {
         return false;
     };
 
+    // Isolate authority (strip any trailing path/query/fragment)
+    let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+
+    // Strip optional RFC 1929 user:pass@ authority prefix
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, after_at)) => after_at,
+        None => authority,
+    };
+
     // Must be localhost
-    let after_host = if let Some(r) = rest.strip_prefix("127.0.0.1:") {
+    let port_str = if let Some(r) = host_port.strip_prefix("127.0.0.1:") {
         r
-    } else if let Some(r) = rest.strip_prefix("localhost:") {
+    } else if let Some(r) = host_port.strip_prefix("localhost:") {
         r
     } else {
         return false;
     };
 
-    // Extract port number (strip any trailing path/query)
-    let port_str = after_host.split(&['/', '?', '#'][..]).next().unwrap_or("");
     if let Ok(port) = port_str.parse::<u16>() {
-        (9050..=9059).contains(&port)
+        (9050..=9059).contains(&port) || port == 9150
     } else {
         false
     }
 }
 
-/// Adjusts an existing `StealthProfile` to match the Tor Browser fingerprint.
+/// Adjusts an existing `StealthProfile` to match the full coherent Tor Browser
+/// (Firefox ESR) fingerprint.
 ///
-/// Overrides user agent, viewport, timezone, locale, hardware concurrency,
-/// WebGL vendor/renderer, and canvas noise seed to match `tor_browser_profile()`.
+/// Replaces all profile fields with `tor_browser_profile()` so no Chrome-era
+/// fields (such as `is_firefox_profile: false` or `vendor: "Google Inc."`)
+/// remain attached to the Firefox user agent.
 pub fn adjust_stealth_for_tor(profile: &mut StealthProfile) {
-    let tor = tor_browser_profile();
-    profile.user_agent = tor.user_agent;
-    profile.viewport = tor.viewport;
-    profile.timezone = tor.timezone;
-    profile.locale = tor.locale;
-    profile.hardware_concurrency = tor.hardware_concurrency;
-    profile.webgl_vendor = tor.webgl_vendor;
-    profile.webgl_renderer = tor.webgl_renderer;
-    profile.canvas_noise_seed = tor.canvas_noise_seed;
+    *profile = tor_browser_profile();
 }
 
 #[cfg(test)]
@@ -169,10 +171,17 @@ mod tests {
         assert!(is_tor_proxy("socks5://127.0.0.1:9052"));
         assert!(is_tor_proxy("socks5h://127.0.0.1:9050"));
         assert!(is_tor_proxy("socks5://localhost:9050"));
+        assert!(is_tor_proxy("socks5h://127.0.0.1:9150"));
+        assert!(is_tor_proxy("socks5://localhost:9150"));
+        // Should strip RFC 1929 user:pass@ authority prefix
+        assert!(is_tor_proxy("socks5://user:pass@127.0.0.1:9050"));
+        assert!(is_tor_proxy("socks5h://user:pass@127.0.0.1:9050"));
+        assert!(is_tor_proxy("socks5://user:pass@localhost:9150"));
 
         // Should reject non-Tor proxies
         assert!(!is_tor_proxy("socks5://127.0.0.1:1080"));
         assert!(!is_tor_proxy("http://proxy.example.com:8080"));
+        assert!(!is_tor_proxy("socks5://user:pass@127.0.0.1:1080"));
     }
 
     #[test]
@@ -180,11 +189,26 @@ mod tests {
         let mut profile = StealthProfile::chrome_windows();
         assert_eq!(profile.viewport, (1920, 1080));
         assert_eq!(profile.timezone, "America/New_York");
+        assert!(!profile.is_firefox_profile);
 
         adjust_stealth_for_tor(&mut profile);
 
+        let expected = tor_browser_profile();
+        assert_eq!(profile.user_agent, expected.user_agent);
+        assert_eq!(profile.platform, expected.platform);
+        assert_eq!(profile.vendor, expected.vendor);
+        assert_eq!(profile.languages, expected.languages);
+        assert_eq!(profile.hardware_concurrency, expected.hardware_concurrency);
+        assert_eq!(profile.device_memory, expected.device_memory);
+        assert_eq!(profile.max_touch_points, expected.max_touch_points);
         assert_eq!(profile.viewport, (1000, 900));
+        assert_eq!(profile.device_scale_factor, expected.device_scale_factor);
+        assert_eq!(profile.webgl_vendor, expected.webgl_vendor);
+        assert_eq!(profile.webgl_renderer, expected.webgl_renderer);
         assert_eq!(profile.timezone, "UTC");
+        assert_eq!(profile.locale, expected.locale);
+        assert!(profile.is_firefox_profile);
+        assert_ne!(profile.canvas_noise_seed, 0);
     }
 
     #[test]

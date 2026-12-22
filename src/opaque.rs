@@ -174,6 +174,36 @@ pub fn login_respond(
     ))
 }
 
+/// Like [`login_respond`], but accepts `None` when the account does not exist.
+/// Passing `None` to `ServerLogin::start` produces a fake, protocol-valid
+/// credential response to avoid leaking account existence (user enumeration).
+pub fn login_respond_opt(
+    setup_hex: &str,
+    record_hex: Option<&str>,
+    request_hex: &str,
+    credential_id: &str,
+) -> Result<(String, String), String> {
+    let setup: ServerSetup<Cs> = dec(setup_hex, "server setup")?;
+    let record: Option<ServerRegistration<Cs>> = match record_hex {
+        Some(hex) => Some(dec(hex, "registration record")?),
+        None => None,
+    };
+    let request: CredentialRequest<Cs> = dec(request_hex, "credential request")?;
+    let start = ServerLogin::start(
+        &mut OsRng,
+        &setup,
+        record,
+        request,
+        credential_id.as_bytes(),
+        ServerLoginParameters::default(),
+    )
+    .map_err(|e| format!("opaque: login respond failed: {e:?}"))?;
+    Ok((
+        enc(&start.message, "credential response")?,
+        enc(&start.state, "server login state")?,
+    ))
+}
+
 pub fn login_finish(
     state_hex: &str,
     password: &str,
@@ -269,5 +299,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn login_respond_opt_none_returns_valid_opaque_response() {
+        let setup = setup_new().expect("setup");
+        let (req, cstate) = login_start("some password").expect("login start");
+        let (resp, _sstate) =
+            login_respond_opt(&setup, None, &req, "nonexistent-user").expect("respond opt none");
+        assert!(!resp.is_empty(), "must return a non-empty credential response");
+        let _parsed: CredentialResponse<Cs> =
+            dec(&resp, "credential response").expect("valid credential response");
+        assert!(
+            login_finish(&cstate, "some password", &resp).is_err(),
+            "unknown account response must not establish a session"
+        );
     }
 }

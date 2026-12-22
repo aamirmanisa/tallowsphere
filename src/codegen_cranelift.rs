@@ -320,7 +320,6 @@ impl CraneliftBackend {
         };
 
         emit_state.emit_block(&mut builder, &fn_decl.body)?;
-        builder.seal_block(entry_block);
         builder.finalize();
 
         Ok(func)
