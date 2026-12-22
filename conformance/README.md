@@ -29,7 +29,7 @@ Each case runs on BOTH planes (`--interpret` and `--require-native`) and must
 agree with its `.json` expectation, so a divergent plane fails instead of
 silently shipping.
 
-Cases: 30 · files: 60 ·
+Cases: 41 · files: 82 ·
 tree sha256: b69ed59dc7c1894dc40ee0339ede80dcbfd1f6e87229bc5b04cbc4db5a6e7766
 
 The digest covers **every file** in `cases/`, computed as

@@ -1,7 +1,8 @@
 // tallow.mesh — deterministic task planning and journal replay
 //
-// The execution plane's published surface. Two functions, both of which run
-// today and both of which are pure with respect to their inputs:
+// The execution plane's published surface. Three functions, all of which run
+// today (`plan` and `replay` are pure with respect to their inputs; `run`
+// executes functions of the calling program on worker threads):
 //
 //   Mesh.plan(tasks, seed)   topological waves, cycles refused by name
 //   Mesh.run(tasks, workers, journal, seed)  execute those tasks

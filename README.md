@@ -14,7 +14,7 @@
 
 <sub><a href="#extraction-in-five-minutes">Extraction</a> &nbsp;·&nbsp; <a href="#install">Install</a> &nbsp;·&nbsp; <a href="#the-language-underneath">The language</a> &nbsp;·&nbsp; <a href="#architecture">Architecture</a> &nbsp;·&nbsp; <a href="#building-from-source">Build</a> &nbsp;·&nbsp; <a href="#hosting-and-deployment">Deploy</a> &nbsp;·&nbsp; <a href="#what-it-does-not-do-yet">Limits</a></sub>
 
-![release 1.6.0](https://img.shields.io/badge/release-1.6.0-E39B3E?style=flat-square&labelColor=171513)
+![release 1.7.3](https://img.shields.io/badge/release-1.7.3-E39B3E?style=flat-square&labelColor=171513)
 ![rust 1.98.1](https://img.shields.io/badge/rust-1.98.1-dea584?style=flat-square&labelColor=171513&logo=rust&logoColor=white)
 ![linux-aarch64](https://img.shields.io/badge/linux--aarch64-published-2F7A53?style=flat-square&labelColor=171513)
 ![extraction local · no egress](https://img.shields.io/badge/extraction-local%20%C2%B7%20no%20egress-E39B3E?style=flat-square&labelColor=171513)
@@ -291,7 +291,7 @@ Operational verbs are documented in [`docs/`](docs/) and in `tallow --help`, whi
 | Standard library | 119 Rust modules behind 92 declared `.tl` modules: text, collections, files, JSON, HTTP, crypto, database, browser, CLI [measured 2026-10-31: `ls src/stdlib/*.rs \| wc -l` = 119; `ls stdlib/*.tl \| wc -l` = 92] | `src/stdlib/`, `stdlib/` |
 | Browser runtime | Chrome over CDP: 139 files / 104,076 lines, 163 device profiles, stealth and CAPTCHA handling [measured 2026-10-31: `find src/browser -type f \| wc -l` = 139; `cat` over the same set \| `wc -l` = 104,076] | `src/browser/` |
 | Toolchain | Build, run, check, fmt, lint, test, doc, repl, lsp, packages, SBOM, signing | `src/main.rs`, `src/cli/` |
-| Fleet crates | Daemon, jobs, admission, registry, mesh, reader, crypto, net, protocol, SVID, locator, advisory, copy engine | `crates/` |
+| Fleet crates | Daemon, jobs, admission, registry, reader, crypto, net, protocol, SVID, locator, advisory, ABI, bindgen, egress | `crates/` |
 
 The engine is 588,930 lines of Rust across 596 files under `src/**/*.rs` [measured 2026-10-31; comments and blank lines included]. The browser runtime is not a side artefact of the extraction tier — it is why the repository carries device profiles, CDP profiles and CAPTCHA handling at all.
 
@@ -301,8 +301,11 @@ Each crate has its own page with setup, API and deployment notes.
 
 | Crate | What it is | README |
 |---|---|---|
+| `tallow-abi` | C ABI version contract shared by cdylibs and bindgen | [read](crates/tallow-abi/README.md) |
+| `tallow-bindgen` | Zero-dependency C (`.h`) and Rust (`.rs`) binding generator for `--emit=header` | [read](crates/tallow-bindgen/README.md) |
 | `tallow-crypto` | PQC, symmetric, hashing, PAKE, ratchets — TCS-1 suite | [read](crates/tallow-crypto/README.md) |
 | `tallow-net` | QUIC, TCP+TLS, mDNS, NAT traversal, relay, Tor/SOCKS | [read](crates/tallow-net/README.md) |
+| `tallow-egress` | Egress plane and benchmarking crate | [read](crates/tallow-egress/README.md) |
 | `tallow-protocol` | Wire format, transfer pipeline, compression, rooms, chat | [read](crates/tallow-protocol/README.md) |
 | `tallow-daemon` | Background service with an HTTP API for sync and jobs | [read](crates/tallow-daemon/README.md) |
 | `tallow-jobs` | `.tl` recipe scheduler with signed run receipts | [read](crates/tallow-jobs/README.md) |
@@ -312,13 +315,12 @@ Each crate has its own page with setup, API and deployment notes.
 | `tallow-reader` | Protected extraction daemon: warm browser pool over HTTP | [read](crates/tallow-reader/README.md) |
 | `tallow-locator` | Lawful egress broker: score, select, fail closed | [read](crates/tallow-locator/README.md) |
 | `tallow-advisory` | Read-only anomaly findings for a human | [read](crates/tallow-advisory/README.md) |
-| `tallow-copy-engine` | Planning and execution engine for file copies | [read](crates/tallow-copy-engine/README.md) |
 
 ## What is in here
 
 ```text
 src/            compiler, interpreter, stdlib, browser runtime, CLI
-crates/         12 workspace crates — daemon, jobs, registry, reader, locator, crypto, net, …
+crates/         14 workspace crates — daemon, jobs, registry, reader, locator, crypto, net, …
 stdlib/         the declared standard-library surface (.tl)
 schemas/        extraction contracts, including the example used above
 conformance/    the corpus this tree must pass on both planes
