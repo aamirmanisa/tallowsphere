@@ -60,20 +60,120 @@ esac
 label="$os-$arch"
 asset="tallow-$label-$VERSION.tar.gz"
 
+# ── Provenance: Sigstore signature / GitHub build attestation ──────────────
+# The .sha256 sidecar is served by the same host as the archive, so it proves
+# the bytes arrived intact, not who built them. release.yml therefore also signs
+# every archive keylessly with cosign (bundle: <asset>.sigstore.json; signer
+# identity = $REPO's release workflow on a v* tag, issued by GitHub Actions
+# OIDC) and records a GitHub build-provenance attestation. This script uses
+# whichever verifier the machine has:
+#
+#   cosign   cosign verify-blob --bundle <asset>.sigstore.json (identity pinned)
+#   gh       gh attestation verify <asset> --repo $REPO (needs 'gh auth login')
+#   neither  a notice, then the sha256 checksum alone (which fails closed)
+#
+# A verifier that is present and rejects the archive, or finds nothing to
+# verify, stops the install (exit 4) — a missing signature is treated like a
+# bad one, so an attacker cannot downgrade the check by deleting the bundle.
+#   TALLOW_VERIFY=auto      default, as above
+#   TALLOW_VERIFY=require   also fail when no verifier is installed
+#   TALLOW_VERIFY=checksum  skip the signature step on purpose (e.g. a release
+#                           published before signed bundles existed)
+TALLOW_VERIFY="${TALLOW_VERIFY:-auto}"
+OIDC_ISSUER="https://token.actions.githubusercontent.com"
+SIGNER_WORKFLOW=".github/workflows/release.yml"
+
+verify_provenance() {   # $1 = archive, $2 = sigstore bundle path ("" if none)
+    local f="$1" bundle="$2" name tried="" repo_re
+    name="$(basename "$f")"
+    case "$TALLOW_VERIFY" in
+        checksum)
+            echo "notice: TALLOW_VERIFY=checksum — signature verification skipped; relying on the sha256 checksum only" >&2
+            return 0 ;;
+        auto|require) ;;
+        *) echo "error: TALLOW_VERIFY must be auto, require or checksum (got '$TALLOW_VERIFY')" >&2; exit 1 ;;
+    esac
+    if command -v cosign >/dev/null 2>&1; then
+        tried="cosign"
+        if [ -n "$bundle" ] && [ -s "$bundle" ]; then
+            repo_re="$(printf '%s' "$REPO" | sed 's/[.]/\\./g')"
+            if cosign verify-blob --bundle "$bundle" \
+                    --certificate-oidc-issuer "$OIDC_ISSUER" \
+                    --certificate-identity-regexp "^https://github\.com/$repo_re/\.github/workflows/release\.yml@refs/tags/v" \
+                    "$f" >"$tmp/cosign.out" 2>&1; then
+                echo "signature ok — cosign verified $name was signed by $REPO's release workflow"
+                return 0
+            fi
+            echo "error: cosign REJECTED the signature on $name — refusing to install" >&2
+            sed 's/^/  /' "$tmp/cosign.out" >&2
+            exit 4
+        fi
+        echo "notice: cosign is installed but no signature bundle ($name.sigstore.json) was published" >&2
+    fi
+    if command -v gh >/dev/null 2>&1 && gh attestation --help >/dev/null 2>&1; then
+        if gh auth status >/dev/null 2>&1; then
+            tried="${tried:+$tried and }gh"
+            if gh attestation verify "$f" --repo "$REPO" \
+                    --signer-workflow "$REPO/$SIGNER_WORKFLOW" >"$tmp/gh.out" 2>&1; then
+                echo "attestation ok — gh verified $name was built by $REPO's release workflow"
+                return 0
+            fi
+            echo "error: gh could not verify a build attestation for $name — refusing to install" >&2
+            sed 's/^/  /' "$tmp/gh.out" >&2
+            echo "  if this release predates attestations, set TALLOW_VERIFY=checksum to install on the checksum alone" >&2
+            exit 4
+        fi
+        echo "notice: gh is installed but not logged in ('gh auth login'), so it cannot fetch attestations" >&2
+    fi
+    if [ -n "$tried" ]; then
+        echo "error: $tried found no signature to verify for $name — refusing to install" >&2
+        echo "  if this release predates signed bundles, set TALLOW_VERIFY=checksum to install on the checksum alone" >&2
+        exit 4
+    fi
+    if [ "$TALLOW_VERIFY" = "require" ]; then
+        echo "error: TALLOW_VERIFY=require but neither cosign nor a logged-in gh is installed — refusing to install" >&2
+        exit 4
+    fi
+    echo "notice: neither cosign nor a logged-in gh CLI is available, so the release signature was NOT checked." >&2
+    echo "  Falling back to the sha256 checksum (fails closed, but is served by the same host as the archive)." >&2
+    echo "  Install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) or run 'gh auth login'" >&2
+    echo "  to verify who built this release." >&2
+    return 0
+}
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 if [ -n "$FROM" ]; then
     src="$FROM"
+    # An archive you fetched yourself is checked when its bundle sits beside it
+    # (or always, with TALLOW_VERIFY=require); otherwise it is installed as given.
+    if [ -f "$FROM" ] && { [ -f "$FROM.sigstore.json" ] || [ "$TALLOW_VERIFY" = "require" ]; }; then
+        verify_provenance "$FROM" "$( [ -f "$FROM.sigstore.json" ] && echo "$FROM.sigstore.json" )"
+    else
+        echo "note: --from archive: provenance not checked (no $FROM.sigstore.json beside it)" >&2
+    fi
 else
     base="${TALLOW_RELEASE_BASE:-https://github.com/$REPO/releases/download/v$VERSION}"
     echo "fetching $base/$asset"
     curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset"
     if curl -fsSL --retry 3 -o "$tmp/$asset.sha256" "$base/$asset.sha256" 2>/dev/null; then
         (cd "$tmp" && sha256sum -c "$asset.sha256")
+    elif [ "${TALLOW_ALLOW_UNVERIFIED:-}" = "1" ]; then
+        echo "warning: no checksum published for $asset — installing unverified bytes (TALLOW_ALLOW_UNVERIFIED=1)" >&2
     else
-        echo "warning: no checksum published for $asset — installing unverified bytes" >&2
+        # Fail closed. release.yml refuses to publish an asset without its
+        # .sha256, so a missing checksum means the download is not what the
+        # release pipeline produced (truncated mirror, wrong base, tampering).
+        echo "error: no checksum published for $asset at $base — refusing to install unverified bytes" >&2
+        echo "  set TALLOW_ALLOW_UNVERIFIED=1 to override, or use --from <archive> you verified yourself" >&2
+        exit 3
     fi
+    bundle=""
+    if curl -fsSL --retry 3 -o "$tmp/$asset.sigstore.json" "$base/$asset.sigstore.json" 2>/dev/null; then
+        bundle="$tmp/$asset.sigstore.json"
+    fi
+    verify_provenance "$tmp/$asset" "$bundle"
     src="$tmp/$asset"
 fi
 

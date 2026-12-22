@@ -143,7 +143,7 @@ There is deliberately no `--password` flag: a secret on the command line is a se
 $ curl -fsSL https://raw.githubusercontent.com/aamirmanisa/tallowsphere/main/install.sh | bash
 ```
 
-The installer resolves the newest release, verifies the checksum, unpacks **both** `tallow` and `libtallow.a`, then compiles and runs a probe program before reporting success:
+The installer resolves the newest release, verifies the checksum **and the release signature** (Sigstore bundle via `cosign`, or the GitHub build attestation via `gh`, whichever is installed; see [Verifying a release](#verifying-a-release)), unpacks **both** `tallow` and `libtallow.a`, then compiles and runs a probe program before reporting success:
 
 ```console
 fetching https://github.com/aamirmanisa/tallowsphere/releases/download/v1.5.8/tallow-linux-aarch64-1.5.8.tar.gz
@@ -158,6 +158,41 @@ probe ok — native compile and run work
 $ curl -fsSL …/install.sh | bash -s -- --prefix /usr/local
 $ curl -fsSL …/install.sh | bash -s -- --version <version>
 $ ./install.sh --from ./tallow-linux-aarch64-<version>.tar.gz    # air-gapped
+```
+
+### Verifying a release
+
+1. **Checksum.** `<asset>.sha256` must exist and match. A missing checksum stops
+   the install (exit 3; `TALLOW_ALLOW_UNVERIFIED=1` overrides).
+2. **Signature / provenance.** The checksum is served by the same host as the
+   archive, so it proves integrity, not origin. Every release archive is also
+   signed keylessly with Sigstore in `aamirmanisa/tallowsphere`'s
+   `release.yml` (`<asset>.sigstore.json`) and carries a GitHub build-provenance
+   attestation. `install.sh` uses whichever verifier the machine has:
+
+   | available | check | on failure |
+   |---|---|---|
+   | `cosign` | `cosign verify-blob --bundle <asset>.sigstore.json`, issuer `https://token.actions.githubusercontent.com`, identity `https://github.com/aamirmanisa/tallowsphere/.github/workflows/release.yml@refs/tags/v*` | exit 4, nothing installed |
+   | `gh` (logged in) | `gh attestation verify <asset> --repo aamirmanisa/tallowsphere --signer-workflow aamirmanisa/tallowsphere/.github/workflows/release.yml` | exit 4, nothing installed |
+   | neither | a notice; the checksum alone decides | — |
+
+   A verifier that is present but finds **no** signature fails closed as well,
+   so deleting the bundle cannot downgrade the check. `TALLOW_VERIFY=require`
+   also fails when no verifier is installed; `TALLOW_VERIFY=checksum` skips the
+   signature step on purpose (needed with cosign for releases up to v1.7.3, which
+   predate the bundle; `gh` verifies those through their attestation).
+
+   For `--from <archive>`, the signature is checked when `<archive>.sigstore.json`
+   sits beside it (or always with `TALLOW_VERIFY=require`).
+
+By hand:
+
+```console
+$ cosign verify-blob --bundle tallow-linux-x86_64-<v>.tar.gz.sigstore.json \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-identity-regexp '^https://github\.com/aamirmanisa/tallowsphere/\.github/workflows/release\.yml@refs/tags/v' \
+    tallow-linux-x86_64-<v>.tar.gz
+$ gh attestation verify tallow-linux-x86_64-<v>.tar.gz --repo aamirmanisa/tallowsphere
 ```
 
 ### What the machine needs
