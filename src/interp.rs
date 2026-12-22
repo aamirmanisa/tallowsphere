@@ -56849,13 +56849,18 @@ fn main() {
     fn test_phase62_signed_manifest() {
         let (_, output) = run(r#"
 fn main() {
-    let manifest = SignedManifest.create("[\"file.txt\"]", "alice")
+    let kp = crypto.generate_keypair("ed25519")
+    let manifest = SignedManifest.create("[\"file.txt\"]", "alice", kp.private_key)
     print(manifest.signed)
     print(manifest.sender)
-    print(manifest.signature.len == 64)
-    let verify = SignedManifest.verify(manifest.manifest, manifest.signature, "alice")
+    print(manifest.signature.len == 128)
+    let verify = SignedManifest.verify(manifest.manifest, manifest.signature, "alice", kp.public_key)
     print(verify.valid)
     print(verify.signature_match)
+    let forged = SignedManifest.create("[\"file.txt\"]", "alice")
+    print(forged.signed)
+    let fv = SignedManifest.verify(forged.manifest, forged.signature, "alice", kp.public_key)
+    print(fv.valid)
 }
 "#);
         assert_eq!(output[0], "true");
@@ -56863,6 +56868,8 @@ fn main() {
         assert_eq!(output[2], "true");
         assert_eq!(output[3], "true");
         assert_eq!(output[4], "true");
+        assert_eq!(output[5], "false");
+        assert_eq!(output[6], "false");
     }
 
     #[test]

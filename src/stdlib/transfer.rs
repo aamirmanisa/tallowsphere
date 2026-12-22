@@ -174,7 +174,7 @@ pub fn dispatch_method(object: &Value, method: &str, args: Vec<Value>) -> Option
             "Checkpoint" => match method { "delete" => { let tid = gsf(fields, "transfer_id").map(|v| v.as_string()).unwrap_or_default(); Some(checkpoint_delete(&[Value::String(tid)])) }, _ => None },
             "BandwidthLimit" => match method { "throttle" => Some(bandwidth_throttle(&a)), _ => None },
             // Phase 62
-            "SignedManifest" => match method { "verify" => { let m = gsf(fields, "manifest").map(|v| v.as_string()).unwrap_or_default(); let s = gsf(fields, "signature").map(|v| v.as_string()).unwrap_or_default(); let sid = gsf(fields, "sender").map(|v| v.as_string()).unwrap_or_default(); Some(verify_manifest(&[Value::String(m), Value::String(s), Value::String(sid)])) }, _ => None },
+            "SignedManifest" => match method { "verify" => { let m = gsf(fields, "manifest").map(|v| v.as_string()).unwrap_or_default(); let s = gsf(fields, "signature").map(|v| v.as_string()).unwrap_or_default(); let sid = gsf(fields, "sender").map(|v| v.as_string()).unwrap_or_default(); let pk = a.get(1).map(|v| v.as_string()).unwrap_or_default(); Some(verify_manifest(&[Value::String(m), Value::String(s), Value::String(sid), Value::String(pk)])) }, _ => None },
             "ExpiringTransfer" => match method { "check" => Some(transfer_check_expiry(&a)), _ => None },
             // Phase 63
             "KeyRotation" => match method { "check" => Some(key_rotation_check(&a)), "rotate" => { let kid = gsf(fields, "key_id").map(|v| v.as_string()).unwrap_or_default(); let ver = gsf(fields, "key_version").map(|v| v.as_string()).unwrap_or_default(); Some(key_rotate(&[Value::String(kid), Value::String(ver)])) }, _ => None },
@@ -1831,27 +1831,66 @@ static AUDIT_LOG: LazyLock<Mutex<Vec<AuditEntry>>> = LazyLock::new(|| Mutex::new
 
 // ── 1. Signed Transfer Manifest (Non-Repudiation) ──────────────────────────
 
-/// Create a cryptographically signed transfer manifest.
-/// Provides non-repudiation: proof that sender sent this exact set of files.
+/// Domain-separation prefix for manifest signatures and checksums.
+const MANIFEST_SIG_CONTEXT: &[u8] = b"tallow.transfer.manifest.v2\0";
+
+/// Create a transfer manifest.
+///
+/// With an Ed25519 private key (hex, 32-byte seed) as the third argument the
+/// manifest is signed: signed is true, scheme is "ed25519" and public_key
+/// carries the signer's verifying key. Without a key the manifest only
+/// carries a BLAKE3 checksum: signed is false and anyone can recompute it,
+/// so it gives integrity against accidents, never non-repudiation.
+///
+/// The previous version "signed" with a BLAKE3 hash keyed by hash(sender_id),
+/// so anyone who knew the public sender id could forge a manifest that
+/// verified, and the sender id was spliced into the JSON unescaped.
 fn signed_manifest(args: &[Value]) -> StdlibResult {
     let files_json = get_string_arg(args, 0).ok_or("signed_manifest: files list required")?;
     let sender_id = get_string_arg(args, 1).unwrap_or_else(|| "anonymous".to_string());
+    let signing_key_hex = get_string_arg(args, 2).unwrap_or_default();
+
+    let files: serde_json::Value = serde_json::from_str(&files_json)
+        .map_err(|e| format!("signed_manifest: files list must be JSON: {e}"))?;
 
     let epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let timestamp = crate::stdlib::time::epoch_secs_to_iso(epoch as i64);
 
-    // Build manifest content
-    let manifest_content = format!(
-        "{{\"sender\":\"{}\",\"timestamp\":\"{}\",\"files\":{},\"version\":\"1.0\"}}",
-        sender_id, timestamp, files_json
-    );
+    // serde_json escapes every string, so a crafted sender id cannot add or
+    // override manifest fields.
+    let manifest_content = serde_json::json!({
+        "sender": sender_id,
+        "timestamp": timestamp,
+        "files": files,
+        "version": "2.0",
+    })
+    .to_string();
 
-    // Sign with BLAKE3 keyed hash (sender_id as key context)
-    let signature = blake3::keyed_hash(
-        blake3::hash(sender_id.as_bytes()).as_bytes(),
-        manifest_content.as_bytes()
-    ).to_hex().to_string();
+    let (signature, signed, scheme, public_key) = if signing_key_hex.is_empty() {
+        (manifest_checksum(&manifest_content), false, "blake3-checksum", String::new())
+    } else {
+        use ed25519_dalek::{Signer, SigningKey};
+        use zeroize::Zeroize;
+        let mut key_bytes = super::crypto::hex_decode(signing_key_hex.trim())
+            .map_err(|e| format!("signed_manifest: signing key: {e}"))?;
+        if key_bytes.len() != 32 {
+            key_bytes.zeroize();
+            return Err("signed_manifest: Ed25519 signing key must be 32 bytes (64 hex chars)".into());
+        }
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&key_bytes);
+        key_bytes.zeroize();
+        let sk = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        let sig = sk.sign(&manifest_signing_input(&manifest_content));
+        (
+            super::crypto::hex_encode(&sig.to_bytes()),
+            true,
+            "ed25519",
+            super::crypto::hex_encode(sk.verifying_key().as_bytes()),
+        )
+    };
 
     Ok(Value::Struct {
         name: "SignedManifest".to_string(),
@@ -1860,30 +1899,75 @@ fn signed_manifest(args: &[Value]) -> StdlibResult {
             ("signature".to_string(), Value::String(signature)),
             ("sender".to_string(), Value::String(sender_id)),
             ("timestamp".to_string(), Value::String(timestamp)),
-            ("signed".to_string(), Value::Bool(true)),
+            ("signed".to_string(), Value::Bool(signed)),
+            ("scheme".to_string(), Value::String(scheme.to_string())),
+            ("public_key".to_string(), Value::String(public_key)),
         ],
     })
 }
 
-/// Verify a signed manifest.
+fn manifest_signing_input(manifest: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(MANIFEST_SIG_CONTEXT.len() + manifest.len());
+    v.extend_from_slice(MANIFEST_SIG_CONTEXT);
+    v.extend_from_slice(manifest.as_bytes());
+    v
+}
+
+fn manifest_checksum(manifest: &str) -> String {
+    blake3::hash(&manifest_signing_input(manifest)).to_hex().to_string()
+}
+
+/// Verify a manifest.
+///
+/// With the sender's Ed25519 public key (hex) as the fourth argument the
+/// signature is checked with verify_strict, and valid is true only when the
+/// signature holds and the manifest names sender_id as its sender. Without a
+/// public key only the unkeyed checksum can be checked: integrity reports
+/// that, authenticated is false and valid is false, because an
+/// unauthenticated manifest proves nothing about who sent it.
 fn verify_manifest(args: &[Value]) -> StdlibResult {
     let manifest_content = get_string_arg(args, 0).ok_or("verify_manifest: manifest content required")?;
     let signature = get_string_arg(args, 1).ok_or("verify_manifest: signature required")?;
     let sender_id = get_string_arg(args, 2).ok_or("verify_manifest: sender_id required")?;
+    let public_key_hex = get_string_arg(args, 3).unwrap_or_default();
 
-    let expected = blake3::keyed_hash(
-        blake3::hash(sender_id.as_bytes()).as_bytes(),
-        manifest_content.as_bytes()
-    ).to_hex().to_string();
+    let sender_matches = serde_json::from_str::<serde_json::Value>(&manifest_content)
+        .ok()
+        .and_then(|v| v.get("sender").and_then(|s| s.as_str()).map(|s| s == sender_id))
+        .unwrap_or(false);
 
-    let valid = signature == expected;
+    let (integrity, authenticated) = if public_key_hex.is_empty() {
+        let expected = blake3::hash(&manifest_signing_input(&manifest_content));
+        // blake3::Hash equality is constant time.
+        let ok = blake3::Hash::from_hex(signature.trim()).map(|h| h == expected).unwrap_or(false);
+        (ok, false)
+    } else {
+        use ed25519_dalek::{Signature, VerifyingKey};
+        let pk = super::crypto::hex_decode(public_key_hex.trim())
+            .map_err(|e| format!("verify_manifest: public key: {e}"))?;
+        let pk: [u8; 32] = pk.as_slice().try_into()
+            .map_err(|_| "verify_manifest: Ed25519 public key must be 32 bytes".to_string())?;
+        let vk = VerifyingKey::from_bytes(&pk)
+            .map_err(|e| format!("verify_manifest: invalid Ed25519 public key: {e}"))?;
+        let ok = super::crypto::hex_decode(signature.trim())
+            .ok()
+            .and_then(|b| <[u8; 64]>::try_from(b.as_slice()).ok())
+            .map(|b| vk.verify_strict(&manifest_signing_input(&manifest_content), &Signature::from_bytes(&b)).is_ok())
+            .unwrap_or(false);
+        (ok, true)
+    };
+
+    let valid = authenticated && integrity && sender_matches;
 
     Ok(Value::Struct {
         name: "ManifestVerification".to_string(),
         fields: vec![
             ("valid".to_string(), Value::Bool(valid)),
             ("sender".to_string(), Value::String(sender_id)),
-            ("signature_match".to_string(), Value::Bool(valid)),
+            ("signature_match".to_string(), Value::Bool(integrity)),
+            ("integrity".to_string(), Value::Bool(integrity)),
+            ("authenticated".to_string(), Value::Bool(authenticated)),
+            ("sender_match".to_string(), Value::Bool(sender_matches)),
         ],
     })
 }
@@ -5497,47 +5581,108 @@ mod tests {
     // Phase 62: Tests
     // ══════════════════════════════════════════════════════════════════
 
+    fn manifest_fields(v: &Value) -> Vec<(String, Value)> {
+        match v { Value::Struct { fields, .. } => fields.clone(), _ => panic!("expected struct") }
+    }
+
+    fn manifest_test_keypair() -> (String, String) {
+        let kp = super::super::crypto::dispatch("generate_keypair", vec![Value::String("ed25519".into())])
+            .unwrap().unwrap();
+        let f = manifest_fields(&kp);
+        (gsf(&f, "private_key").unwrap().as_string(), gsf(&f, "public_key").unwrap().as_string())
+    }
+
+    fn verify_with(m: &str, s: &str, sender: &str, pk: &str) -> Vec<(String, Value)> {
+        manifest_fields(&verify_manifest(&[
+            Value::String(m.into()), Value::String(s.into()),
+            Value::String(sender.into()), Value::String(pk.into()),
+        ]).unwrap())
+    }
+
     #[test]
     fn test_signed_manifest_create() {
         let files = r#"["file_a.txt","file_b.txt"]"#;
-        let result = signed_manifest(&[Value::String(files.into()), Value::String("alice".into())]).unwrap();
+        let (sk, pk) = manifest_test_keypair();
+        let result = signed_manifest(&[Value::String(files.into()), Value::String("alice".into()), Value::String(sk)]).unwrap();
         if let Value::Struct { name, fields } = &result {
             assert_eq!(name, "SignedManifest");
-            assert!(gsf(fields, "signed").unwrap().as_string() == "true");
+            assert_eq!(gsf(fields, "signed").unwrap().as_string(), "true");
+            assert_eq!(gsf(fields, "scheme").unwrap().as_string(), "ed25519");
+            assert_eq!(gsf(fields, "public_key").unwrap().as_string(), pk);
             assert_eq!(gsf(fields, "sender").unwrap().as_string(), "alice");
-            assert!(!gsf(fields, "signature").unwrap().as_string().is_empty());
+            assert_eq!(gsf(fields, "signature").unwrap().as_string().len(), 128);
             assert!(gsf(fields, "manifest").unwrap().as_string().contains("alice"));
         } else { panic!("expected SignedManifest struct"); }
     }
 
     #[test]
     fn test_signed_manifest_verify_valid() {
-        let files = r#"["test.txt"]"#;
-        let manifest = signed_manifest(&[Value::String(files.into()), Value::String("bob".into())]).unwrap();
-        if let Value::Struct { fields, .. } = &manifest {
-            let m = gsf(fields, "manifest").unwrap().as_string();
-            let s = gsf(fields, "signature").unwrap().as_string();
-            let result = verify_manifest(&[Value::String(m), Value::String(s), Value::String("bob".into())]).unwrap();
-            if let Value::Struct { fields: vf, .. } = &result {
-                assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "true");
-                assert_eq!(gsf(&vf, "signature_match").unwrap().as_string(), "true");
-            } else { panic!("expected ManifestVerification struct"); }
-        } else { panic!(); }
+        let (sk, pk) = manifest_test_keypair();
+        let manifest = signed_manifest(&[Value::String(r#"["test.txt"]"#.into()), Value::String("bob".into()), Value::String(sk)]).unwrap();
+        let f = manifest_fields(&manifest);
+        let m = gsf(&f, "manifest").unwrap().as_string();
+        let s = gsf(&f, "signature").unwrap().as_string();
+        let vf = verify_with(&m, &s, "bob", &pk);
+        assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "true");
+        assert_eq!(gsf(&vf, "authenticated").unwrap().as_string(), "true");
+        assert_eq!(gsf(&vf, "signature_match").unwrap().as_string(), "true");
     }
 
     #[test]
     fn test_signed_manifest_verify_tampered() {
-        let files = r#"["test.txt"]"#;
-        let manifest = signed_manifest(&[Value::String(files.into()), Value::String("bob".into())]).unwrap();
-        if let Value::Struct { fields, .. } = &manifest {
-            let mut m = gsf(fields, "manifest").unwrap().as_string();
-            m.push_str("TAMPERED");
-            let s = gsf(fields, "signature").unwrap().as_string();
-            let result = verify_manifest(&[Value::String(m), Value::String(s), Value::String("bob".into())]).unwrap();
-            if let Value::Struct { fields: vf, .. } = &result {
-                assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "false");
-            } else { panic!(); }
-        } else { panic!(); }
+        let (sk, pk) = manifest_test_keypair();
+        let manifest = signed_manifest(&[Value::String(r#"["test.txt"]"#.into()), Value::String("bob".into()), Value::String(sk)]).unwrap();
+        let f = manifest_fields(&manifest);
+        let m = gsf(&f, "manifest").unwrap().as_string().replace("test.txt", "evil.txt");
+        let s = gsf(&f, "signature").unwrap().as_string();
+        let vf = verify_with(&m, &s, "bob", &pk);
+        assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "false");
+    }
+
+    /// Regression: the old scheme keyed BLAKE3 with hash(sender_id), so anyone
+    /// who knew the sender id could mint a manifest that verified as valid.
+    #[test]
+    fn test_manifest_forged_with_only_the_sender_id_is_not_valid() {
+        let forged = signed_manifest(&[Value::String(r#"["malware.exe"]"#.into()), Value::String("alice".into())]).unwrap();
+        let f = manifest_fields(&forged);
+        assert_eq!(gsf(&f, "signed").unwrap().as_string(), "false");
+        let m = gsf(&f, "manifest").unwrap().as_string();
+        let s = gsf(&f, "signature").unwrap().as_string();
+        // Checksum-only verification reports integrity but never validity.
+        let vf = verify_with(&m, &s, "alice", "");
+        assert_eq!(gsf(&vf, "integrity").unwrap().as_string(), "true");
+        assert_eq!(gsf(&vf, "authenticated").unwrap().as_string(), "false");
+        assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "false");
+        // Against Alice's real key, the forged manifest fails.
+        let (_, alice_pk) = manifest_test_keypair();
+        let vf = verify_with(&m, &s, "alice", &alice_pk);
+        assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "false");
+        // A manifest signed by Mallory's key does not verify under Alice's key.
+        let (mallory_sk, _) = manifest_test_keypair();
+        let mf = manifest_fields(&signed_manifest(&[Value::String(r#"["malware.exe"]"#.into()), Value::String("alice".into()), Value::String(mallory_sk)]).unwrap());
+        let vf = verify_with(&gsf(&mf, "manifest").unwrap().as_string(), &gsf(&mf, "signature").unwrap().as_string(), "alice", &alice_pk);
+        assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "false");
+    }
+
+    #[test]
+    fn test_manifest_sender_id_cannot_inject_json_fields() {
+        let (sk, pk) = manifest_test_keypair();
+        let evil = r#"bob","files":["x"],"sender":"alice"#;
+        let f = manifest_fields(&signed_manifest(&[Value::String(r#"["a"]"#.into()), Value::String(evil.into()), Value::String(sk)]).unwrap());
+        let m = gsf(&f, "manifest").unwrap().as_string();
+        let parsed: serde_json::Value = serde_json::from_str(&m).unwrap();
+        assert_eq!(parsed["sender"], evil);
+        assert_eq!(parsed["files"], serde_json::json!(["a"]));
+        let vf = verify_with(&m, &gsf(&f, "signature").unwrap().as_string(), "alice", &pk);
+        assert_eq!(gsf(&vf, "sender_match").unwrap().as_string(), "false");
+        assert_eq!(gsf(&vf, "valid").unwrap().as_string(), "false");
+    }
+
+    #[test]
+    fn test_manifest_rejects_non_json_files_and_bad_keys() {
+        assert!(signed_manifest(&[Value::String("not json".into()), Value::String("a".into())]).is_err());
+        assert!(signed_manifest(&[Value::String("[]".into()), Value::String("a".into()), Value::String("abcd".into())]).is_err());
+        assert!(verify_manifest(&[Value::String("{}".into()), Value::String("00".into()), Value::String("a".into()), Value::String("zz".into())]).is_err());
     }
 
     #[test]
