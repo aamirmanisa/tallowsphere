@@ -186,6 +186,201 @@ const STEALTH_LAUNCH_FLAGS: [&str; 23] = [
 /// switch, or the earlier list is silently dropped.
 pub const DISABLE_SITE_ISOLATION_FLAG: &str = "--disable-features=IsolateOrigins,site-per-process";
 
+/// Chrome's switch that turns its renderer sandbox off. **Tallow does not pass it
+/// by default.** It is added only when [`chrome_sandbox_decision`] says the sandbox
+/// can't work on this host, or when you opt in explicitly, and either way a
+/// warning is logged.
+///
+/// Security cost: without the sandbox, a renderer exploit on a hostile page runs
+/// with the full rights of the account running the browser (files, SSH keys,
+/// cloud credentials, the local network) instead of inside Chrome's
+/// seccomp-bpf + namespace jail. Stock Chrome always runs sandboxed.
+pub const NO_SANDBOX_FLAG: &str = "--no-sandbox";
+
+/// Explicit control over [`NO_SANDBOX_FLAG`]: `1`/`true`/`yes`/`on` forces it on
+/// (with a warning); `0`/`false`/`no`/`off` forces the sandbox on even where
+/// detection thinks it can't work (Chrome will then refuse to start rather than
+/// run unsandboxed). Unset: auto-detect.
+pub const NO_SANDBOX_ENV: &str = "TALLOW_CHROME_NO_SANDBOX";
+
+/// What the host looks like, as far as Chrome's sandbox cares. Gathered by
+/// [`SandboxHost::detect`]; kept as plain data so the decision is unit-testable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxHost {
+    /// Effective uid 0. Chrome refuses to start its sandbox as root
+    /// ("Running as root without --no-sandbox is not supported").
+    pub is_root: bool,
+    /// An unprivileged process can create a user namespace (Chrome's
+    /// namespace sandbox). False in Docker's default seccomp profile, with
+    /// `kernel.unprivileged_userns_clone=0`, `user.max_user_namespaces=0`, or
+    /// Ubuntu's `apparmor_restrict_unprivileged_userns=1`.
+    pub user_namespaces: bool,
+    /// A root-owned setuid `chrome-sandbox` helper sits next to the browser (or at
+    /// `CHROME_DEVEL_SANDBOX`), which works without user namespaces.
+    pub suid_helper: bool,
+    /// Value of [`NO_SANDBOX_ENV`], if set.
+    pub env: Option<String>,
+    /// The caller already put `--no-sandbox` in `BrowserConfig::args`.
+    pub caller_arg: bool,
+}
+
+/// Whether to launch Chrome with [`NO_SANDBOX_FLAG`], and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxDecision {
+    /// Sandbox on: no `--no-sandbox`.
+    Enabled,
+    /// Sandbox off, for this reason (logged as a warning at launch).
+    Disabled(String),
+}
+
+/// The one rule for Chrome's sandbox. In order:
+/// 1. the caller passed `--no-sandbox` in `BrowserConfig::args` → off (their choice; warned);
+/// 2. [`NO_SANDBOX_ENV`] truthy → off; falsy → on, skipping detection;
+/// 3. running as root → off (Chrome can't sandbox as root);
+/// 4. no user namespaces and no setuid helper → off (e.g. a container without
+///    userns);
+/// 5. otherwise → **on**.
+pub fn chrome_sandbox_decision(host: &SandboxHost) -> SandboxDecision {
+    use SandboxDecision::*;
+    if host.caller_arg {
+        return Disabled("--no-sandbox was passed in BrowserConfig.args".into());
+    }
+    match host.env.as_deref().map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) if matches!(v.as_str(), "1" | "true" | "yes" | "on") => {
+            return Disabled(format!("{NO_SANDBOX_ENV}={v} (explicit opt-in)"));
+        }
+        Some(v) if matches!(v.as_str(), "0" | "false" | "no" | "off") => return Enabled,
+        _ => {}
+    }
+    if host.is_root {
+        return Disabled("running as root (uid 0): Chrome cannot start its sandbox as root".into());
+    }
+    if !host.user_namespaces && !host.suid_helper {
+        return Disabled(
+            "unprivileged user namespaces are unavailable (container seccomp or kernel/AppArmor policy) and there is no setuid chrome-sandbox helper".into(),
+        );
+    }
+    Enabled
+}
+
+impl SandboxHost {
+    /// Inspect this host for `chrome_path` launched with `args`.
+    pub fn detect(chrome_path: &std::path::Path, args: &[String]) -> Self {
+        SandboxHost {
+            is_root: effective_uid_is_root(),
+            user_namespaces: user_namespaces_available(),
+            suid_helper: suid_sandbox_helper(chrome_path),
+            env: std::env::var(NO_SANDBOX_ENV).ok(),
+            caller_arg: args.iter().any(|a| a == NO_SANDBOX_FLAG),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn effective_uid_is_root() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+#[cfg(not(unix))]
+fn effective_uid_is_root() -> bool {
+    false
+}
+
+/// Can an unprivileged process here create a user namespace? Linux only (other
+/// platforms' Chrome sandboxes don't use them, so report true). Sysctls that
+/// switch it off are read first; then a forked child really tries
+/// `unshare(CLONE_NEWUSER)`, which is what Docker's default seccomp profile
+/// blocks. Cached for the life of the process.
+pub fn user_namespaces_available() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(probe_user_namespaces)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_user_namespaces() -> bool {
+    let read = |p: &str| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string());
+    if read("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0")
+        || read("/proc/sys/user/max_user_namespaces").as_deref() == Some("0")
+        || read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1")
+    {
+        return false;
+    }
+    // SAFETY: the child only makes raw syscalls (unshare, _exit), with no
+    // allocation or locks, so forking a multi-threaded process is sound here.
+    unsafe {
+        let pid = libc::fork();
+        if pid < 0 {
+            return false;
+        }
+        if pid == 0 {
+            let rc = libc::unshare(libc::CLONE_NEWUSER);
+            libc::_exit(if rc == 0 { 0 } else { 1 });
+        }
+        let mut status: libc::c_int = 0;
+        loop {
+            let r = libc::waitpid(pid, &mut status, 0);
+            if r == pid {
+                break;
+            }
+            if r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return false;
+            }
+        }
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn probe_user_namespaces() -> bool {
+    true
+}
+
+/// A root-owned, setuid `chrome-sandbox` next to the browser binary, or at
+/// `CHROME_DEVEL_SANDBOX`.
+#[cfg(unix)]
+fn suid_sandbox_helper(chrome_path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let resolved = std::fs::canonicalize(chrome_path).unwrap_or_else(|_| chrome_path.to_path_buf());
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = std::env::var_os("CHROME_DEVEL_SANDBOX") {
+        candidates.push(PathBuf::from(p));
+    }
+    if let Some(dir) = resolved.parent() {
+        candidates.push(dir.join("chrome-sandbox"));
+    }
+    candidates.iter().any(|c| {
+        std::fs::metadata(c)
+            .map(|m| m.uid() == 0 && m.mode() & 0o4000 != 0)
+            .unwrap_or(false)
+    })
+}
+#[cfg(not(unix))]
+fn suid_sandbox_helper(_chrome_path: &std::path::Path) -> bool {
+    false
+}
+
+/// Log the decision; print it once per distinct reason (a scraper launching
+/// hundreds of browsers shouldn't print hundreds of copies).
+fn warn_sandbox_disabled(reason: &str) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let first = SEEN
+        .lock()
+        .map(|mut s| {
+            if s.iter().any(|r| r == reason) {
+                false
+            } else {
+                s.push(reason.to_string());
+                true
+            }
+        })
+        .unwrap_or(true);
+    tracing::warn!(reason, "launching Chrome with --no-sandbox");
+    if first {
+        eprintln!(
+            "[tallow] warning: launching Chrome with --no-sandbox ({reason}). The renderer sandbox is OFF: a compromised page runs with this account's full rights. Run as a non-root user with user namespaces (or Chrome's setuid chrome-sandbox helper) to keep it on; {NO_SANDBOX_ENV}=0 forces it on."
+        );
+    }
+}
+
 impl BrowserConfig {
     /// Performance-optimized Chrome flags for headless scraping.
     ///
@@ -440,10 +635,23 @@ impl BrowserProcess {
             cmd.arg(format!("--remote-debugging-port={port}"));
         }
 
+        // Chrome's renderer sandbox stays ON unless it truly can't work here
+        // (root, or no user namespaces and no setuid helper) or the caller opts
+        // out; see NO_SANDBOX_FLAG. A caller's own --no-sandbox in config.args
+        // is passed through below, not duplicated here.
+        match chrome_sandbox_decision(&SandboxHost::detect(&config.chrome_path, &config.args)) {
+            SandboxDecision::Enabled => {}
+            SandboxDecision::Disabled(reason) => {
+                warn_sandbox_disabled(&reason);
+                if !config.args.iter().any(|a| a == NO_SANDBOX_FLAG) {
+                    cmd.arg(NO_SANDBOX_FLAG);
+                }
+            }
+        }
+
         // Headless mode
         if config.headless {
             cmd.arg("--headless=new");
-            cmd.arg("--no-sandbox");
             cmd.arg("--disable-gpu");
             cmd.arg("--window-size=1920,1080");
         } else {
@@ -457,7 +665,6 @@ impl BrowserProcess {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 cmd.arg("--ozone-platform=wayland");
             }
-            cmd.arg("--no-sandbox");
             cmd.arg("--disable-gpu");
             cmd.arg("--window-size=1920,1080");
             cmd.arg("--window-position=0,0");
@@ -2432,6 +2639,93 @@ mod tests {
         }
         let _ = std::fs::remove_file(&argv_file);
         let _ = std::fs::remove_file(&script);
+    }
+
+    fn host() -> SandboxHost {
+        SandboxHost { is_root: false, user_namespaces: true, suid_helper: false, env: None, caller_arg: false }
+    }
+
+    #[test]
+    fn chrome_sandbox_is_on_unless_it_truly_cannot_work() {
+        use SandboxDecision::*;
+        assert_eq!(chrome_sandbox_decision(&host()), Enabled, "an ordinary user with userns keeps the sandbox");
+        let d = |h: SandboxHost| chrome_sandbox_decision(&h);
+        assert!(matches!(d(SandboxHost { is_root: true, ..host() }), Disabled(r) if r.contains("root")));
+        assert!(matches!(
+            d(SandboxHost { user_namespaces: false, ..host() }),
+            Disabled(r) if r.contains("user namespaces")
+        ));
+        assert_eq!(
+            d(SandboxHost { user_namespaces: false, suid_helper: true, ..host() }),
+            Enabled,
+            "the setuid chrome-sandbox helper works without user namespaces"
+        );
+        // explicit opt-in / force
+        for v in ["1", "true", "YES", " on "] {
+            assert!(matches!(d(SandboxHost { env: Some(v.into()), ..host() }), Disabled(r) if r.contains(NO_SANDBOX_ENV)), "{v}");
+        }
+        for v in ["0", "false", "no", "OFF"] {
+            assert_eq!(d(SandboxHost { env: Some(v.into()), is_root: true, user_namespaces: false, ..host() }), Enabled, "{v} forces it on");
+        }
+        assert_eq!(d(SandboxHost { env: Some("maybe".into()), ..host() }), Enabled, "an unknown value falls through to detection");
+        assert!(matches!(d(SandboxHost { caller_arg: true, ..host() }), Disabled(r) if r.contains("BrowserConfig.args")));
+    }
+
+    #[test]
+    fn no_preset_disables_the_chrome_sandbox() {
+        let mut all: Vec<String> = STEALTH_LAUNCH_FLAGS.iter().map(|s| s.to_string()).collect();
+        all.extend(BrowserConfig::performance_flags());
+        all.extend(BrowserConfig::max_performance_flags());
+        all.extend(BrowserConfig::default().args);
+        assert!(!all.iter().any(|f| f == NO_SANDBOX_FLAG), "a preset passes --no-sandbox");
+    }
+
+    #[cfg(unix)]
+    fn launch_argv(tag: &str, args: Vec<String>) -> (String, PathBuf) {
+        let argv_file = std::env::temp_dir().join(format!("tallow-sandbox-argv-{tag}-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&argv_file);
+        let script = fake_chrome(&argv_file);
+        let config = BrowserConfig {
+            chrome_path: script.clone(),
+            headless: true,
+            args,
+            timeout: Duration::from_secs(2),
+            ..BrowserConfig::default()
+        };
+        let mut proc = BrowserProcess::launch(&config).ok();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let argv = loop {
+            if let Ok(text) = std::fs::read_to_string(&argv_file) {
+                if !text.trim().is_empty() {
+                    break text;
+                }
+            }
+            assert!(Instant::now() < deadline, "fake chrome never wrote argv");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if let Some(p) = proc.as_mut() {
+            p.kill();
+        }
+        let _ = std::fs::remove_file(&argv_file);
+        (argv, script)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_passes_no_sandbox_only_when_the_decision_says_so() {
+        let (argv, script) = launch_argv("auto", vec![]);
+        let decision = chrome_sandbox_decision(&SandboxHost::detect(&script, &[]));
+        let _ = std::fs::remove_file(&script);
+        let n = argv.split_whitespace().filter(|f| *f == NO_SANDBOX_FLAG).count();
+        eprintln!("sandbox decision on this host: {decision:?}");
+        match decision {
+            SandboxDecision::Enabled => assert_eq!(n, 0, "sandbox should be on here: {argv}"),
+            SandboxDecision::Disabled(_) => assert_eq!(n, 1, "sandbox off here, flag expected once: {argv}"),
+        }
+        // A caller's own --no-sandbox is passed through exactly once.
+        let (argv, script) = launch_argv("caller", vec![NO_SANDBOX_FLAG.to_string()]);
+        let _ = std::fs::remove_file(&script);
+        assert_eq!(argv.split_whitespace().filter(|f| *f == NO_SANDBOX_FLAG).count(), 1, "{argv}");
     }
 
     #[test]
