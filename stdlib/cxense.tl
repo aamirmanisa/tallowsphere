@@ -1,5 +1,15 @@
 // tallow.cxense — Cxense-metered paywall bypass.
 //
+// LEGAL WARNING: the solving / bypass functions in this module are OFF by
+// default and print a warning when used. Circumventing CAPTCHAs, bot
+// protection or paywalls may violate site terms, the DMCA anti-circumvention
+// provisions (Reddit v. SerpApi, July 2026) and the CFAA; you are responsible.
+// Opt in with TALLOW_ALLOW_CIRCUMVENTION=1, `tallow run --allow-circumvention`
+// or legal.allow_circumvention("I accept responsibility").
+// See docs/compliance/circumvention.md.
+// Gated: get_article, get_with_referrer, reset_meter. Not gated: extract_jsonld,
+// referrer_map.
+//
 // Cxense (Piano) meters news paywalls client-side: the full article IS in the
 // served HTML but Cxense JS (cdn.cxense.com) gates it with a CSS overlay after a
 // free-article quota. Bypass = reset meter cookies + whitelisted referrer +

@@ -1,5 +1,6 @@
 pub mod abi_header;
 pub mod export_pass;
+pub mod circumvention_pass;
 pub mod access_class;
 pub mod ach_matrix;
 pub mod agent_comm;

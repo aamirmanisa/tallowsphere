@@ -165,6 +165,16 @@ pub mod advisory;
 /// is known but failed, or `None` if the module/function is not recognized
 /// (allowing the caller to fall through to other dispatch mechanisms).
 pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<StdlibResult> {
+    // CAPTCHA-solving / bot-challenge / paywall-bypass calls are opt-in and
+    // print a legal warning when used (src/browser/compliance.rs).
+    if let Some(kind) = crate::browser::compliance::classify_stdlib_call(module, function) {
+        if let Err(refusal) = crate::browser::compliance::require_circumvention_opt_in(
+            kind,
+            &format!("{module}.{function}"),
+        ) {
+            return Some(Err(refusal));
+        }
+    }
     match module {
         "algos" => algos::dispatch(function, args),
         "browser" => browser::dispatch(function, args),

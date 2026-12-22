@@ -1,25 +1,22 @@
-//! Standard library: `tallow.wordpress` — WordPress membership paywall bypass.
+//! Standard library: `tallow.wordpress` — WordPress public-content reader.
 //!
-//! WordPress powers 43% of the web. Membership plugins (MemberPress, RCP,
-//! Paid Memberships Pro, WooCommerce Memberships) gate content at the PHP
-//! template level — but the REST API at /wp-json/wp/v2/posts often serves
-//! full content because plugin authors forget to filter REST responses.
+//! **Not a circumvention surface; no opt-in.** Every function here reads what a
+//! WordPress site serves to any anonymous client: the REST API
+//! (`/wp-json/wp/v2/posts`), RSS feeds (`/feed/`), sitemaps
+//! (`/wp-sitemap.xml`) and page HTML for plugin detection. Requests identify as
+//! Tallow ([`USER_AGENT`]); they used to claim to be Googlebot to get past
+//! crawler allow-lists, which was removed with the circumvention narrowing (see
+//! `docs/compliance/circumvention.md`). Content a membership plugin forgot to
+//! filter from the REST API or feed may still be content the site owner meant to
+//! charge for; respect the site's terms (every request still goes through the
+//! deny-by-default egress scope check).
 //!
-//! ## Architecture (researched Aug 2026)
+//! ## Endpoints
 //!
-//! - **REST API**: /wp-json/wp/v2/posts — often leaks protected content
-//! - **RSS Feeds**: /feed/ — may contain full text even for gated posts
-//! - **Sitemaps**: /wp-sitemap.xml — enumerates all URLs including protected
-//! - **JSON-LD**: schema.org structured data in page source
-//! - **Plugins**: MemberPress, RCP, PMPro, WooCommerce Memberships
-//!
-//! ## Bypass Vectors
-//!
-//! 1. **REST API leak** — primary vector. Many plugins don't filter /wp-json
-//! 2. **RSS feed extraction** — /feed/ often has full content
-//! 3. **Googlebot UA** — some hosts whitelist crawlers for SEO
-//! 4. **Sitemap enumeration** — discover all post URLs + metadata
-//! 5. **JSON-LD extraction** — structured data in <script type="ld+json">
+//! - **REST API**: /wp-json/wp/v2/posts
+//! - **RSS Feeds**: /feed/
+//! - **Sitemaps**: /wp-sitemap.xml
+//! - **Plugins**: MemberPress, RCP, PMPro, WooCommerce Memberships (detection only)
 
 use super::StdlibResult;
 use crate::interp::Value;
@@ -30,6 +27,10 @@ use std::time::Duration;
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     crate::runtime::egress_http::agent_with_timeouts(Some(Duration::from_secs(60)), Some(Duration::from_secs(30)))
 });
+
+/// Every function name `dispatch` answers (the circumvention classification
+/// test in `browser::compliance` checks each one is classified on purpose).
+pub const FUNCTIONS: &[&str] = &["discover", "get_posts", "get_post", "get_rss", "detect_plugins", "get_sitemap"];
 
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
@@ -56,6 +57,10 @@ fn arg_str_opt(args: &[Value], i: usize) -> Option<String> {
     args.get(i).map(|v| v.as_string()).filter(|s| !s.is_empty())
 }
 
+/// Honest identification for every request this module makes.
+pub const USER_AGENT: &str =
+    concat!("Tallow/", env!("CARGO_PKG_VERSION"), " (+https://github.com/aamirmanisa/tallowsphere)");
+
 fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
     // Deny-by-default egress, and FATAL: a refusal here must not be an Err the
     // caller can discard. `wp_discover` and friends are written `if let Ok(json) =
@@ -67,7 +72,7 @@ fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
         std::process::exit(1);
     }
     let resp = AGENT.get(url)
-        .header("User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+        .header("User-Agent", USER_AGENT)
         .call().map_err(|e| format!("GET {url}: {e}"))?;
     let body = resp.into_body().read_to_string()
         .map_err(|e| format!("Body read: {e}"))?;
@@ -85,7 +90,7 @@ fn http_get_text(url: &str) -> Result<String, String> {
         std::process::exit(1);
     }
     let resp = AGENT.get(url)
-        .header("User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+        .header("User-Agent", USER_AGENT)
         .call().map_err(|e| format!("GET {url}: {e}"))?;
     resp.into_body().read_to_string().map_err(|e| format!("Body: {e}"))
 }
@@ -210,8 +215,7 @@ fn wp_discover(args: Vec<Value>) -> StdlibResult {
 
 /// wordpress.get_posts(url: str, per_page?: int, page?: int) -> Array
 ///
-/// Extract posts via WordPress REST API. This is the PRIMARY bypass
-/// vector — many membership plugins don't filter REST responses.
+/// Extract posts via the public WordPress REST API.
 fn wp_get_posts(args: Vec<Value>) -> StdlibResult {
     let base = arg_str(&args, 0, "get_posts")?;
     let per_page = args.get(1).and_then(|v| if let Value::Int(n) = v { Some(*n as u32) } else { None }).unwrap_or(20);

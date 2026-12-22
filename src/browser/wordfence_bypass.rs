@@ -1,5 +1,14 @@
 //! Wordfence JS challenge bypass for Tallow.
 //!
+//! **Off by default; legal warning.** The solving / bypass entry points here are
+//! gated by `crate::browser::compliance::require_circumvention_opt_in`: refused
+//! until the run opts in (`TALLOW_ALLOW_CIRCUMVENTION=1`, `tallow run
+//! --allow-circumvention`, or `legal.allow_circumvention("I accept responsibility")`),
+//! and a warning is printed when they run. Circumventing CAPTCHAs, bot protection
+//! or paywalls may violate site terms, the DMCA anti-circumvention provisions
+//! (Reddit v. SerpApi, July 2026) and the CFAA; the user is responsible. See
+//! `docs/compliance/circumvention.md`.
+//!
 //! Detects Wordfence "One moment, please..." JS challenge pages and
 //! automates bypass via CDP JavaScript execution. Wordfence uses a
 //! cookie-based challenge — once solved, the cookie persists for the session.
@@ -42,6 +51,11 @@ pub async fn is_wordfence_challenge(page: &Page) -> Result<bool, BrowserError> {
 /// 3. If still on challenge page, evaluates the challenge script manually
 /// 4. Waits for the redirect and returns the final page URL
 pub async fn bypass_wordfence_challenge(page: &Page) -> Result<String, BrowserError> {
+    super::compliance::require_circumvention_opt_in(
+        super::compliance::Circumvention::BotChallengeBypass,
+        "wordfence_bypass::bypass_wordfence_challenge",
+    )
+    .map_err(BrowserError::ActionFailed)?;
     // Wait a moment for auto-redirect (some browsers execute JS automatically).
     // P1 C3: jittered cadence wait — a constant 2 s is a timing fingerprint.
     super::cadence::sleep(2000, 0.35).await;
@@ -81,7 +95,7 @@ pub async fn bypass_wordfence_challenge(page: &Page) -> Result<String, BrowserEr
         })()
     "#;
 
-    let result = page.evaluate_expression(bypass_js).await?;
+    let _ = page.evaluate_expression(bypass_js).await?;
 
     // Wait for redirect (Wordfence typically redirects within 1-3 seconds).
     // P1 C3: jittered poll cadence.
@@ -109,6 +123,11 @@ pub async fn bypass_wordfence_challenge(page: &Page) -> Result<String, BrowserEr
 /// This is the primary entry point — call this instead of `page.navigate()`
 /// for sites protected by Wordfence.
 pub async fn navigate_bypass_wordfence(page: &Page, url: &str) -> Result<String, BrowserError> {
+    super::compliance::require_circumvention_opt_in(
+        super::compliance::Circumvention::BotChallengeBypass,
+        "wordfence_bypass::navigate_bypass_wordfence",
+    )
+    .map_err(BrowserError::ActionFailed)?;
     // Navigate with 8-second soft timeout — Wordfence pages never fire DOMContentLoaded
     page.navigate_timed(url, 8).await?;
 

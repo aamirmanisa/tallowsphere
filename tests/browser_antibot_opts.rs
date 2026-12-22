@@ -73,6 +73,8 @@ fn run(flag: &str, source: &str) -> (bool, String, String) {
         .arg(flag)
         .arg(&path)
         .env("TALLOW_ALLOW_DIRECT", "1")
+        // resolve_antibot is a gated circumvention surface (docs/compliance/circumvention.md).
+        .env("TALLOW_ALLOW_CIRCUMVENTION", "1")
         .output()
         .expect("run tallow");
     let _ = std::fs::remove_file(&path);

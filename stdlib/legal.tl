@@ -52,6 +52,17 @@ struct AuditEntry {
     tallow_version:      String,
 }
 
+/// Opt this run in to CAPTCHA-solving, bot-protection-bypass and paywall-bypass
+/// functions (refused by default). The statement must be exactly
+/// "I accept responsibility". Prints and returns the legal warning:
+/// circumventing CAPTCHAs, bot protection or paywalls may violate site terms,
+/// the DMCA anti-circumvention provisions (Reddit v. SerpApi, July 2026) and the
+/// CFAA; you are responsible. See docs/compliance/circumvention.md.
+native fn allow_circumvention(statement: String) -> Result<String>
+
+/// Whether the circumvention functions are enabled for this run.
+native fn circumvention_allowed() -> Bool
+
 /// Write audit entry to the JSONL audit log (TALLOW_LEGAL_DIR/audit_log.jsonl)
 // native: appends one JSON object per line, returns Ok(())
 native fn log_audit(entry: AuditEntry) -> Result<()>

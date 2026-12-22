@@ -318,6 +318,13 @@ struct AuthenticatedResponse {
 }
 
 // ── Wordfence Bypass ──
+// page_bypass_wordfence / page_navigate_bypass_wordfence (and resolve_antibot)
+// are OFF by default and print a warning when used. Circumventing CAPTCHAs, bot
+// protection or paywalls may violate site terms, the DMCA anti-circumvention
+// provisions (Reddit v. SerpApi, July 2026) and the CFAA; you are responsible.
+// Opt in with TALLOW_ALLOW_CIRCUMVENTION=1, `tallow run --allow-circumvention`
+// or legal.allow_circumvention("I accept responsibility").
+// See docs/compliance/circumvention.md.
 
 /// Check if the current page is a Wordfence JS challenge page ("One moment, please...").
 // Runtime: checks document.title for "One moment, please..."

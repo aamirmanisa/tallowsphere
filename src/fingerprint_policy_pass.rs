@@ -408,7 +408,8 @@ fn reachable_from(
 
 // ── Generic AST walkers (mirrors the sibling passes; every ExprKind covered) ─
 
-fn walk_block<F: FnMut(&Expr)>(block: &Block, f: &mut F) {
+/// Shared with `circumvention_pass` (same pre-order walk, every ExprKind).
+pub(crate) fn walk_block<F: FnMut(&Expr)>(block: &Block, f: &mut F) {
     for stmt in &block.stmts {
         walk_stmt(stmt, f);
     }
