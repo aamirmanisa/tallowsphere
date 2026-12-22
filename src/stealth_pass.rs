@@ -197,12 +197,14 @@ impl<'a> StealthPass<'a> {
         }
 
         // ── E0164: Inconsistent profile configuration (warning) ──────────
-        // A mobile profile (.mobile_android / .mobile_ios) emulates a physical device and
-        // depends on the full standard evasion bundle to mask that environment. Selecting
-        // `.minimal` or `.custom` evasions on a mobile profile strips the mobile
-        // anti-detection the profile relies on, producing an internally inconsistent
-        // configuration (the profile claims a mobile device but the evasion set is
-        // desktop-oriented). Desktop profiles are exempt.
+        // A mobile profile (.mobile_android / .mobile_ios) configures mobile
+        // browser characteristics (UA, touch, viewport, navigator) that expect
+        // the full standard bundle (`.all`) to remain internally consistent.
+        // Selecting `.minimal` or `.custom` omits those defaults, which can
+        // produce a mismatched profile configuration unless the caller
+        // configures the remaining fields explicitly. Remains a warning because
+        // `.minimal`/`.custom` may be intentional for custom setups. Desktop
+        // profiles are exempt.
         if let Some(ref profile) = info.profile {
             if (profile == "mobile_android" || profile == "mobile_ios")
                 && matches!(info.evasions.as_deref(), Some("minimal") | Some("custom"))
@@ -211,17 +213,17 @@ impl<'a> StealthPass<'a> {
                 self.diags.warning(
                     "E0164",
                     format!(
-                        "@stealth on `{}` uses mobile profile `{}` with evasions: .{} — mobile \
-                         profiles require the full evasion bundle (.all) to avoid leaking the mobile \
-                         environment",
-                        f.name, profile, evasions
+                        "@stealth on `{}` uses mobile profile `.{}` with evasions: .{} — mobile \
+                         profiles are only guaranteed to be internally consistent with evasions: .all; \
+                         .{} omits standard mobile profile settings",
+                        f.name, profile, evasions, evasions
                     ),
                     info.span,
                 );
                 if let Some(last) = self.diags.items.last_mut() {
                     last.help = Some(
-                        "set evasions: .all on mobile profiles so the standard mobile anti-detection \
-                         bundle (UA, touch, viewport, navigator) is applied"
+                        "use evasions: .all on mobile profiles for a consistent set of mobile \
+                         settings (UA, touch, viewport, navigator), or verify custom settings manually"
                             .to_string(),
                     );
                 }

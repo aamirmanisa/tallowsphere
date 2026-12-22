@@ -428,11 +428,11 @@ impl<'a> EmitState<'a> {
                 builder.ins().return_(&[ret_val]);
                 Ok(())
             }
-            StmtKind::Bail(expr) => {
-                let val = self.emit_expr(builder, expr)?;
-                builder.ins().return_(&[val]);
-                Ok(())
-            }
+            StmtKind::Bail(_) => Err(
+                "`bail` statement is not yet implemented in Cranelift backend \
+                 (Result<T> values are not represented)"
+                    .to_string(),
+            ),
             StmtKind::Break { label, value } => {
                 if value.is_some() {
                     return Err(
@@ -816,14 +816,15 @@ impl<'a> EmitState<'a> {
             ExprKind::Closure { .. } => Err(
                 "closures not yet implemented".to_string(),
             ),
-            ExprKind::Bail(inner) => self.emit_expr(builder, inner),
-            ExprKind::Try(_)
+            ExprKind::Bail(_)
+            | ExprKind::Try(_)
             | ExprKind::Await(_)
             | ExprKind::IfLet { .. }
             | ExprKind::DotIdent(_)
             | ExprKind::Interpolation(_)
             | ExprKind::Spawn { .. }
-            | ExprKind::Select { .. } => Err(format!(
+            | ExprKind::Select { .. }
+            | ExprKind::Loop { .. } => Err(format!(
                 "expression kind {:?} not yet implemented",
                 expr.kind
             )),
@@ -1457,6 +1458,45 @@ mod tests {
         assert!(
             res.is_err(),
             "array literal should fail compilation, got Ok: {res:?}"
+        );
+    }
+
+    #[test]
+    fn test_bail_stmt_fails_loudly() {
+        // The parser currently desugars `bail x` to `return Err(x)`, so construct
+        // a `StmtKind::Bail` node directly to verify Cranelift refuses it loudly
+        // instead of returning a raw Ok-shaped value.
+        let source = r#"
+            fn main() -> i64 {
+                return 42
+            }
+        "#;
+        let (mut program, env) = parse_and_check(source).expect("parse/typeck");
+        let mut replaced = false;
+        for item in &mut program.items {
+            if let Item::Fn(fn_decl) = item {
+                if let Some(stmt) = fn_decl.body.stmts.first_mut() {
+                    if let StmtKind::Return(Some(expr)) = std::mem::replace(
+                        &mut stmt.kind,
+                        StmtKind::Return(None),
+                    ) {
+                        stmt.kind = StmtKind::Bail(expr);
+                        replaced = true;
+                    }
+                }
+            }
+        }
+        assert!(replaced, "expected to replace `return 42` with `StmtKind::Bail`");
+        let mut backend = CraneliftBackend::new().expect("cranelift backend");
+        let res = backend.compile_program(&program, &env);
+        assert!(
+            res.is_err(),
+            "StmtKind::Bail should fail compilation, got Ok: {res:?}"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("bail"),
+            "expected error mentioning `bail`, got: {err}"
         );
     }
 

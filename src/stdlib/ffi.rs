@@ -71,7 +71,15 @@ fn manifest_path() -> Option<String> {
     };
     if slot.is_none() {
         // First-use capture for embedders that never called `capture_manifest`.
-        *slot = Some(std::env::var("TALLOW_FFI_MANIFEST").ok().filter(|s| !s.is_empty()));
+        let val = std::env::var("TALLOW_FFI_MANIFEST").ok().filter(|s| !s.is_empty());
+        if val.is_some() {
+            tracing::warn!(
+                "ffi: TALLOW_FFI_MANIFEST captured lazily on first use; \
+                 embedders should call stdlib::ffi::capture_manifest() at startup \
+                 before any script code runs"
+            );
+        }
+        *slot = Some(val);
     }
     slot.as_ref().and_then(|o| o.clone())
 }
@@ -231,6 +239,20 @@ fn as_str(v: &Value, name: &str) -> Result<String, String> {
 /// an `i64`. Mixed signatures are the common case for a Rust `cdylib`
 /// (`hash(ptr, len) -> i64`, `count(ptr) -> i64`); the argument list is read
 /// from the manifest, so the call site never guesses which is which.
+///
+/// # Fixed-arity ABI assumption
+///
+/// Regardless of the manifest's declared arity `N` (`0 <= N <= 8`), this
+/// function transmutes the resolved symbol to the fixed-arity signature
+/// `unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64` and
+/// passes zero in unused slots `N..8`. This assumes the target platform's
+/// `extern "C"` calling convention tolerates extra integer-register/stack
+/// arguments ignored by the callee (e.g. non-variadic SysV AMD64 / AAPCS64
+/// where the caller cleans up stack slots), and that `*const c_char` has the
+/// same register-passing representation as `i64`. It is **not** guaranteed
+/// sound for variadic C functions, 32-bit targets where pointers and `i64`
+/// differ in width, or calling conventions with callee-cleaned stacks (such as
+/// `stdcall`).
 pub fn call_i64(lib: &str, name: &str, args: &[Value]) -> Result<i64, String> {
     let loaded = load(lib)?;
     let decl = loaded
@@ -283,6 +305,17 @@ pub fn call_i64(lib: &str, name: &str, args: &[Value]) -> Result<i64, String> {
 
 /// `ffi.call_str(lib, name, arg) -> str` — call a symbol declared
 /// `str->str` and copy the returned C string into a Tallow `String`.
+///
+/// # Ownership and lifetime contract
+///
+/// The caller copies the bytes into a newly allocated Rust `String` and **does
+/// not free** the returned pointer (there is no paired allocator/free symbol in
+/// this ABI). Therefore, the foreign library must return either `NULL` (mapped
+/// to an error) or a valid, NUL-terminated pointer backed by static storage, an
+/// arena, or memory intentionally leaked/owned by the library that remains
+/// readable and unmodified for at least the duration of the `CStr::from_ptr`
+/// read. Returning a pointer to a stack local or a buffer freed before return
+/// is undefined behaviour.
 pub fn call_str(lib: &str, name: &str, arg: &Value) -> Result<String, String> {
     let loaded = load(lib)?;
     let decl = loaded

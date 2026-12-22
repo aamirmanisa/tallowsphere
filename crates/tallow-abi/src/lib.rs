@@ -82,8 +82,14 @@ pub mod status {
     pub const PRIVACY_QUALIFIED: i32 = -3;
     /// A handle was null, already released, or of the wrong kind.
     pub const INVALID_HANDLE: i32 = -4;
-    /// The callee panicked or hit an internal invariant; the message is in the
-    /// out-buffer when one was supplied and non-null.
+    /// The callee hit a recoverable internal invariant failure (or, in debug /
+    /// unwind builds where a `catch_unwind` guard is active, caught a panic);
+    /// the message is in the out-buffer when one was supplied and non-null.
+    ///
+    /// Note: `[profile.release]` (and `max`, which inherits from it) sets
+    /// `panic = "abort"`, so panics in release builds abort the process rather
+    /// than unwinding to return this status code. Callers must only expect
+    /// `INTERNAL` for recoverable internal invariant failures in release builds.
     pub const INTERNAL: i32 = -5;
     /// The called function does not exist in this build (a symbol the header
     /// declares but the library omitted).

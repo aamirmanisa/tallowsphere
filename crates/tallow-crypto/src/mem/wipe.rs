@@ -22,8 +22,12 @@ use crate::error::Result;
 ///
 /// # Platform Support
 ///
-/// - **Unix**: Uses `setrlimit(RLIMIT_CORE, 0)`
-/// - **Windows**: Currently a no-op (core dumps not typical on Windows)
+/// - **Unix**: Uses `setrlimit(RLIMIT_CORE, 0)` and returns `Err` if the syscall fails.
+/// - **Non-Unix** (including Windows): Currently a best-effort **no-op** returning
+///   `Ok(())`. Unlike [`lock_memory`], which fails closed when page locking is
+///   unimplemented, this function returns `Ok(())` so `tallow_crypto::init()`
+///   remains callable on non-Unix builds. It does **not** suppress Windows
+///   Error Reporting / minidumps or other non-Unix crash-dump mechanisms.
 #[allow(unsafe_code)]
 pub fn prevent_core_dumps() -> Result<()> {
     #[cfg(unix)]
@@ -43,10 +47,12 @@ pub fn prevent_core_dumps() -> Result<()> {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        // Windows doesn't typically generate core dumps in the Unix sense
-        // No action needed
+        // Deliberate best-effort no-op so `tallow_crypto::init()` stays callable
+        // on non-Unix targets. This does NOT suppress Windows WER/minidumps or
+        // other non-Unix crash dumps; see the doc comment above and contrast
+        // with `lock_memory`, which fails closed.
     }
 
     Ok(())

@@ -300,6 +300,7 @@ pub fn type_tag(value: &Value) -> u8 {
         Value::Break { .. } => 25,
         Value::Continue { .. } => 26,
         Value::Channel(_) => 27,
+        Value::Module(_) => 28,
     }
 }
 
@@ -1386,6 +1387,7 @@ mod tests {
             },
             Stmt {
                 kind: StmtKind::While {
+                    label: None,
                     condition: Expr::new(ExprKind::BoolLit(true), crate::lexer::Span::new(0, 0)),
                     body: crate::ast::Block {
                         stmts: vec![],

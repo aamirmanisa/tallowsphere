@@ -22,9 +22,10 @@
 //! two different profiles ever touch the same state store.
 //!
 //! The runtime helpers in this module ([`assert_campaign_isolation`],
-//! [`env_guard`]) are the activation-time enforcement layer that the static
-//! pass cannot express; they belong here so the compile-time identity model
-//! and the runtime tenant model live in one module.
+//! [`env_guard`]) live here so the compile-time identity model and runtime
+//! tenant/environment checks share one module: [`assert_campaign_isolation`]
+//! rejects cross-campaign state sharing, while [`env_guard`] is a
+//! non-adversarial misconfiguration guard over local environment descriptors.
 
 use std::collections::HashMap;
 
@@ -307,12 +308,11 @@ impl<'a> OpsecPass<'a> {
     }
 }
 
-// ── Runtime compartmentation & environment-conditioned activation ────────────
+// ── Runtime compartmentation & environment misconfiguration guard ─────────────
 //
-// These are the activation-time counterparts to the compile-time `OpsecPass`.
-// They live here so the static identity model (E0900) and the runtime tenant /
-// environment model share one module. They are pure Rust and require no pass
-// plumbing.
+// These runtime helpers live alongside the compile-time `OpsecPass` so the
+// static identity model (E0900) and the runtime tenant / environment checks
+// share one module. They are pure Rust and require no pass plumbing.
 
 /// Observed environment descriptors used by [`env_guard`] (G8 §5).
 #[derive(Debug, Clone, Default)]
@@ -324,7 +324,7 @@ pub struct ObservedEnv {
     pub host_fingerprint: Option<String>,
 }
 
-/// Sample the observed environment.
+/// Sample the observed local environment from unattested sources.
 ///
 /// - Host fingerprint: first non-empty line of `/etc/hostname`, else `$HOSTNAME`.
 /// - Geo: currently sourced from the `TALLOW_GEO` env var, which a proxy
@@ -332,6 +332,10 @@ pub struct ObservedEnv {
 ///   (the actual `geoip` lookup lives in the egress/proxy path; this helper
 ///   only reads the resolved value so callers stay dependency-free). A future
 ///   `geo` crate could be wired here behind a feature flag.
+///
+/// Both values are unattested and trivially controllable by the host or process
+/// environment, so this helper is suitable only for non-adversarial sanity
+/// checks and misconfiguration detection.
 pub fn observe_env() -> ObservedEnv {
     let host_fingerprint = std::fs::read_to_string("/etc/hostname")
         .ok()
@@ -344,23 +348,28 @@ pub fn observe_env() -> ObservedEnv {
     ObservedEnv { geo, host_fingerprint }
 }
 
-/// Stuxnet-style environment-conditioned activation / anti-misdelivery gate.
+/// Non-adversarial environment misconfiguration guard.
 ///
-/// Aborts (returns `Err`) unless the *observed* environment matches the
-/// required one. If a requirement is `Some` and the observed value is missing
-/// or mismatched, activation is refused — the unit of work must not proceed to
-/// touch the network or any state store. This is the runtime half of the
-/// `@env_guard(geo:[...], host_fingerprint:[...])` idea from G8 §5: Tallow can
-/// *choose* an exit geo, and this lets it *refuse to run* when its own observed
-/// environment doesn't match — the canonical anti-analysis / anti-misdelivery
-/// control (a build compiled for "US-Texas-Houston" / host `ops-us-01` simply
-/// won't activate on a different host or through a non-US exit).
+/// Fails fast (returns `Err`) unless the locally observed environment from
+/// [`observe_env`] matches the expected values. If a requirement is `Some` and
+/// the observed value is missing or mismatched, startup is aborted before the
+/// caller proceeds to touch the network or a state store. This implements the
+/// runtime check for the `@env_guard(geo:[...], host_fingerprint:[...])` idea
+/// from G8 §5 so a job configured for a specific host or exit geo (e.g.,
+/// `"US"` / host `ops-us-01`) fails early when deployed onto the wrong host or
+/// with the wrong egress setting.
+///
+/// # Limitations
+/// Because [`observe_env`] reads unattested `/etc/hostname` / `$HOSTNAME` and
+/// the `TALLOW_GEO` environment variable, this is **not** an anti-analysis
+/// control, cryptographic attestation, or adversarial security boundary. It
+/// guards strictly against accidental misconfiguration or misdeployment.
 ///
 /// # Usage
 /// ```no_run
 /// // At the top of a campaign entry point:
 /// tallow::opsec_pass::env_guard(Some("US"), Some("ops-us-01"))
-///     .expect("refusing to activate: environment mismatch");
+///     .expect("aborting: environment configuration mismatch");
 /// ```
 pub fn env_guard(
     required_geo: Option<&str>,
@@ -377,7 +386,7 @@ pub fn env_guard(
         if !ok {
             return Err(format!(
                 "env_guard: geo mismatch — required '{rg}', observed {:?}; \
-                 refusing to activate (anti-misdelivery)",
+                 aborting due to environment misconfiguration (non-adversarial guard)",
                 observed.geo
             ));
         }
@@ -388,7 +397,7 @@ pub fn env_guard(
         if !ok {
             return Err(format!(
                 "env_guard: host fingerprint mismatch — required '{rh}', observed {:?}; \
-                 refusing to activate",
+                 aborting due to environment misconfiguration (non-adversarial guard)",
                 observed.host_fingerprint
             ));
         }
