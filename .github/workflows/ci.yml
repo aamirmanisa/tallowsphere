@@ -62,6 +62,14 @@ on:
   # without a push-triggered run — still has a way to be verified on main.
   workflow_dispatch:
 
+# Least privilege for the workflow GITHUB_TOKEN. Without a top-level block every
+# job inherits the repository default, which can be read/write on all scopes.
+# No job in this file writes to the repository, issues, PRs or check runs
+# (security-audit runs `cargo audit` itself and reads its exit status), so
+# read-only contents is enough for every job. Grant more at job level only.
+permissions:
+  contents: read
+
 # Two pushes to the same ref used to queue two full 12-job runs, so the wall
 # time you waited for was twice what the tree needed. A superseded run has no
 # value once the next commit exists; cancellation on PRs only, so a push to main
