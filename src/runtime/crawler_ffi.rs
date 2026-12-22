@@ -46,8 +46,16 @@ pub const CRAWLER_INT_FIELDS: usize = 4;
 ///
 /// A null out-parameter is a codegen bug and is refused rather than written
 /// through.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_crawler_from_links(
+pub unsafe extern "C" fn tallow_crawler_from_links(
     seed_url: *const c_char,
     has_max_depth: i32,
     max_depth: i64,
@@ -117,8 +125,16 @@ pub extern "C" fn tallow_crawler_from_links(
 /// which is a valid "nothing found" rather than an invented URL), writing the echoed
 /// `sitemap_url` and the constant `strategy` through out-params and the four integers into
 /// `out_fields`. Null on refusal, with `tallow_last_error` set and nothing written.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_crawler_from_sitemap(
+pub unsafe extern "C" fn tallow_crawler_from_sitemap(
     sitemap_url: *const c_char,
     out_sitemap_url: *mut *mut c_char,
     out_strategy: *mut *mut c_char,
@@ -259,14 +275,14 @@ mod tests {
         let mut sitemap: *mut c_char = std::ptr::null_mut();
         let mut strategy: *mut c_char = std::ptr::null_mut();
         let mut slots = [0i64; CRAWLER_INT_FIELDS];
-        let ptr = tallow_crawler_from_links(
+        let ptr = unsafe { tallow_crawler_from_links(
             c.as_ptr(),
             depth.is_some() as i32,
             depth.unwrap_or(0),
             &mut sitemap,
             &mut strategy,
             slots.as_mut_ptr(),
-        );
+        ) };
         if ptr.is_null() {
             return Err(last_error());
         }
@@ -319,25 +335,25 @@ mod tests {
         let mut strategy: *mut c_char = std::ptr::null_mut();
         let mut slots = [0i64; CRAWLER_INT_FIELDS];
         assert!(
-            tallow_crawler_from_links(
+            unsafe { tallow_crawler_from_links(
                 c.as_ptr(),
                 0,
                 0,
                 std::ptr::null_mut(),
                 &mut strategy,
                 slots.as_mut_ptr(),
-            )
+            ) }
             .is_null()
         );
         assert!(
-            tallow_crawler_from_links(
+            unsafe { tallow_crawler_from_links(
                 c.as_ptr(),
                 0,
                 0,
                 &mut strategy,
                 &mut strategy,
                 std::ptr::null_mut(),
-            )
+            ) }
             .is_null()
         );
     }

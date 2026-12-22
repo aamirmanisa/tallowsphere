@@ -72,16 +72,30 @@ pub fn mask_value(s: &str) -> String {
     "*".repeat(s.chars().count())
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_redact_privacy(src: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_redact_privacy(src: *const c_char) -> *mut c_char {
     match input(src) {
         Some(s) => into_c(redact_value(&s)),
         None => into_c("***".to_string()),
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mask_privacy(src: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_mask_privacy(src: *const c_char) -> *mut c_char {
     match input(src) {
         Some(s) => into_c(mask_value(&s)),
         None => into_c("****".to_string()),

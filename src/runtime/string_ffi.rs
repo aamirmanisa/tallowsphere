@@ -29,7 +29,7 @@ pub const PARSE_FLOAT: i32 = 2;
 /// `s` must be a NUL-terminated string and `out` must point to a writable `i64`
 /// for the duration of the call. Both come from generated IR (`alloca`).
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_str_parse_i64(s: *const c_char, out: *mut i64) -> i32 {
+pub unsafe extern "C" fn tallow_str_parse_i64(s: *const c_char, out: *mut i64) -> i32 {
     let Some(text) = (unsafe { cstr_to_str(s) }) else {
         return PARSE_NOT_A_NUMBER;
     };
@@ -60,7 +60,7 @@ mod tests {
     fn parse(text: &str) -> (i32, i64) {
         let c = CString::new(text).unwrap();
         let mut out: i64 = -999;
-        let rc = tallow_str_parse_i64(c.as_ptr(), &mut out);
+        let rc = unsafe { tallow_str_parse_i64(c.as_ptr(), &mut out) };
         (rc, out)
     }
 

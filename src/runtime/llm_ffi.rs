@@ -71,8 +71,16 @@ fn own(value: String) -> *mut c_char {
 /// `llm.complete(provider, model, prompt, max_tokens = 1024) -> Completion`
 ///
 /// Returns null on failure with the reason in `tallow_llm_last_error()`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_llm_complete(
+pub unsafe extern "C" fn tallow_llm_complete(
     provider: *const c_char,
     model: *const c_char,
     prompt: *const c_char,
@@ -178,8 +186,16 @@ pub struct ModelInfoRaw {
 /// The array has the same shape `Transfer.chunk` returns — `[count][ptr…]` of
 /// heap records — so `models[0].id` and `.len` work through the ordinary array
 /// path instead of needing a second representation.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_llm_models(provider: *const c_char) -> *mut std::ffi::c_void {
+pub unsafe extern "C" fn tallow_llm_models(provider: *const c_char) -> *mut std::ffi::c_void {
     use crate::interp::Value;
 
     let provider = take_cstr(provider);
@@ -242,8 +258,16 @@ pub struct VerifyReportRaw {
 /// Resolves credentials and lists models — the check an operator runs after
 /// entering a key. Returns null on failure with the redacted reason in
 /// `tallow_llm_last_error()`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_llm_verify(provider: *const c_char) -> *mut VerifyReportRaw {
+pub unsafe extern "C" fn tallow_llm_verify(provider: *const c_char) -> *mut VerifyReportRaw {
     use crate::interp::Value;
 
     let provider = take_cstr(provider);

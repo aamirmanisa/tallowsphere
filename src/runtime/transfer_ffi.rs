@@ -12,8 +12,16 @@ use super::{cstr_to_str, set_last_error, string_to_cstr};
 
 /// BLAKE3-hash the contents of a file at `path`.
 /// Returns hex-encoded hash string. Caller must free with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_file_hash(path: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_file_hash(path: *const c_char) -> *mut c_char {
     let p = match unsafe { cstr_to_str(path) } {
         Some(s) => s,
         None => {
@@ -69,8 +77,16 @@ pub extern "C" fn tallow_file_hash(path: *const c_char) -> *mut c_char {
 /// Returns a hex string, or null with `tallow_last_error` set (a file shorter
 /// than `len` is an error, so a partial destination cannot masquerade as a
 /// complete prefix).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_hash_prefix(path: *const c_char, len: i64) -> *mut c_char {
+pub unsafe extern "C" fn tallow_hash_prefix(path: *const c_char, len: i64) -> *mut c_char {
     use std::io::Read;
     let p = match unsafe { cstr_to_str(path) } {
         Some(s) => s,
@@ -122,8 +138,16 @@ pub extern "C" fn tallow_hash_prefix(path: *const c_char, len: i64) -> *mut c_ch
 ///   `NIXV` (4 bytes) | version (1 byte) | salt (16 bytes) | nonce (12 bytes) | ciphertext
 ///
 /// Returns 0 on success, -1 on error (check `tallow_last_error`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_encrypt_file(
+pub unsafe extern "C" fn tallow_encrypt_file(
     input_path: *const c_char,
     output_path: *const c_char,
     password: *const c_char,
@@ -204,8 +228,16 @@ pub extern "C" fn tallow_encrypt_file(
 /// Decrypt a NIXV-format encrypted file.
 ///
 /// Returns 0 on success, -1 on error (check `tallow_last_error`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_decrypt_file(
+pub unsafe extern "C" fn tallow_decrypt_file(
     input_path: *const c_char,
     output_path: *const c_char,
     password: *const c_char,
@@ -284,8 +316,16 @@ pub extern "C" fn tallow_decrypt_file(
 // ── Fast File Copy ─────────────────────────────────────────────────────────
 
 /// Copy a file from `src` to `dst`. Returns bytes copied, or -1 on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_copy_file(src: *const c_char, dst: *const c_char) -> i64 {
+pub unsafe extern "C" fn tallow_copy_file(src: *const c_char, dst: *const c_char) -> i64 {
     let s = match unsafe { cstr_to_str(src) } {
         Some(s) => s,
         None => {
@@ -315,8 +355,16 @@ pub extern "C" fn tallow_copy_file(src: *const c_char, dst: *const c_char) -> i6
 /// Only includes regular files (not subdirectories).
 ///
 /// Caller must free the result with `tallow_free_string`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_delta_scan(dir: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn tallow_delta_scan(dir: *const c_char) -> *mut c_char {
     let d = match unsafe { cstr_to_str(dir) } {
         Some(s) => s,
         None => {
@@ -352,21 +400,21 @@ use std::ffi::{CStr, CString};
         let tmp = std::env::temp_dir().join("tallow_ffi_hash_test.txt");
         std::fs::write(&tmp, "hash me").unwrap();
         let path = CString::new(tmp.to_str().unwrap()).unwrap();
-        let result = tallow_file_hash(path.as_ptr());
+        let result = unsafe { tallow_file_hash(path.as_ptr()) };
         assert!(!result.is_null());
         let hash = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(hash.len(), 64);
         // Verify against direct BLAKE3
         let expected = blake3::hash(b"hash me").to_hex().to_string();
         assert_eq!(hash, expected);
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
         let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
     fn test_file_hash_nonexistent() {
         let path = CString::new("/nonexistent/file/path.txt").unwrap();
-        let result = tallow_file_hash(path.as_ptr());
+        let result = unsafe { tallow_file_hash(path.as_ptr()) };
         assert!(result.is_null());
     }
 
@@ -384,14 +432,14 @@ use std::ffi::{CStr, CString};
         let dec = CString::new(decrypted.to_str().unwrap()).unwrap();
         let pw = CString::new("test-password").unwrap();
 
-        assert_eq!(tallow_encrypt_file(inp.as_ptr(), enc.as_ptr(), pw.as_ptr()), 0);
+        assert_eq!(unsafe { tallow_encrypt_file(inp.as_ptr(), enc.as_ptr(), pw.as_ptr()) }, 0);
 
         // Verify the encrypted file has NIXV header
         let enc_data = std::fs::read(&encrypted).unwrap();
         assert_eq!(&enc_data[..4], b"NIXV");
         assert_eq!(enc_data[4], 1); // version
 
-        assert_eq!(tallow_decrypt_file(enc.as_ptr(), dec.as_ptr(), pw.as_ptr()), 0);
+        assert_eq!(unsafe { tallow_decrypt_file(enc.as_ptr(), dec.as_ptr(), pw.as_ptr()) }, 0);
 
         let original = std::fs::read_to_string(&input).unwrap();
         let recovered = std::fs::read_to_string(&decrypted).unwrap();
@@ -417,9 +465,9 @@ use std::ffi::{CStr, CString};
         let pw = CString::new("correct-password").unwrap();
         let wrong_pw = CString::new("wrong-password").unwrap();
 
-        assert_eq!(tallow_encrypt_file(inp.as_ptr(), enc.as_ptr(), pw.as_ptr()), 0);
+        assert_eq!(unsafe { tallow_encrypt_file(inp.as_ptr(), enc.as_ptr(), pw.as_ptr()) }, 0);
         assert_eq!(
-            tallow_decrypt_file(enc.as_ptr(), dec.as_ptr(), wrong_pw.as_ptr()),
+            unsafe { tallow_decrypt_file(enc.as_ptr(), dec.as_ptr(), wrong_pw.as_ptr()) },
             -1
         );
 
@@ -436,7 +484,7 @@ use std::ffi::{CStr, CString};
         std::fs::write(&src, "copy me").unwrap();
         let s = CString::new(src.to_str().unwrap()).unwrap();
         let d = CString::new(dst.to_str().unwrap()).unwrap();
-        let bytes = tallow_copy_file(s.as_ptr(), d.as_ptr());
+        let bytes = unsafe { tallow_copy_file(s.as_ptr(), d.as_ptr()) };
         assert!(bytes > 0);
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "copy me");
         let _ = std::fs::remove_file(&src);
@@ -447,7 +495,7 @@ use std::ffi::{CStr, CString};
     fn test_copy_file_nonexistent() {
         let s = CString::new("/nonexistent/source.txt").unwrap();
         let d = CString::new("/tmp/tallow_copy_dst.txt").unwrap();
-        let bytes = tallow_copy_file(s.as_ptr(), d.as_ptr());
+        let bytes = unsafe { tallow_copy_file(s.as_ptr(), d.as_ptr()) };
         assert_eq!(bytes, -1);
     }
 
@@ -459,7 +507,7 @@ use std::ffi::{CStr, CString};
         std::fs::write(tmp.join("b.txt"), "file b").unwrap();
 
         let dir = CString::new(tmp.to_str().unwrap()).unwrap();
-        let result = tallow_delta_scan(dir.as_ptr());
+        let result = unsafe { tallow_delta_scan(dir.as_ptr()) };
         assert!(!result.is_null());
         let scan = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         // Should contain entries for both files
@@ -472,7 +520,7 @@ use std::ffi::{CStr, CString};
             let hash_part = &line[colon_pos + 1..];
             assert_eq!(hash_part.len(), 64, "hash should be 64 hex chars, got: {hash_part}");
         }
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -489,11 +537,11 @@ use std::ffi::{CStr, CString};
         }
 
         let dir = CString::new(tmp.to_str().unwrap()).unwrap();
-        let result = tallow_delta_scan(dir.as_ptr());
+        let result = unsafe { tallow_delta_scan(dir.as_ptr()) };
         assert!(!result.is_null());
         let scan = unsafe { CStr::from_ptr(result).to_str().unwrap() };
         assert_eq!(scan, ""); // empty directory = empty result
-        super::super::tallow_free_string(result);
+        unsafe { super::super::tallow_free_string(result) };
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -523,8 +571,16 @@ const DEFAULT_CHUNK_SIZE: i64 = 262144;
 /// `[count][ptrtoint(ChunkInfo)…]` (`native_array`). Null + `tallow_last_error`
 /// on failure. A `chunk_size <= 0` is an error, matching `transfer.chunk_file`
 /// in the interpreter rather than silently substituting the default.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_transfer_chunk(path: *const c_char, chunk_size: i64) -> *mut c_void {
+pub unsafe extern "C" fn tallow_transfer_chunk(path: *const c_char, chunk_size: i64) -> *mut c_void {
     let Some(p) = (unsafe { cstr_to_str(path) }) else {
         set_last_error("transfer.chunk: null path".into());
         return std::ptr::null_mut();
@@ -609,8 +665,16 @@ fn chunk_hashes(arr: *const c_void) -> Result<Vec<String>, String> {
 ///
 /// Same shape as `transfer::tree_hash` in the interpreter: pair adjacent
 /// leaves, hash `left || right`, carry an odd trailing node up unchanged.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_transfer_tree_hash(arr: *const c_void) -> *mut c_char {
+pub unsafe extern "C" fn tallow_transfer_tree_hash(arr: *const c_void) -> *mut c_char {
     let leaves = match chunk_hashes(arr) {
         Ok(v) => v,
         Err(e) => {
@@ -647,8 +711,16 @@ pub extern "C" fn tallow_transfer_tree_hash(arr: *const c_void) -> *mut c_char {
 /// manifest produced by a compiled binary parses identically. `timestamp` is
 /// wall-clock seconds and therefore the only field that legitimately differs
 /// between two runs.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_transfer_manifest(
+pub unsafe extern "C" fn tallow_transfer_manifest(
     root_hash: *const c_char,
     size: i64,
     arr: *const c_void,

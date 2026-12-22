@@ -67,8 +67,16 @@ use crate::stdlib::browser::structured_data_extract;
 ///
 /// Returns `open_graph` serialized (see the module header); writes `json_ld` (a native
 /// string array) and `has_json_ld` (1 or 0) through the two out-parameters.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_structured_data_extract(
+pub unsafe extern "C" fn tallow_structured_data_extract(
     html: *const c_char,
     out_json_ld: *mut *mut c_void,
     out_has_json_ld: *mut i64,
@@ -309,7 +317,7 @@ mod tests {
         let c = std::ffi::CString::new(html).unwrap();
         let mut arr: *mut c_void = std::ptr::null_mut();
         let mut has: i64 = -1;
-        let og = tallow_structured_data_extract(c.as_ptr(), &mut arr, &mut has);
+        let og = unsafe { tallow_structured_data_extract(c.as_ptr(), &mut arr, &mut has) };
         assert!(!og.is_null(), "expected success for {html:?}");
         (read_array(arr), read_map(og), has)
     }
@@ -319,7 +327,7 @@ mod tests {
         let c = std::ffi::CString::new("<html></html>").unwrap();
         let mut arr: *mut c_void = std::ptr::null_mut();
         // a codegen bug, refused rather than written through
-        let og = tallow_structured_data_extract(c.as_ptr(), &mut arr, std::ptr::null_mut());
+        let og = unsafe { tallow_structured_data_extract(c.as_ptr(), &mut arr, std::ptr::null_mut()) };
         assert!(og.is_null(), "a bad call site must refuse, not half-write");
         assert!(arr.is_null(), "nothing may be written on refusal");
     }
@@ -328,7 +336,7 @@ mod tests {
     fn a_null_html_argument_is_refused() {
         let mut arr: *mut c_void = std::ptr::null_mut();
         let mut has: i64 = 0;
-        let og = tallow_structured_data_extract(std::ptr::null(), &mut arr, &mut has);
+        let og = unsafe { tallow_structured_data_extract(std::ptr::null(), &mut arr, &mut has) };
         assert!(og.is_null());
         assert!(arr.is_null(), "nothing may be written on refusal");
     }

@@ -34,8 +34,16 @@ use crate::stdlib::browser::{fingerprint_fields, similarity_from_hex};
 ///
 /// Returns the hash as a NUL-terminated string (null on error), writing
 /// `word_count` and `text_length` through the out-params.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_fingerprint_from_text(
+pub unsafe extern "C" fn tallow_fingerprint_from_text(
     text: *const c_char,
     word_count_out: *mut i32,
     text_length_out: *mut i32,
@@ -73,8 +81,16 @@ pub extern "C" fn tallow_fingerprint_from_text(
 /// An `f64` return has no null to test, so failure is signalled as **NaN** with
 /// `tallow_last_error` set; the emitted code branches on `fcmp uno` and exits
 /// rather than using the NaN.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_fingerprint_similarity(
+pub unsafe extern "C" fn tallow_fingerprint_similarity(
     a_hash: *const c_char,
     b_hash: *const c_char,
 ) -> f64 {
@@ -108,7 +124,7 @@ mod tests {
         let c = CString::new(text).unwrap();
         let mut wc: i32 = -1;
         let mut tl: i32 = -1;
-        let p = tallow_fingerprint_from_text(c.as_ptr(), &mut wc, &mut tl);
+        let p = unsafe { tallow_fingerprint_from_text(c.as_ptr(), &mut wc, &mut tl) };
         if p.is_null() {
             return None;
         }
@@ -174,9 +190,9 @@ mod tests {
     fn null_out_params_fail_closed() {
         let c = CString::new("x").unwrap();
         let mut tl: i32 = 0;
-        assert!(tallow_fingerprint_from_text(c.as_ptr(), std::ptr::null_mut(), &mut tl).is_null());
+        assert!(unsafe { tallow_fingerprint_from_text(c.as_ptr(), std::ptr::null_mut(), &mut tl) }.is_null());
         let mut wc: i32 = 0;
-        assert!(tallow_fingerprint_from_text(c.as_ptr(), &mut wc, std::ptr::null_mut()).is_null());
+        assert!(unsafe { tallow_fingerprint_from_text(c.as_ptr(), &mut wc, std::ptr::null_mut()) }.is_null());
     }
 
     /// Identical fingerprints score exactly 1.0 (the declaration's contract).
@@ -185,7 +201,7 @@ mod tests {
         let (hash, _, _) = fingerprint("hello world hello").unwrap();
         let a = CString::new(hash.clone()).unwrap();
         let b = CString::new(hash).unwrap();
-        assert_eq!(tallow_fingerprint_similarity(a.as_ptr(), b.as_ptr()), 1.0);
+        assert_eq!(unsafe { tallow_fingerprint_similarity(a.as_ptr(), b.as_ptr()) }, 1.0);
     }
 
     /// The score is Hamming-driven: one differing bit of 64 is 1 - 1/64.
@@ -194,7 +210,7 @@ mod tests {
         let a = CString::new("0000000000000000").unwrap();
         let b = CString::new("0000000000000001").unwrap();
         assert_eq!(
-            tallow_fingerprint_similarity(a.as_ptr(), b.as_ptr()),
+            unsafe { tallow_fingerprint_similarity(a.as_ptr(), b.as_ptr()) },
             1.0 - 1.0 / 64.0
         );
     }
@@ -206,7 +222,7 @@ mod tests {
     fn unparsable_hash_fails_closed_as_nan() {
         let bad = CString::new("nonsense").unwrap();
         let good = CString::new("0000000000000000").unwrap();
-        assert!(tallow_fingerprint_similarity(bad.as_ptr(), good.as_ptr()).is_nan());
-        assert!(tallow_fingerprint_similarity(std::ptr::null(), good.as_ptr()).is_nan());
+        assert!(unsafe { tallow_fingerprint_similarity(bad.as_ptr(), good.as_ptr()) }.is_nan());
+        assert!(unsafe { tallow_fingerprint_similarity(std::ptr::null(), good.as_ptr()) }.is_nan());
     }
 }

@@ -628,12 +628,12 @@ fn free_cost_per_call_ns() -> f64 {
 
     let mut results: Vec<*mut c_char> = Vec::with_capacity(CALLS);
     for _ in 0..CALLS {
-        let pointer = tallow_stdlib_call(
+        let pointer = unsafe { tallow_stdlib_call(
             module.as_ptr(),
             method.as_ptr(),
             1,
             argv.as_ptr() as *const *const c_char,
-        );
+        ) };
         assert!(
             !pointer.is_null(),
             "the bridge refused the free probe's call to {MODULE}.{METHOD}"
@@ -643,7 +643,7 @@ fn free_cost_per_call_ns() -> f64 {
 
     let started = Instant::now();
     for pointer in results.drain(..) {
-        tallow_free_string(pointer);
+        unsafe { tallow_free_string(pointer) };
     }
     started.elapsed().as_secs_f64() * 1e9 / CALLS as f64
 }

@@ -30,7 +30,7 @@ unsafe fn borrow<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
         return None;
     }
-    std::ffi::CStr::from_ptr(p).to_str().ok()
+    unsafe { std::ffi::CStr::from_ptr(p) }.to_str().ok()
 }
 
 fn fail<T>(msg: String) -> *mut T {
@@ -38,8 +38,15 @@ fn fail<T>(msg: String) -> *mut T {
     std::ptr::null_mut()
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_age_encrypt_dir(
+pub unsafe extern "C" fn tallow_age_encrypt_dir(
     recipient: *const c_char,
     src: *const c_char,
     out_dir: *const c_char,
@@ -72,8 +79,15 @@ pub extern "C" fn tallow_age_encrypt_dir(
     }
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_age_decrypt_dir(
+pub unsafe extern "C" fn tallow_age_decrypt_dir(
     identity: *const c_char,
     in_dir: *const c_char,
     dst: *const c_char,

@@ -145,8 +145,16 @@ fn parse_float_tag(tag: &[u8]) -> Option<f64> {
 ///
 /// See the module docs for the argument and result encodings and for who owns
 /// the returned string.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_stdlib_call(
+pub unsafe extern "C" fn tallow_stdlib_call(
     module: *const c_char,
     method: *const c_char,
     argc: i64,
@@ -372,8 +380,16 @@ enum BridgePayload {
 }
 
 /// Decode a bridged result as an `Int` (`i64`). Aborts on anything else.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_json_as_i64(value: *mut c_char, what: *const c_char) -> i64 {
+pub unsafe extern "C" fn tallow_json_as_i64(value: *mut c_char, what: *const c_char) -> i64 {
     match take_payload(value, what, "Int") {
         BridgePayload::Json(json) => match json.as_i64() {
             Some(number) => number,
@@ -393,8 +409,16 @@ pub extern "C" fn tallow_json_as_i64(value: *mut c_char, what: *const c_char) ->
 /// `serde_json`'s `as_f64` cannot lose it. A non-numeric payload (a string, an
 /// object, `null`) aborts rather than becoming `0.0`. A non-finite result
 /// arrives as a [`FLOAT_PREFIX`] tag and is returned as the bit pattern it names.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_json_as_f64(value: *mut c_char, what: *const c_char) -> f64 {
+pub unsafe extern "C" fn tallow_json_as_f64(value: *mut c_char, what: *const c_char) -> f64 {
     match take_payload(value, what, "Float") {
         BridgePayload::Json(json) => match json.as_f64() {
             Some(number) => number,
@@ -406,8 +430,16 @@ pub extern "C" fn tallow_json_as_f64(value: *mut c_char, what: *const c_char) ->
 
 /// Decode a bridged result as a `Bool`, returned as `i32` (`0`/`1`) because the
 /// emitted code narrows it with `icmp ne i32 …, 0`. Aborts on anything else.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_json_as_bool(value: *mut c_char, what: *const c_char) -> i32 {
+pub unsafe extern "C" fn tallow_json_as_bool(value: *mut c_char, what: *const c_char) -> i32 {
     match take_payload(value, what, "Bool") {
         BridgePayload::Json(json) => match json.as_bool() {
             Some(flag) => i32::from(flag),

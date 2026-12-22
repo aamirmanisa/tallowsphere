@@ -28,8 +28,16 @@ static COMPRESSED_LENS: std::sync::LazyLock<std::sync::Mutex<std::collections::H
 /// Gzip-compress `data_len` bytes of `data`. Returns a NUL-terminated heap
 /// buffer containing the gzip stream; `out_len` receives the payload length.
 /// Null on error (check `tallow_last_error`).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_gzip_compress(
+pub unsafe extern "C" fn tallow_gzip_compress(
     data: *const c_char,
     data_len: i64,
     out_len: *mut i64,
@@ -74,8 +82,16 @@ pub extern "C" fn tallow_gzip_compress(
 /// the decoder derives the real size from the gzip trailer.
 /// Returns a NUL-terminated heap buffer with the decompressed payload;
 /// `out_len` receives the payload length. Null on error.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_gzip_decompress(
+pub unsafe extern "C" fn tallow_gzip_decompress(
     data: *const c_char,
     orig_len: i64,
     out_len: *mut i64,
@@ -122,12 +138,12 @@ mod tests {
         let payload = "hello tallow gzip roundtrip";
         let data = CString::new(payload).unwrap();
         let mut out_len: i64 = 0;
-        let compressed = tallow_gzip_compress(data.as_ptr(), payload.len() as i64, &mut out_len);
+        let compressed = unsafe { tallow_gzip_compress(data.as_ptr(), payload.len() as i64, &mut out_len) };
         assert!(!compressed.is_null());
         assert!(out_len > 0);
 
         let mut dec_len: i64 = 0;
-        let decompressed = tallow_gzip_decompress(compressed, out_len, &mut dec_len);
+        let decompressed = unsafe { tallow_gzip_decompress(compressed, out_len, &mut dec_len) };
         assert!(!decompressed.is_null(), "decompress failed");
         assert_eq!(dec_len as usize, payload.len());
         let text = unsafe { std::ffi::CStr::from_ptr(decompressed).to_str().unwrap() };

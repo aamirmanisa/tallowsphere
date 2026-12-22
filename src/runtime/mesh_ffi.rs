@@ -114,8 +114,16 @@ unsafe fn read_string_array(base: *const u8, offset: i64) -> Vec<String> {
 ///
 /// `off_*` are byte offsets of the five `MeshTask` fields in the program's own
 /// declaration; `-1` means the field is absent and reads as empty.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mesh_plan(
+pub unsafe extern "C" fn tallow_mesh_plan(
     tasks: *const c_void,
     seed: i64,
     off_id: i64,
@@ -267,8 +275,16 @@ fn own(value: String) -> *mut c_char {
 /// Reads a journal the mesh runtime wrote (never a hand-built one) and reports
 /// every verified checkpoint. Returns null on failure with the reason in
 /// `tallow_mesh_last_error()`.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_mesh_replay(path: *const c_char) -> *mut MeshReplayRaw {
+pub unsafe extern "C" fn tallow_mesh_replay(path: *const c_char) -> *mut MeshReplayRaw {
     use crate::interp::Value;
 
     let path = if path.is_null() {

@@ -118,8 +118,16 @@ pub extern "C" fn tallow_last_error() -> *const c_char {
 
 /// Free a string previously returned by a runtime function.
 /// Safe to call with null.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn tallow_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             drop(CString::from_raw(ptr));
@@ -137,8 +145,15 @@ pub struct OptionalBox {
     pub payload: i64,
 }
 
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn tallow_print_optional(boxed: *const OptionalBox) {
+pub unsafe extern "C" fn tallow_print_optional(boxed: *const OptionalBox) {
     unsafe {
         if boxed.is_null() {
             libc::printf(b"nil\0".as_ptr() as *const libc::c_char);
