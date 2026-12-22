@@ -1500,8 +1500,17 @@ impl<'a> CodeGen<'a> {
         // Find clang
         let clang = find_clang().ok_or_else(clang_unavailable_reason)?;
 
+        let opt_flag = match std::env::var("TALLOW_OPT_LEVEL").ok().as_deref() {
+            Some("0") => "-O0",
+            Some("1") => "-O1",
+            Some("2") => "-O2",
+            Some("3") => "-O3",
+            Some("s") => "-Os",
+            Some("z") => "-Oz",
+            _ => "-O2",
+        };
         let mut cmd = std::process::Command::new(&clang);
-        cmd.args([&ll_str, "-o", &output_str, "-O2"]);
+        cmd.args([&ll_str, "-o", &output_str, opt_flag]);
 
         // WASM: write the libc ABI shim and link it so the tallow_* renamed
         // symbols resolve against wasi-libc's 32-bit implementations.
@@ -2099,36 +2108,36 @@ void tallow_async_runtime_shutdown(void) {
             }
         }
 
-        // External declarations
+        // External declarations (trailing attrs enable LICM/CSE/DCE across calls)
         ir.push_str("; External declarations\n");
-        ir.push_str("declare i32 @printf(ptr, ...)\n");
-        ir.push_str("declare void @abort() noreturn\n");
-        ir.push_str("declare i32 @snprintf(ptr, i64, ptr, ...)\n");
-        ir.push_str("declare ptr @malloc(i64)\n");
-        ir.push_str("declare void @free(ptr)\n");
-        ir.push_str("declare i64 @strlen(ptr)\n");
+        ir.push_str("declare i32 @printf(ptr, ...) nounwind\n");
+        ir.push_str("declare void @abort() noreturn nounwind\n");
+        ir.push_str("declare i32 @snprintf(ptr, i64, ptr, ...) nounwind willreturn\n");
+        ir.push_str("declare ptr @malloc(i64) nounwind willreturn allocsize(0)\n");
+        ir.push_str("declare void @free(ptr) nounwind willreturn\n");
+        ir.push_str("declare i64 @strlen(ptr) nounwind willreturn readonly\n");
         // Syscall error text for `fs.read_file`'s Err payload, so the compiled
         // message matches the interpreter's `fs.read_file: <strerror> (os error N)`.
-        ir.push_str("declare ptr @__errno_location()\n");
-        ir.push_str("declare ptr @strerror(i32)\n");
-        ir.push_str("declare i64 @write(i32, ptr, i64)\n");
-        ir.push_str("declare ptr @strcpy(ptr, ptr)\n");
-        ir.push_str("declare ptr @strcat(ptr, ptr)\n");
-        ir.push_str("declare i32 @strcmp(ptr, ptr)\n");
-        ir.push_str("declare i32 @strncmp(ptr, ptr, i64)\n");
-        ir.push_str("declare ptr @strstr(ptr, ptr)\n");
-        ir.push_str("declare ptr @memcpy(ptr, ptr, i64)\n");
-        ir.push_str("declare ptr @memmove(ptr, ptr, i64)\n");
-        ir.push_str("declare ptr @memset(ptr, i32, i64)\n");
-        ir.push_str("declare ptr @realloc(ptr, i64)\n");
-        ir.push_str("declare i64 @strtol(ptr, ptr, i32)\n");
-        ir.push_str("declare double @strtod(ptr, ptr)\n");
-        ir.push_str("declare ptr @strchr(ptr, i32)\n");
-        ir.push_str("declare double @llvm.fabs.f64(double)\n");
-        ir.push_str("declare double @llvm.floor.f64(double)\n");
-        ir.push_str("declare double @llvm.ceil.f64(double)\n");
-        ir.push_str("declare double @llvm.round.f64(double)\n");
-        ir.push_str("declare double @llvm.sqrt.f64(double)\n");
+        ir.push_str("declare ptr @__errno_location() nounwind willreturn readnone\n");
+        ir.push_str("declare ptr @strerror(i32) nounwind willreturn readonly\n");
+        ir.push_str("declare i64 @write(i32, ptr, i64) nounwind\n");
+        ir.push_str("declare ptr @strcpy(ptr, ptr) nounwind willreturn\n");
+        ir.push_str("declare ptr @strcat(ptr, ptr) nounwind willreturn\n");
+        ir.push_str("declare i32 @strcmp(ptr, ptr) nounwind willreturn readonly\n");
+        ir.push_str("declare i32 @strncmp(ptr, ptr, i64) nounwind willreturn readonly\n");
+        ir.push_str("declare ptr @strstr(ptr, ptr) nounwind willreturn readonly\n");
+        ir.push_str("declare ptr @memcpy(ptr, ptr, i64) nounwind willreturn\n");
+        ir.push_str("declare ptr @memmove(ptr, ptr, i64) nounwind willreturn\n");
+        ir.push_str("declare ptr @memset(ptr, i32, i64) nounwind willreturn\n");
+        ir.push_str("declare ptr @realloc(ptr, i64) nounwind willreturn allocsize(1)\n");
+        ir.push_str("declare i64 @strtol(ptr, ptr, i32) nounwind willreturn\n");
+        ir.push_str("declare double @strtod(ptr, ptr) nounwind willreturn\n");
+        ir.push_str("declare ptr @strchr(ptr, i32) nounwind willreturn readonly\n");
+        ir.push_str("declare double @llvm.fabs.f64(double) nounwind willreturn readnone\n");
+        ir.push_str("declare double @llvm.floor.f64(double) nounwind willreturn readnone\n");
+        ir.push_str("declare double @llvm.ceil.f64(double) nounwind willreturn readnone\n");
+        ir.push_str("declare double @llvm.round.f64(double) nounwind willreturn readnone\n");
+        ir.push_str("declare double @llvm.sqrt.f64(double) nounwind willreturn readnone\n");
         ir.push('\n');
 
         // `tallow.regex` runtime helpers (src/runtime/regex_ffi.rs). Both call the
@@ -2763,20 +2772,24 @@ void tallow_async_runtime_shutdown(void) {
         // found 2026-10-02), so the protector attribute (and the x86 CPU hint
         // that shipped with it) is gated to x86 targets.
         ir.push_str("\n; Hardening attributes\n");
+        let target_cpu = std::env::var("TALLOW_TARGET_CPU")
+            .ok()
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            .unwrap_or_else(|| "x86-64".to_string());
         let hardening0 = if self.target.is_x86() {
-            "attributes #0 = { sspstrong uwtable \"target-cpu\"=\"x86-64\" }\n"
+            format!("attributes #0 = {{ nounwind sspstrong uwtable \"target-cpu\"=\"{target_cpu}\" }}\n")
         } else {
-            "attributes #0 = { uwtable }\n"
+            "attributes #0 = { nounwind uwtable }\n".to_string()
         };
-        ir.push_str(hardening0);
+        ir.push_str(&hardening0);
         // Constant-time attribute group: optnone prevents LLVM from reintroducing branches
         if !self.ct_functions.is_empty() {
             let hardening1 = if self.target.is_x86() {
-                "attributes #1 = { optnone noinline sspstrong uwtable \"target-cpu\"=\"x86-64\" }\n"
+                format!("attributes #1 = {{ nounwind optnone noinline sspstrong uwtable \"target-cpu\"=\"{target_cpu}\" }}\n")
             } else {
-                "attributes #1 = { optnone noinline uwtable }\n"
+                "attributes #1 = { nounwind optnone noinline uwtable }\n".to_string()
             };
-            ir.push_str(hardening1);
+            ir.push_str(&hardening1);
         }
 
         // Post-emission constant-time IR verification
