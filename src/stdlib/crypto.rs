@@ -3093,54 +3093,179 @@ fn pkcs11_module_path() -> Result<String, String> {
     )
 }
 
-/// Open a real PKCS#11 context, returning the first slot that has a token.
-/// Returns `(Pkcs11, Slot, module_path)`.
 /// Serializes all PKCS#11 HSM access. SoftHSM 2 (the common test/embedded
 /// provider) is not thread-safe: concurrent C_Initialize / C_Finalize from
 /// parallel threads SIGSEGV. Holding this lock for each open->use->drop
 /// sequence keeps the shared library single-threaded.
 static HSM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn hsm_open() -> Result<(Pkcs11, Slot, String, std::sync::MutexGuard<'static, ()>), String> {
+/// Open a real PKCS#11 context and select a slot that has a token.
+///
+/// slot_id = None selects the first slot with a token; Some(id) selects
+/// exactly that PKCS#11 slot id and fails if it has no token (never a silent
+/// fallback to another token). Returns (Pkcs11, Slot, module_path, guard).
+fn hsm_open(
+    slot_id: Option<u64>,
+) -> Result<(Pkcs11, Slot, String, std::sync::MutexGuard<'static, ()>), String> {
     // Acquire the lock before C_Initialize; returned to the caller (held for
-    // the duration of the operation) so C_Finalize on drop also races nothing.
+    // the duration of the operation).
     let guard = HSM_LOCK.lock().map_err(|_| "hsm: HSM lock poisoned".to_string())?;
     let module = pkcs11_module_path()?;
     let pkcs11 = Pkcs11::new(&module)
         .map_err(|e| format!("cryptoki: failed to load module {module}: {e}"))?;
-    pkcs11
-        .initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
-        .map_err(|e| format!("cryptoki: C_Initialize failed: {e}"))?;
+    // cryptoki 0.12 does not call C_Finalize when a Pkcs11 context is dropped,
+    // so the provider stays initialized for the life of the process after the
+    // first HSM call. Without this arm every SECOND Hsm.* call in a process
+    // failed with CKR_CRYPTOKI_ALREADY_INITIALIZED.
+    match pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
+        Ok(()) => {}
+        Err(cryptoki::error::Error::Pkcs11(
+            cryptoki::error::RvError::CryptokiAlreadyInitialized,
+            _,
+        )) => {}
+        Err(e) => return Err(format!("cryptoki: C_Initialize failed: {e}")),
+    }
     let slots = pkcs11
         .get_slots_with_token()
         .map_err(|e| format!("cryptoki: C_GetSlotList failed: {e}"))?;
-    let slot = *slots.first().ok_or_else(|| {
-        "cryptoki: no token present in any slot (C_GetSlotList returned empty)".to_string()
-    })?;
+    let slot = match slot_id {
+        None => *slots.first().ok_or_else(|| {
+            "cryptoki: no token present in any slot (C_GetSlotList returned empty)".to_string()
+        })?,
+        Some(id) => *slots
+            .iter()
+            .find(|s| s.id() == id)
+            .ok_or_else(|| format!("cryptoki: no token present in slot {id}"))?,
+    };
     Ok((pkcs11, slot, module, guard))
 }
 
-/// Optionally log into the session if a PIN is configured (`PKCS11_PIN`).
-fn hsm_login(session: &cryptoki::session::Session) {
-    if let Ok(pin) = std::env::var("PKCS11_PIN") {
-        let _ = session.login(
-            cryptoki::session::UserType::User,
-            Some(&cryptoki::types::AuthPin::new(pin.into())),
-        );
+/// Log into the session if a PIN is configured (PKCS11_PIN). A failed login
+/// (wrong PIN, locked token) is an error: proceeding would silently operate
+/// on public objects only.
+fn hsm_login(session: &cryptoki::session::Session) -> Result<(), String> {
+    hsm_login_with(session, std::env::var("PKCS11_PIN").ok())
+}
+
+fn hsm_login_with(
+    session: &cryptoki::session::Session,
+    pin: Option<String>,
+) -> Result<(), String> {
+    let Some(pin) = pin else { return Ok(()) };
+    match session.login(
+        cryptoki::session::UserType::User,
+        Some(&cryptoki::types::AuthPin::new(pin.into())),
+    ) {
+        Ok(()) => Ok(()),
+        Err(cryptoki::error::Error::Pkcs11(cryptoki::error::RvError::UserAlreadyLoggedIn, _)) => {
+            Ok(())
+        }
+        Err(e) => Err(format!("C_Login failed: {e}")),
     }
 }
 
+/// The slot an Hsm.connect session id addresses. Session ids have the form
+/// "pkcs11:<slot_id>:<tag>"; anything else is refused rather than silently
+/// mapped to "the first token".
+fn hsm_session_slot(func: &str, session_id: &str) -> Result<u64, String> {
+    session_id
+        .strip_prefix("pkcs11:")
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(slot, _tag)| slot.parse::<u64>().ok())
+        .ok_or_else(|| {
+            format!(
+                "{func}: '{session_id}' is not a PKCS#11 session id from Hsm.connect \
+                 (expected pkcs11:<slot>:<tag>)"
+            )
+        })
+}
+
+/// Resolve the one key object a call operates on. key is matched against
+/// CKA_ID (hex) first, then CKA_LABEL; base narrows class/capability. Zero or
+/// several matches are errors: an HSM call never picks "the first object".
+fn hsm_find_key(
+    session: &cryptoki::session::Session,
+    base: &[cryptoki::object::Attribute],
+    key: Option<&str>,
+    what: &str,
+) -> Result<cryptoki::object::ObjectHandle, String> {
+    use cryptoki::object::Attribute;
+    let find = |extra: Option<Attribute>| -> Result<Vec<cryptoki::object::ObjectHandle>, String> {
+        let mut tpl = base.to_vec();
+        tpl.extend(extra);
+        session
+            .find_objects(&tpl)
+            .map_err(|e| format!("C_FindObjects: {e}"))
+    };
+    let found = match key.filter(|k| !k.is_empty()) {
+        None => find(None)?,
+        Some(k) => {
+            let by_id = match hex_decode(k) {
+                Ok(id) if !id.is_empty() => find(Some(Attribute::Id(id)))?,
+                _ => Vec::new(),
+            };
+            if by_id.is_empty() {
+                find(Some(Attribute::Label(k.as_bytes().to_vec())))?
+            } else {
+                by_id
+            }
+        }
+    };
+    match found.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(match key {
+            Some(k) => format!("no {what} with id or label '{k}' on the token"),
+            None => format!("no {what} found on the token"),
+        }),
+        many => Err(format!(
+            "{} objects qualify as {what}; name the key by its id or label",
+            many.len()
+        )),
+    }
+}
+
+/// Hsm.connect(slot?) -- slot is a PKCS#11 slot id (as Hsm.list_slots reports
+/// it) or an index into the token-bearing slots (0 = first, the default).
 fn crypto_hsm_connect(args: &[Value]) -> StdlibResult {
     let slot_arg = match args.first() {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Int(n)) => n.to_string(),
         _ => String::new(),
     };
-    let (pkcs11, slot, module, _hsm_guard) = hsm_open().map_err(|e| format!("crypto.hsm_connect: {e}"))?;
+    let wanted: Option<u64> = if slot_arg.is_empty() {
+        None
+    } else {
+        let digits = slot_arg.strip_prefix("slot-").unwrap_or(&slot_arg);
+        Some(digits.parse::<u64>().map_err(|_| {
+            format!("crypto.hsm_connect: slot must be a slot id or index, got '{slot_arg}'")
+        })?)
+    };
+    let (pkcs11, first, module, _hsm_guard) =
+        hsm_open(None).map_err(|e| format!("crypto.hsm_connect: {e}"))?;
+    let slot = match wanted {
+        None => first,
+        Some(w) => {
+            let slots = pkcs11
+                .get_slots_with_token()
+                .map_err(|e| format!("crypto.hsm_connect: C_GetSlotList: {e}"))?;
+            match slots.iter().find(|s| s.id() == w) {
+                Some(s) => *s,
+                None => *usize::try_from(w)
+                    .ok()
+                    .and_then(|i| slots.get(i))
+                    .ok_or_else(|| {
+                        format!(
+                            "crypto.hsm_connect: no token in slot {w} ({} token slot(s) present)",
+                            slots.len()
+                        )
+                    })?,
+            }
+        }
+    };
     let slot_id = slot.id();
     drop(pkcs11);
     let session_id = format!(
-        "pkcs11:{}",
+        "pkcs11:{slot_id}:{}",
         blake3::hash(format!("{module}:{slot_id}:{slot_arg}").as_bytes()).to_hex()
     );
     Ok(Value::Struct {
@@ -3154,61 +3279,94 @@ fn crypto_hsm_connect(args: &[Value]) -> StdlibResult {
     })
 }
 
+/// Hsm.sign(session_id, data, algo = "rsa-pkcs", key?) -- algo selects the
+/// mechanism (rsa-pkcs = CKM_SHA256_RSA_PKCS, ecdsa-sha256 = CKM_ECDSA_SHA256);
+/// key names the private key by CKA_ID (hex) or CKA_LABEL and may be omitted
+/// only when exactly one matching signing key exists on the token.
 fn crypto_hsm_sign(args: &[Value]) -> StdlibResult {
-    let _session_id = match args.first() {
+    use cryptoki::object::{Attribute, KeyType, ObjectClass};
+    let session_id = match args.first() {
         Some(Value::String(s)) => s.clone(),
-        _ => return Err("crypto.hsm_sign expects (session_id_hex, data, algo?)".into()),
+        _ => return Err("crypto.hsm_sign expects (session_id_hex, data, algo?, key?)".into()),
     };
     let data = match get_string_arg(args, 1) {
         Some(s) => s,
         None => return Err("crypto.hsm_sign: missing data argument".into()),
     };
-    let _algo = get_string_arg(args, 2).unwrap_or_else(|| "rsa-pkcs".into());
+    let algo = get_string_arg(args, 2).unwrap_or_else(|| "rsa-pkcs".into());
+    let key = get_string_arg(args, 3);
+    let (mechanism, key_type) = match algo.to_ascii_lowercase().as_str() {
+        "rsa-pkcs" | "rsa-pkcs-sha256" | "sha256-rsa-pkcs" => {
+            (Mechanism::Sha256RsaPkcs, KeyType::RSA)
+        }
+        "ecdsa-sha256" => (Mechanism::EcdsaSha256, KeyType::EC),
+        other => {
+            return Err(format!(
+                "crypto.hsm_sign: unsupported algo '{other}' (supported: rsa-pkcs, ecdsa-sha256)"
+            ))
+        }
+    };
+    let slot_id = hsm_session_slot("crypto.hsm_sign", &session_id)?;
 
-    let (pkcs11, slot, module, _hsm_guard) = hsm_open().map_err(|e| format!("crypto.hsm_sign: {e}"))?;
+    let (pkcs11, slot, _module, _hsm_guard) =
+        hsm_open(Some(slot_id)).map_err(|e| format!("crypto.hsm_sign: {e}"))?;
     let session = pkcs11
         .open_rw_session(slot)
         .map_err(|e| format!("crypto.hsm_sign: C_OpenSession: {e}"))?;
-    hsm_login(&session);
-    // Find a signing key object (first private object).
-    let objs = session
-        .find_objects(&[cryptoki::object::Attribute::Private(true)])
-        .map_err(|e| format!("crypto.hsm_sign: C_FindObjects: {e}"))?;
-    let key = *objs
-        .first()
-        .ok_or_else(|| "crypto.hsm_sign: no private key object found on token".to_string())?;
-    // C_Sign with SHA-256 + PKCS#1 v1.5 (or ECDSA if the module supports it).
+    hsm_login(&session).map_err(|e| format!("crypto.hsm_sign: {e}"))?;
+    let key = hsm_find_key(
+        &session,
+        &[
+            Attribute::Class(ObjectClass::PRIVATE_KEY),
+            Attribute::KeyType(key_type),
+            Attribute::Sign(true),
+        ],
+        key.as_deref(),
+        "signing key",
+    )
+    .map_err(|e| format!("crypto.hsm_sign: {e}"))?;
     let sig = session
-        .sign(&Mechanism::Sha256RsaPkcs, key, data.as_bytes())
-        .or_else(|_| session.sign(&Mechanism::RsaPkcs, key, data.as_bytes()))
+        .sign(&mechanism, key, data.as_bytes())
         .map_err(|e| format!("crypto.hsm_sign: C_Sign: {e}"))?;
     drop(session);
     drop(pkcs11);
-    let _ = module;
     Ok(Value::String(hex_encode(&sig)))
 }
 
+/// Hsm.encrypt(session_id, data, key?) -- AES-CBC-PAD under a token AES key
+/// named by CKA_ID (hex) or CKA_LABEL (optional only when exactly one AES
+/// encryption key exists on the token). The returned ciphertext is the hex of
+/// IV (16 bytes) || AES-CBC-PAD(data).
 fn crypto_hsm_encrypt(args: &[Value]) -> StdlibResult {
-    let _session_id = match args.first() {
+    use cryptoki::object::{Attribute, KeyType, ObjectClass};
+    let session_id = match args.first() {
         Some(Value::String(s)) => s.clone(),
-        _ => return Err("crypto.hsm_encrypt expects (session_id_hex, data)".into()),
+        _ => return Err("crypto.hsm_encrypt expects (session_id_hex, data, key?)".into()),
     };
     let data = match get_string_arg(args, 1) {
         Some(s) => s,
         None => return Err("crypto.hsm_encrypt: missing data argument".into()),
     };
+    let key = get_string_arg(args, 2);
+    let slot_id = hsm_session_slot("crypto.hsm_encrypt", &session_id)?;
 
-    let (pkcs11, slot, module, _hsm_guard) = hsm_open().map_err(|e| format!("crypto.hsm_encrypt: {e}"))?;
+    let (pkcs11, slot, _module, _hsm_guard) =
+        hsm_open(Some(slot_id)).map_err(|e| format!("crypto.hsm_encrypt: {e}"))?;
     let session = pkcs11
         .open_rw_session(slot)
         .map_err(|e| format!("crypto.hsm_encrypt: C_OpenSession: {e}"))?;
-    hsm_login(&session);
-    let objs = session
-        .find_objects(&[cryptoki::object::Attribute::Encrypt(true)])
-        .map_err(|e| format!("crypto.hsm_encrypt: C_FindObjects: {e}"))?;
-    let key = *objs
-        .first()
-        .ok_or_else(|| "crypto.hsm_encrypt: no encrypting key object found on token".to_string())?;
+    hsm_login(&session).map_err(|e| format!("crypto.hsm_encrypt: {e}"))?;
+    let key = hsm_find_key(
+        &session,
+        &[
+            Attribute::Class(ObjectClass::SECRET_KEY),
+            Attribute::KeyType(KeyType::AES),
+            Attribute::Encrypt(true),
+        ],
+        key.as_deref(),
+        "AES encryption key",
+    )
+    .map_err(|e| format!("crypto.hsm_encrypt: {e}"))?;
     let mut iv = [0u8; 16];
     rand::RngCore::fill_bytes(&mut rand::rng(), &mut iv);
     let ct = session
@@ -3216,48 +3374,87 @@ fn crypto_hsm_encrypt(args: &[Value]) -> StdlibResult {
         .map_err(|e| format!("crypto.hsm_encrypt: C_Encrypt: {e}"))?;
     drop(session);
     drop(pkcs11);
-    let _ = module;
+    // The random IV is required to decrypt. It used to be generated and then
+    // dropped, so nothing this call produced could ever be decrypted. The
+    // ciphertext is now IV || C (the usual CBC framing), and the IV is also
+    // reported on its own.
+    let mut framed = Vec::with_capacity(iv.len() + ct.len());
+    framed.extend_from_slice(&iv);
+    framed.extend_from_slice(&ct);
     Ok(Value::Struct {
         name: "EncryptedData".into(),
         fields: vec![
-            ("ciphertext".into(), Value::String(hex_encode(&ct))),
+            ("ciphertext".into(), Value::String(hex_encode(&framed))),
+            ("iv".into(), Value::String(hex_encode(&iv))),
             ("algo".into(), Value::String("pkcs11-aes-cbc-pad".into())),
-            ("session_id".into(), Value::String(_session_id)),
+            ("format".into(), Value::String("iv||ciphertext".into())),
+            ("session_id".into(), Value::String(session_id)),
         ],
     })
 }
 
+/// Hsm.list_keys(session_id) -- every key object on the session's token with
+/// its real CKA_ID (hex, the id the other Hsm.* calls accept), CKA_LABEL and
+/// object class.
 fn crypto_hsm_list_keys(args: &[Value]) -> StdlibResult {
-    let _session_id = match args.first() {
+    use cryptoki::object::{Attribute, AttributeType, ObjectClass};
+    let session_id = match args.first() {
         Some(Value::String(s)) => s.clone(),
         _ => return Err("crypto.hsm_list_keys expects (session_id_hex)".into()),
     };
+    let slot_id = hsm_session_slot("crypto.hsm_list_keys", &session_id)?;
 
-    let (pkcs11, slot, module, _hsm_guard) = hsm_open().map_err(|e| format!("crypto.hsm_list_keys: {e}"))?;
+    let (pkcs11, slot, _module, _hsm_guard) =
+        hsm_open(Some(slot_id)).map_err(|e| format!("crypto.hsm_list_keys: {e}"))?;
     let session = pkcs11
         .open_rw_session(slot)
         .map_err(|e| format!("crypto.hsm_list_keys: C_OpenSession: {e}"))?;
-    hsm_login(&session);
+    hsm_login(&session).map_err(|e| format!("crypto.hsm_list_keys: {e}"))?;
     let objs = session
         .find_objects(&[])
         .map_err(|e| format!("crypto.hsm_list_keys: C_FindObjects: {e}"))?;
-    let keys: Vec<Value> = objs
-        .iter()
-        .enumerate()
-        .map(|(i, h)| Value::Struct {
+    let mut keys: Vec<Value> = Vec::with_capacity(objs.len());
+    for h in &objs {
+        let attrs = session
+            .get_attributes(
+                *h,
+                &[AttributeType::Id, AttributeType::Label, AttributeType::Class],
+            )
+            .map_err(|e| format!("crypto.hsm_list_keys: C_GetAttributeValue: {e}"))?;
+        let (mut id, mut label, mut class) = (String::new(), String::new(), "object");
+        for a in &attrs {
+            match a {
+                Attribute::Id(v) => id = hex_encode(v),
+                Attribute::Label(v) => label = String::from_utf8_lossy(v).into_owned(),
+                Attribute::Class(c) => {
+                    class = if *c == ObjectClass::SECRET_KEY {
+                        "secret-key"
+                    } else if *c == ObjectClass::PRIVATE_KEY {
+                        "private-key"
+                    } else if *c == ObjectClass::PUBLIC_KEY {
+                        "public-key"
+                    } else if *c == ObjectClass::CERTIFICATE {
+                        "certificate"
+                    } else {
+                        "object"
+                    }
+                }
+                _ => {}
+            }
+        }
+        keys.push(Value::Struct {
             name: "HsmKey".into(),
             fields: vec![
-                ("id".into(), Value::String(format!("object-{i}"))),
+                ("id".into(), Value::String(id)),
                 ("handle".into(), Value::String(format!("{h:x}"))),
-                ("label".into(), Value::String("(token object)".into())),
-                ("type".into(), Value::String("object".into())),
+                ("label".into(), Value::String(label)),
+                ("type".into(), Value::String(class.into())),
                 ("bits".into(), Value::Int(0)),
             ],
-        })
-        .collect();
+        });
+    }
     drop(session);
     drop(pkcs11);
-    let _ = module;
     Ok(Value::Array(keys))
 }
 // X.509 Certificates (KINF-04) -- Real rcgen implementation
@@ -7360,68 +7557,88 @@ fn crypto_fido2_verify(args: &[Value]) -> StdlibResult {
 // HSM/PKCS#11 expansion (Phase 43) — real `cryptoki` operations
 // ---------------------------------------------------------------------------
 
-/// Hsm.generate_key(session_id, key_type, bits) → HsmKey (real PKCS#11 key gen).
+/// A fresh random CKA_ID for a key this module creates. The hex form is the
+/// "id" Hsm.* returns and accepts: unlike an object handle it is stable across
+/// sessions and processes.
+fn hsm_new_key_id() -> Vec<u8> {
+    let mut id = vec![0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut id);
+    id
+}
+
+/// Hsm.generate_key(session_id, key_type = "AES", bits = 256, label?) -> HsmKey
+/// (real PKCS#11 C_GenerateKey). Supported: AES (128/192/256) and GENERIC
+/// (HMAC secret, >= 128 bits, whole bytes). Other key types are refused
+/// instead of silently generating a generic secret under their name.
 fn crypto_hsm_generate_key(args: &[Value]) -> StdlibResult {
-    let _session_id = match args.first() {
+    use cryptoki::object::{Attribute, KeyType, ObjectClass};
+    let session_id = match args.first() {
         Some(Value::String(s)) => s.clone(),
         _ => {
             return Err(
-                "Hsm.generate_key() requires (session_id, key_type?, bits?) arguments".into(),
+                "Hsm.generate_key() requires (session_id, key_type?, bits?, label?) arguments".into(),
             )
         }
     };
     let key_type = get_string_arg(args, 1).unwrap_or_else(|| "AES".into());
-    let _bits = match args.get(2) {
+    let bits = match args.get(2) {
         Some(Value::Int(n)) => *n,
         _ => 256,
     };
+    let label = get_string_arg(args, 3).unwrap_or_else(|| format!("generated-{key_type}"));
+    let (mechanism, kt, usage) = match key_type.as_str() {
+        "AES" if matches!(bits, 128 | 192 | 256) => (
+            Mechanism::AesKeyGen,
+            KeyType::AES,
+            [Attribute::Encrypt(true), Attribute::Decrypt(true)],
+        ),
+        "GENERIC" | "HMAC" if bits >= 128 && bits % 8 == 0 && bits <= 4096 => (
+            Mechanism::GenericSecretKeyGen,
+            KeyType::GENERIC_SECRET,
+            [Attribute::Sign(true), Attribute::Verify(true)],
+        ),
+        "AES" | "GENERIC" | "HMAC" => {
+            return Err(format!("Hsm.generate_key(): {bits} bits is not valid for {key_type}"))
+        }
+        other => {
+            return Err(format!(
+                "Hsm.generate_key(): key type '{other}' is not supported by this PKCS#11 path \
+                 (AES, GENERIC)"
+            ))
+        }
+    };
+    let slot_id = hsm_session_slot("Hsm.generate_key()", &session_id)?;
 
-    let (pkcs11, slot, _module, _hsm_guard) = hsm_open().map_err(|e| format!("Hsm.generate_key(): {e}"))?;
+    let (pkcs11, slot, _module, _hsm_guard) =
+        hsm_open(Some(slot_id)).map_err(|e| format!("Hsm.generate_key(): {e}"))?;
     let session = pkcs11
         .open_rw_session(slot)
         .map_err(|e| format!("Hsm.generate_key(): C_OpenSession: {e}"))?;
-    hsm_login(&session);
-    let handle = match key_type.as_str() {
-        "AES" => session
-            .generate_key(
-                &Mechanism::AesKeyGen,
-                &[
-                    cryptoki::object::Attribute::Class(cryptoki::object::ObjectClass::SECRET_KEY),
-                    cryptoki::object::Attribute::KeyType(cryptoki::object::KeyType::AES),
-                    cryptoki::object::Attribute::Token(true),
-                    cryptoki::object::Attribute::Sensitive(true),
-                    cryptoki::object::Attribute::Extractable(false),
-                    cryptoki::object::Attribute::ValueLen(32.into()),
-                ],
-            )
-            .map_err(|e| format!("Hsm.generate_key(): C_GenerateKey (AES): {e}"))?,
-        _ => session
-            .generate_key(
-                &Mechanism::GenericSecretKeyGen,
-                &[
-                    cryptoki::object::Attribute::Class(cryptoki::object::ObjectClass::SECRET_KEY),
-                    cryptoki::object::Attribute::KeyType(
-                        cryptoki::object::KeyType::GENERIC_SECRET,
-                    ),
-                    cryptoki::object::Attribute::Token(true),
-                    cryptoki::object::Attribute::Sensitive(true),
-                    cryptoki::object::Attribute::ValueLen(32.into()),
-                ],
-            )
-            .map_err(|e| format!("Hsm.generate_key(): C_GenerateKey (generic): {e}"))?,
-    };
-    let id = format!("{handle:x}");
-    // Drop the session/PKCS#11 context BEFORE the guard so C_Finalize runs
-    // while the HSM lock is still held (deterministic, not drop-order dependent).
+    hsm_login(&session).map_err(|e| format!("Hsm.generate_key(): {e}"))?;
+    let id = hsm_new_key_id();
+    let mut tpl = vec![
+        Attribute::Class(ObjectClass::SECRET_KEY),
+        Attribute::KeyType(kt),
+        Attribute::Token(true),
+        Attribute::Sensitive(true),
+        Attribute::Extractable(false),
+        Attribute::ValueLen(((bits / 8) as std::ffi::c_ulong).into()),
+        Attribute::Id(id.clone()),
+        Attribute::Label(label.as_bytes().to_vec()),
+    ];
+    tpl.extend(usage);
+    let handle = session
+        .generate_key(&mechanism, &tpl)
+        .map_err(|e| format!("Hsm.generate_key(): C_GenerateKey ({key_type}): {e}"))?;
     drop(session);
     drop(pkcs11);
     Ok(Value::Struct {
         name: "HsmKey".into(),
         fields: vec![
-            ("id".into(), Value::String(id)),
-            ("label".into(), Value::String(format!("generated-{key_type}"))),
+            ("id".into(), Value::String(hex_encode(&id))),
+            ("label".into(), Value::String(label)),
             ("type".into(), Value::String(key_type)),
-            ("bits".into(), Value::Int(_bits)),
+            ("bits".into(), Value::Int(bits)),
             ("handle".into(), Value::String(format!("{handle:x}"))),
             ("extractable".into(), Value::Bool(false)),
             ("provider".into(), Value::String("real-pkcs11".into())),
@@ -7429,91 +7646,172 @@ fn crypto_hsm_generate_key(args: &[Value]) -> StdlibResult {
     })
 }
 
-/// Hsm.import_key(session_id, key_data, key_type) → HsmKey.
+/// Hsm.import_key(session_id, key_data, key_type = "AES", label?) -> HsmKey.
+/// The imported secret is marked sensitive and non-extractable, and the
+/// decoded key bytes are wiped once the token holds them.
 fn crypto_hsm_import_key(args: &[Value]) -> StdlibResult {
-    let _session_id = match args.first() {
+    use cryptoki::object::{Attribute, KeyType, ObjectClass};
+    use zeroize::Zeroize;
+    let session_id = match args.first() {
         Some(Value::String(s)) => s.clone(),
-        _ => return Err("Hsm.import_key() requires (session_id, key_data, key_type?)".into()),
+        _ => return Err("Hsm.import_key() requires (session_id, key_data, key_type?, label?)".into()),
     };
     let key_data = match args.get(1) {
         Some(v) => v.as_string(),
         None => return Err("Hsm.import_key() requires key_data as second argument".into()),
     };
     let key_type = get_string_arg(args, 2).unwrap_or_else(|| "AES".into());
+    let label = get_string_arg(args, 3).unwrap_or_else(|| format!("imported-{key_type}"));
 
-    let value = match hex_decode(&key_data) {
+    let mut value = match hex_decode(&key_data) {
         Ok(b) if !b.is_empty() => b,
         _ => return Err("Hsm.import_key(): key_data must be a non-empty hex string".into()),
     };
+    let bits = (value.len() as i128) * 8;
+    let (kt, usage) = match key_type.as_str() {
+        "AES" if matches!(value.len(), 16 | 24 | 32) => {
+            (KeyType::AES, [Attribute::Encrypt(true), Attribute::Decrypt(true)])
+        }
+        "AES" => {
+            value.zeroize();
+            return Err("Hsm.import_key(): an AES key must be 16, 24 or 32 bytes".into());
+        }
+        _ => (KeyType::GENERIC_SECRET, [Attribute::Sign(true), Attribute::Verify(true)]),
+    };
+    let slot_id = match hsm_session_slot("Hsm.import_key()", &session_id) {
+        Ok(s) => s,
+        Err(e) => {
+            value.zeroize();
+            return Err(e);
+        }
+    };
 
-    let (pkcs11, slot, _module, _hsm_guard) = hsm_open().map_err(|e| format!("Hsm.import_key(): {e}"))?;
-    let session = pkcs11
-        .open_rw_session(slot)
-        .map_err(|e| format!("Hsm.import_key(): C_OpenSession: {e}"))?;
-    hsm_login(&session);
+    let opened = hsm_open(Some(slot_id)).map_err(|e| format!("Hsm.import_key(): {e}"));
+    let (pkcs11, slot, _module, _hsm_guard) = match opened {
+        Ok(o) => o,
+        Err(e) => {
+            value.zeroize();
+            return Err(e);
+        }
+    };
+    let id = hsm_new_key_id();
     let mut tpl = vec![
-        cryptoki::object::Attribute::Class(cryptoki::object::ObjectClass::SECRET_KEY),
-        cryptoki::object::Attribute::KeyType(cryptoki::object::KeyType::GENERIC_SECRET),
-        cryptoki::object::Attribute::Token(true),
-        cryptoki::object::Attribute::Value(value),
+        Attribute::Class(ObjectClass::SECRET_KEY),
+        Attribute::KeyType(kt),
+        Attribute::Token(true),
+        Attribute::Sensitive(true),
+        Attribute::Extractable(false),
+        Attribute::Id(id.clone()),
+        Attribute::Label(label.as_bytes().to_vec()),
+        Attribute::Value(value),
     ];
-    if key_type == "AES" {
-        tpl[1] = cryptoki::object::Attribute::KeyType(cryptoki::object::KeyType::AES);
+    tpl.extend(usage);
+    let created = (|| {
+        let session = pkcs11
+            .open_rw_session(slot)
+            .map_err(|e| format!("Hsm.import_key(): C_OpenSession: {e}"))?;
+        hsm_login(&session).map_err(|e| format!("Hsm.import_key(): {e}"))?;
+        session
+            .create_object(&tpl)
+            .map_err(|e| format!("Hsm.import_key(): C_CreateObject: {e}"))
+    })();
+    for a in tpl.iter_mut() {
+        if let Attribute::Value(v) = a {
+            v.zeroize();
+        }
     }
-    let handle = session
-        .create_object(&tpl)
-        .map_err(|e| format!("Hsm.import_key(): C_CreateObject: {e}"))?;
-    drop(session);
+    let handle = created?;
     drop(pkcs11);
     Ok(Value::Struct {
         name: "HsmKey".into(),
         fields: vec![
-            ("id".into(), Value::String(format!("{handle:x}"))),
-            ("label".into(), Value::String(format!("imported-{key_type}"))),
+            ("id".into(), Value::String(hex_encode(&id))),
+            ("label".into(), Value::String(label)),
             ("type".into(), Value::String(key_type)),
-            ("bits".into(), Value::Int((key_data.len() as i128) * 4)),
+            ("bits".into(), Value::Int(bits)),
+            ("handle".into(), Value::String(format!("{handle:x}"))),
             ("imported".into(), Value::Bool(true)),
             ("provider".into(), Value::String("real-pkcs11".into())),
         ],
     })
 }
 
-/// Hsm.destroy_key(session_id, key_id) → bool (real C_DestroyObject).
+/// Hsm.destroy_key(session_id, key_id) -> bool (real C_DestroyObject).
+///
+/// key_id is the hex CKA_ID that generate_key / import_key / list_keys
+/// report: every key object carrying that id is destroyed (a key pair shares
+/// one id). If no key has that id, key_id is tried as a CKA_LABEL, which must
+/// match exactly one key object. Nothing matching is an error -- this call
+/// never destroys an object the caller did not name.
 fn crypto_hsm_destroy_key(args: &[Value]) -> StdlibResult {
-    let _session_id = match args.first() {
+    use cryptoki::object::{Attribute, ObjectClass};
+    let session_id = match args.first() {
         Some(Value::String(s)) => s.clone(),
         _ => return Err("Hsm.destroy_key() requires (session_id, key_id) arguments".into()),
     };
-    let _key_id = match args.get(1) {
+    let key_id = match args.get(1) {
         Some(v) => v.as_string(),
         None => return Err("Hsm.destroy_key() requires key_id as second argument".into()),
     };
-    let (pkcs11, slot, _module, _hsm_guard) = hsm_open().map_err(|e| format!("Hsm.destroy_key(): {e}"))?;
+    if key_id.is_empty() {
+        return Err("Hsm.destroy_key(): key_id must not be empty".into());
+    }
+    let slot_id = hsm_session_slot("Hsm.destroy_key()", &session_id)?;
+    let (pkcs11, slot, _module, _hsm_guard) =
+        hsm_open(Some(slot_id)).map_err(|e| format!("Hsm.destroy_key(): {e}"))?;
     let session = pkcs11
         .open_rw_session(slot)
         .map_err(|e| format!("Hsm.destroy_key(): C_OpenSession: {e}"))?;
-    hsm_login(&session);
-    let objs = session
-        .find_objects(&[])
-        .map_err(|e| format!("Hsm.destroy_key(): C_FindObjects: {e}"))?;
-    // Drop the PKCS#11 context before the guard so C_Finalize runs under the
-    // HSM lock. (session lives on through the destroy call below.)
-    drop(pkcs11);
-    if let Some(first) = objs.first() {
-        session
-            .destroy_object(*first)
-            .map_err(|e| format!("Hsm.destroy_key(): C_DestroyObject: {e}"))?;
-        Ok(Value::Bool(true))
-    } else {
-        Err("Hsm.destroy_key(): no token object to destroy".into())
+    hsm_login(&session).map_err(|e| format!("Hsm.destroy_key(): {e}"))?;
+    let key_classes = [
+        ObjectClass::SECRET_KEY,
+        ObjectClass::PRIVATE_KEY,
+        ObjectClass::PUBLIC_KEY,
+    ];
+    let find_all = |attr: &Attribute| -> Result<Vec<cryptoki::object::ObjectHandle>, String> {
+        let mut out = Vec::new();
+        for class in key_classes {
+            out.extend(
+                session
+                    .find_objects(&[Attribute::Class(class), attr.clone()])
+                    .map_err(|e| format!("Hsm.destroy_key(): C_FindObjects: {e}"))?,
+            );
+        }
+        Ok(out)
+    };
+    let mut targets = match hex_decode(&key_id) {
+        Ok(id) if !id.is_empty() => find_all(&Attribute::Id(id))?,
+        _ => Vec::new(),
+    };
+    if targets.is_empty() {
+        targets = find_all(&Attribute::Label(key_id.as_bytes().to_vec()))?;
+        if targets.len() > 1 {
+            return Err(format!(
+                "Hsm.destroy_key(): {} key objects carry the label '{key_id}'; destroy by id",
+                targets.len()
+            ));
+        }
     }
+    if targets.is_empty() {
+        return Err(format!(
+            "Hsm.destroy_key(): no key object with id or label '{key_id}' on the token"
+        ));
+    }
+    for t in targets {
+        session
+            .destroy_object(t)
+            .map_err(|e| format!("Hsm.destroy_key(): C_DestroyObject: {e}"))?;
+    }
+    drop(session);
+    drop(pkcs11);
+    Ok(Value::Bool(true))
 }
 
 /// Hsm.list_slots(session_id?) → array of slot structs (real C_GetSlotList).
 fn crypto_hsm_list_slots(args: &[Value]) -> StdlibResult {
     let _ = args;
     let (pkcs11, _first_slot, module, _hsm_guard) =
-        hsm_open().map_err(|e| format!("Hsm.list_slots(): {e}"))?;
+        hsm_open(None).map_err(|e| format!("Hsm.list_slots(): {e}"))?;
     let slots = pkcs11
         .get_slots_with_token()
         .map_err(|e| format!("Hsm.list_slots(): C_GetSlotList: {e}"))?;
@@ -7530,8 +7828,6 @@ fn crypto_hsm_list_slots(args: &[Value]) -> StdlibResult {
             ],
         })
         .collect();
-    // Drop the PKCS#11 context before the guard so C_Finalize runs under the
-    // HSM lock (deterministic, not drop-order dependent).
     drop(pkcs11);
     Ok(Value::Array(out))
 }
@@ -12211,17 +12507,20 @@ mod tests {
         };
 
         let key = crypto_hsm_generate_key(&[
-            Value::String(session_id),
-            Value::String("RSA".into()),
-            Value::Int(2048),
+            Value::String(session_id.clone()),
+            Value::String("AES".into()),
+            Value::Int(256),
         ]);
         match key {
             Ok(Value::Struct { name, fields }) => {
                 assert_eq!(name, "HsmKey");
                 let kt = fields.iter().find(|(k, _)| k == "type").unwrap().1.as_string();
-                assert_eq!(kt, "RSA");
+                assert_eq!(kt, "AES");
                 let provider = fields.iter().find(|(k, _)| k == "provider").unwrap().1.as_string();
                 assert_ne!(provider, "simulated-pkcs11", "provider must be a real module, not a simulation");
+                // Do not leave the generated key on the token.
+                let id = fields.iter().find(|(k, _)| k == "id").unwrap().1.as_string();
+                let _ = crypto_hsm_destroy_key(&[Value::String(session_id.clone()), Value::String(id)]);
             }
             Err(e) => assert_hsm_error(&e),
             other => panic!("expected Struct or Err, got {other:?}"),
@@ -12231,33 +12530,387 @@ mod tests {
     #[test]
     fn test_hsm_import_destroy_key() {
         // Real Hsm.import_key requires a live PKCS#11 token; must fail honestly
-        // when none is present.
+        // when none is present. With a token, destroy_key must remove exactly
+        // the key that import_key reported (it used to destroy whatever object
+        // the token listed first, whatever id was passed).
+        let session_id = match crypto_hsm_connect(&[]) {
+            Ok(v @ Value::Struct { .. }) => match &v {
+                Value::Struct { fields, .. } => {
+                    fields.iter().find(|(k, _)| k == "session_id").unwrap().1.as_string()
+                }
+                _ => unreachable!(),
+            },
+            Err(e) => {
+                assert_hsm_error(&e);
+                return;
+            }
+            other => panic!("expected Struct or Err, got {other:?}"),
+        };
         let key = crypto_hsm_import_key(&[
-            Value::String("session-abc".into()),
+            Value::String(session_id.clone()),
             Value::String("deadbeef".repeat(8)),
             Value::String("AES".into()),
         ]);
-        match key {
+        let key_id = match key {
             Ok(Value::Struct { name, fields }) => {
                 assert_eq!(name, "HsmKey");
                 let imported = fields.iter().find(|(k, _)| k == "imported").unwrap();
                 match &imported.1 { Value::Bool(true) => {} other => panic!("expected Bool(true), got {other:?}") }
                 let provider = fields.iter().find(|(k, _)| k == "provider").unwrap().1.as_string();
                 assert_ne!(provider, "simulated-pkcs11", "provider must be a real module, not a simulation");
+                fields.iter().find(|(k, _)| k == "id").unwrap().1.as_string()
             }
-            Err(e) => assert_hsm_error(&e),
+            Err(e) => {
+                assert_hsm_error(&e);
+                return;
+            }
             other => panic!("expected Struct or Err, got {other:?}"),
-        }
+        };
 
-        // Destroy
+        // Destroy exactly the imported key.
         let destroyed = crypto_hsm_destroy_key(&[
-            Value::String("session-abc".into()),
-            Value::String("imported-xyz".into()),
+            Value::String(session_id),
+            Value::String(key_id),
         ]);
         match destroyed {
             Ok(Value::Bool(true)) => {}
             Err(e) => assert_hsm_error(&e),
             other => panic!("expected Bool(true) or Err, got {other:?}"),
+        }
+    }
+
+    // ── HSM regression tests (audit 2026-12) ──
+    //
+    // The ones below that need a token run only when TALLOW_TEST_SOFTHSM=1 and
+    // PKCS11_MODULE / SOFTHSM2_CONF / PKCS11_PIN point at a DISPOSABLE SoftHSM
+    // token (they create and destroy keys). Without it they return early, so
+    // CI without SoftHSM stays green. scripts/softhsm_test_token.sh creates one.
+
+    fn softhsm_enabled() -> bool {
+        std::env::var("TALLOW_TEST_SOFTHSM").as_deref() == Ok("1")
+    }
+
+    fn hsm_test_session() -> String {
+        match crypto_hsm_connect(&[]).expect("Hsm.connect on the test token") {
+            Value::Struct { fields, .. } => fields
+                .iter()
+                .find(|(k, _)| k == "session_id")
+                .unwrap()
+                .1
+                .as_string(),
+            other => panic!("expected HsmSession, got {other:?}"),
+        }
+    }
+
+    fn hsm_field(v: &Value, name: &str) -> String {
+        match v {
+            Value::Struct { fields, .. } => fields
+                .iter()
+                .find(|(k, _)| k == name)
+                .unwrap_or_else(|| panic!("missing field {name}"))
+                .1
+                .as_string(),
+            other => panic!("expected Struct, got {other:?}"),
+        }
+    }
+
+    fn hsm_key_ids(session_id: &str) -> Vec<String> {
+        match crypto_hsm_list_keys(&[Value::String(session_id.into())]).expect("list_keys") {
+            Value::Array(a) => a.iter().map(|k| hsm_field(k, "id")).collect(),
+            other => panic!("expected Array, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hsm_calls_refuse_a_session_id_not_from_connect() {
+        // Fails before any PKCS#11 module is touched, so this runs everywhere.
+        let bogus = Value::String("session-abc".into());
+        let calls: Vec<StdlibResult> = vec![
+            crypto_hsm_sign(&[bogus.clone(), Value::String("d".into())]),
+            crypto_hsm_encrypt(&[bogus.clone(), Value::String("d".into())]),
+            crypto_hsm_list_keys(&[bogus.clone()]),
+            crypto_hsm_generate_key(&[bogus.clone(), Value::String("AES".into()), Value::Int(256)]),
+            crypto_hsm_import_key(&[bogus.clone(), Value::String("00".repeat(32))]),
+            crypto_hsm_destroy_key(&[bogus.clone(), Value::String("01".into())]),
+        ];
+        for r in calls {
+            let e = r.expect_err("a non-connect session id must be refused");
+            assert!(e.contains("not a PKCS#11 session id"), "got: {e}");
+        }
+        assert_eq!(super::hsm_session_slot("t", "pkcs11:42:abcd").unwrap(), 42);
+    }
+
+    #[test]
+    fn hsm_sign_rejects_an_unsupported_algorithm() {
+        let e = crypto_hsm_sign(&[
+            Value::String("pkcs11:1:x".into()),
+            Value::String("data".into()),
+            Value::String("bogus_alg".into()),
+        ])
+        .expect_err("unknown algo must be refused, not ignored");
+        assert!(e.contains("unsupported algo"), "got: {e}");
+    }
+
+    #[test]
+    fn hsm_destroy_key_destroys_only_the_named_key() {
+        if !softhsm_enabled() {
+            return;
+        }
+        let sid = hsm_test_session();
+        let import = |label: &str| {
+            crypto_hsm_import_key(&[
+                Value::String(sid.clone()),
+                Value::String("11".repeat(32)),
+                Value::String("AES".into()),
+                Value::String(label.into()),
+            ])
+            .expect("import_key")
+        };
+        let k1 = hsm_field(&import("audit-destroy-k1"), "id");
+        let k2 = hsm_field(&import("audit-destroy-k2"), "id");
+        let before = hsm_key_ids(&sid);
+        assert!(before.contains(&k1) && before.contains(&k2));
+
+        // The old code returned true here after destroying the FIRST object on
+        // the token. Unknown ids must be an error and must destroy nothing.
+        let e = crypto_hsm_destroy_key(&[
+            Value::String(sid.clone()),
+            Value::String("no-such-key-id".into()),
+        ])
+        .expect_err("unknown key id must not destroy anything");
+        assert!(e.contains("no key object"), "got: {e}");
+        let still = hsm_key_ids(&sid);
+        assert!(
+            still.contains(&k1) && still.contains(&k2),
+            "a failed destroy must not remove any key"
+        );
+
+        let ok = crypto_hsm_destroy_key(&[Value::String(sid.clone()), Value::String(k1.clone())])
+            .expect("destroy by id");
+        assert!(matches!(ok, Value::Bool(true)));
+        let after = hsm_key_ids(&sid);
+        assert!(!after.contains(&k1), "the named key is gone");
+        assert!(after.contains(&k2), "the other key survives");
+        crypto_hsm_destroy_key(&[Value::String(sid), Value::String(k2)]).expect("cleanup");
+    }
+
+    #[test]
+    fn hsm_repeated_calls_in_one_process_work() {
+        if !softhsm_enabled() {
+            return;
+        }
+        // Each call used to C_Initialize again; the second one in a process
+        // failed with CKR_CRYPTOKI_ALREADY_INITIALIZED.
+        for _ in 0..3 {
+            let sid = hsm_test_session();
+            crypto_hsm_list_keys(&[Value::String(sid)]).expect("list_keys after connect");
+            crypto_hsm_list_slots(&[]).expect("list_slots");
+        }
+    }
+
+    #[test]
+    fn hsm_wrong_pin_is_an_error() {
+        if !softhsm_enabled() {
+            return;
+        }
+        let (pkcs11, slot, _m, guard) = super::hsm_open(None).expect("open");
+        let session = pkcs11.open_rw_session(slot).expect("session");
+        let e = super::hsm_login_with(&session, Some("definitely-not-the-pin".into()))
+            .expect_err("a wrong PIN must not be swallowed");
+        assert!(e.contains("C_Login"), "got: {e}");
+        drop(session);
+        drop(pkcs11);
+        drop(guard);
+    }
+
+    #[test]
+    fn hsm_connect_to_a_missing_slot_is_an_error() {
+        if !softhsm_enabled() {
+            return;
+        }
+        let e = crypto_hsm_connect(&[Value::Int(99_999_999_999)])
+            .expect_err("a slot that does not exist must not connect");
+        assert!(e.contains("no token in slot"), "got: {e}");
+    }
+
+    #[test]
+    fn hsm_generate_key_honours_bits_and_refuses_unsupported_types() {
+        if !softhsm_enabled() {
+            return;
+        }
+        let sid = hsm_test_session();
+        let e = crypto_hsm_generate_key(&[
+            Value::String(sid.clone()),
+            Value::String("RSA".into()),
+            Value::Int(2048),
+        ])
+        .expect_err("RSA must not be generated as a generic secret");
+        assert!(e.contains("not supported"), "got: {e}");
+        let k = crypto_hsm_generate_key(&[
+            Value::String(sid.clone()),
+            Value::String("AES".into()),
+            Value::Int(128),
+        ])
+        .expect("AES-128");
+        let id = hsm_field(&k, "id");
+        let slot_id = super::hsm_session_slot("t", &sid).unwrap();
+        {
+            use cryptoki::object::{Attribute, AttributeType};
+            let (pkcs11, slot, _m, _g) = super::hsm_open(Some(slot_id)).unwrap();
+            let session = pkcs11.open_rw_session(slot).unwrap();
+            super::hsm_login(&session).unwrap();
+            let h = session
+                .find_objects(&[Attribute::Id(super::hex_decode(&id).unwrap())])
+                .unwrap();
+            assert_eq!(h.len(), 1);
+            let attrs = session.get_attributes(h[0], &[AttributeType::ValueLen]).unwrap();
+            assert!(
+                attrs.iter().any(|a| matches!(a, Attribute::ValueLen(l) if std::ffi::c_ulong::from(*l) == 16)),
+                "AES-128 must be 16 bytes on the token, got {attrs:?}"
+            );
+        }
+        crypto_hsm_destroy_key(&[Value::String(sid), Value::String(id)]).expect("cleanup");
+    }
+
+    #[test]
+    fn hsm_encrypt_output_carries_its_iv_and_decrypts() {
+        if !softhsm_enabled() {
+            return;
+        }
+        use cryptoki::object::Attribute;
+        let sid = hsm_test_session();
+        let key = crypto_hsm_import_key(&[
+            Value::String(sid.clone()),
+            Value::String("22".repeat(32)),
+            Value::String("AES".into()),
+            Value::String("audit-encrypt-iv".into()),
+        ])
+        .expect("import AES key");
+        let key_id = hsm_field(&key, "id");
+        let plaintext = "attack at dawn, then again at dusk";
+        let out = crypto_hsm_encrypt(&[
+            Value::String(sid.clone()),
+            Value::String(plaintext.into()),
+            Value::String(key_id.clone()),
+        ])
+        .expect("encrypt");
+        let framed = super::hex_decode(&hsm_field(&out, "ciphertext")).unwrap();
+        let iv = super::hex_decode(&hsm_field(&out, "iv")).unwrap();
+        assert_eq!(iv.len(), 16);
+        assert_eq!(&framed[..16], iv.as_slice(), "ciphertext must start with the IV");
+        assert_eq!((framed.len() - 16) % 16, 0);
+
+        // Decrypt on the token with the IV taken from the output.
+        let slot_id = super::hsm_session_slot("t", &sid).unwrap();
+        let recovered = {
+            let (pkcs11, slot, _m, _g) = super::hsm_open(Some(slot_id)).unwrap();
+            let session = pkcs11.open_rw_session(slot).unwrap();
+            super::hsm_login(&session).unwrap();
+            let h = session
+                .find_objects(&[Attribute::Id(super::hex_decode(&key_id).unwrap())])
+                .unwrap();
+            assert_eq!(h.len(), 1);
+            let iv16: [u8; 16] = framed[..16].try_into().unwrap();
+            session
+                .decrypt(&Mechanism::AesCbcPad(iv16), h[0], &framed[16..])
+                .expect("C_Decrypt with the reported IV")
+        };
+        assert_eq!(recovered, plaintext.as_bytes());
+
+        // Two encryptions of the same plaintext use different IVs.
+        let again = crypto_hsm_encrypt(&[
+            Value::String(sid.clone()),
+            Value::String(plaintext.into()),
+            Value::String(key_id.clone()),
+        ])
+        .expect("encrypt again");
+        assert_ne!(hsm_field(&again, "iv"), hsm_field(&out, "iv"));
+        crypto_hsm_destroy_key(&[Value::String(sid), Value::String(key_id)]).expect("cleanup");
+    }
+
+    #[test]
+    fn hsm_sign_uses_the_named_key_and_mechanism() {
+        if !softhsm_enabled() {
+            return;
+        }
+        use cryptoki::object::{Attribute, ObjectClass};
+        let sid = hsm_test_session();
+        let slot_id = super::hsm_session_slot("t", &sid).unwrap();
+        // Two RSA key pairs created directly through cryptoki (the Tallow
+        // surface does not generate asymmetric keys).
+        let mut ids = Vec::new();
+        {
+            let (pkcs11, slot, _m, _g) = super::hsm_open(Some(slot_id)).unwrap();
+            let session = pkcs11.open_rw_session(slot).unwrap();
+            super::hsm_login(&session).unwrap();
+            for label in ["audit-sign-a", "audit-sign-b"] {
+                let id = super::hsm_new_key_id();
+                session
+                    .generate_key_pair(
+                        &Mechanism::RsaPkcsKeyPairGen,
+                        &[
+                            Attribute::Token(true),
+                            Attribute::Verify(true),
+                            Attribute::ModulusBits((2048 as std::ffi::c_ulong).into()),
+                            Attribute::PublicExponent(vec![1, 0, 1]),
+                            Attribute::Id(id.clone()),
+                            Attribute::Label(label.as_bytes().to_vec()),
+                        ],
+                        &[
+                            Attribute::Token(true),
+                            Attribute::Private(true),
+                            Attribute::Sensitive(true),
+                            Attribute::Sign(true),
+                            Attribute::Id(id.clone()),
+                            Attribute::Label(label.as_bytes().to_vec()),
+                        ],
+                    )
+                    .expect("RSA key pair");
+                ids.push(hex_encode(&id));
+            }
+        }
+        let sign = |algo: &str, key: Option<&str>| {
+            let mut a = vec![
+                Value::String(sid.clone()),
+                Value::String("hello".into()),
+                Value::String(algo.into()),
+            ];
+            if let Some(k) = key {
+                a.push(Value::String(k.into()));
+            }
+            crypto_hsm_sign(&a)
+        };
+        let e = sign("rsa-pkcs", None).expect_err("two candidate keys: must not pick one");
+        assert!(e.contains("qualify"), "got: {e}");
+        let e = sign("ecdsa-sha256", Some("audit-sign-a")).expect_err("algo must select the key type");
+        assert!(e.contains("no signing key"), "got: {e}");
+
+        let sig = match sign("rsa-pkcs", Some("audit-sign-a")).expect("sign with named key") {
+            Value::String(s) => super::hex_decode(&s).unwrap(),
+            other => panic!("expected hex signature, got {other:?}"),
+        };
+        {
+            let (pkcs11, slot, _m, _g) = super::hsm_open(Some(slot_id)).unwrap();
+            let session = pkcs11.open_rw_session(slot).unwrap();
+            super::hsm_login(&session).unwrap();
+            let public = |id: &str| {
+                session
+                    .find_objects(&[
+                        Attribute::Class(ObjectClass::PUBLIC_KEY),
+                        Attribute::Id(super::hex_decode(id).unwrap()),
+                    ])
+                    .unwrap()[0]
+            };
+            assert!(session
+                .verify(&Mechanism::Sha256RsaPkcs, public(&ids[0]), b"hello", &sig)
+                .is_ok());
+            assert!(session
+                .verify(&Mechanism::Sha256RsaPkcs, public(&ids[1]), b"hello", &sig)
+                .is_err());
+        }
+        for id in ids {
+            crypto_hsm_destroy_key(&[Value::String(sid.clone()), Value::String(id)])
+                .expect("cleanup");
         }
     }
 
