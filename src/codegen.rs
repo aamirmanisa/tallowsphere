@@ -9266,11 +9266,12 @@ void tallow_async_runtime_shutdown(void) {
             self.emit_line(&format!("{r_truth} = icmp ne i64 {r_i64}, 0"));
             let r_val = self.fresh_reg();
             self.emit_line(&format!("{r_val} = zext i1 {r_truth} to i64"));
+            let eval_exit_b = self.current_label();
             self.emit_line(&format!("br label %{done_b}"));
             self.body.push_str(&format!("{done_b}:\n"));
             let result = self.fresh_reg();
             self.emit_line(&format!(
-                "{result} = phi i64 [ {short_val}, %{short_b} ], [ {r_val}, %{eval_b} ]"
+                "{result} = phi i64 [ {short_val}, %{short_b} ], [ {r_val}, %{eval_exit_b} ]"
             ));
             // The result of `&&`/`||` is a Bool, not a number: printing the i64
             // form rendered `false` as 0. Answer I1 so every consumer — print,

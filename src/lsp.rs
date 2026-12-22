@@ -625,7 +625,7 @@ fn keyword_info(word: &str) -> Option<&'static str> {
         "struct" => Some("**struct** — Define a data structure\n\n```tallow\nstruct Point { x: f64, y: f64 }\n```"),
         "enum" => Some("**enum** — Define a tagged union\n\n```tallow\nenum Status { Active, Inactive, Pending(reason: String) }\n```"),
         "impl" => Some("**impl** — Implement methods on a type\n\n```tallow\nimpl Point { fn distance(self) -> f64 { ... } }\n```"),
-        "match" => Some("**match** — Exhaustive pattern matching\n\n```tallow\nmatch value { 1 -> \"one\", _ -> \"other\" }\n```"),
+        "match" => Some("**match** — Pattern matching (prefix or postfix)\n\n```tallow\nmatch value { 1 -> \"one\", _ -> \"other\" }\nvalue match { Ok(v) -> v, Err(e) -> fallback }\n```\n\nExhaustiveness is warned at compile time (`W0120`) for enums, `Result`, and `Optional` (add `_` or handle all variants)."),
         "for" => Some("**for** — Iterate over a collection or range\n\n```tallow\nfor item in items { ... }\nfor i in 0..10 { ... }\n```"),
         "while" => Some("**while** — Loop while condition is true\n\n```tallow\nwhile count < 10 { count = count + 1 }\n```"),
         "if" => Some("**if** — Conditional expression\n\n```tallow\nif condition { then_branch } else { else_branch }\n```"),

@@ -101,16 +101,16 @@ fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
 // ---------------------------------------------------------------------------
 
 /// Derive a 32-byte key from `password` + `salt` using Argon2id.
-fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
+fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
     use argon2::{Algorithm, Argon2, Params, Version};
 
     let params = Params::new(65536, 3, 4, Some(32))
         .map_err(|e| format!("pqc: invalid argon2 params: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .hash_password_into(password.as_bytes(), salt, &mut *key)
         .map_err(|e| format!("pqc: key derivation failed: {e}"))?;
     Ok(key)
 }
@@ -146,12 +146,12 @@ fn aes_decrypt(key: &[u8; 32], nonce: &[u8; 12], ciphertext: &[u8]) -> Result<Ve
 /// Derive a 32-byte AEAD key from the ML-KEM shared secret using a
 /// BLAKE3-keyed KDF (domain-separated so the same secret can never be
 /// confused with another purpose). Authenticated, unlike the old BLAKE3-XOR.
-fn pqc_layer_key(shared_secret: &[u8]) -> [u8; 32] {
+fn pqc_layer_key(shared_secret: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut kdf = blake3::Hasher::new();
     kdf.update(b"tallow-pqc-layer2-v1");
     kdf.update(shared_secret);
     let out = kdf.finalize();
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(out.as_bytes());
     key
 }
@@ -166,13 +166,12 @@ fn pqc_layer_encrypt(shared_secret: &[u8], data: &[u8]) -> Result<(Vec<u8>, [u8;
     let mut nonce_bytes = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce_bytes);
 
-    let cipher = Aes256Gcm::new(aes_gcm::Key::<Aes256Gcm>::from_slice(&key));
+    let cipher = Aes256Gcm::new(aes_gcm::Key::<Aes256Gcm>::from_slice(&*key));
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ct = cipher
         .encrypt(nonce, data)
         .map_err(|e| format!("pqc: post-quantum AEAD encrypt failed: {e}"))?;
 
-    Zeroizing::new(key); // wipe the derived key
     Ok((ct, nonce_bytes))
 }
 
@@ -185,13 +184,12 @@ fn pqc_layer_decrypt(
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 
     let key = pqc_layer_key(shared_secret);
-    let cipher = Aes256Gcm::new(aes_gcm::Key::<Aes256Gcm>::from_slice(&key));
+    let cipher = Aes256Gcm::new(aes_gcm::Key::<Aes256Gcm>::from_slice(&*key));
     let nonce = Nonce::from_slice(nonce);
     let pt = cipher
         .decrypt(nonce, ciphertext)
         .map_err(|_| "pqc: post-quantum AEAD decrypt failed (wrong key or tampered data)".to_string())?;
 
-    Zeroizing::new(key); // wipe the derived key
     Ok(pt)
 }
 
@@ -237,7 +235,7 @@ pub fn pqc_hybrid_encrypt(
     // 1. Generate ephemeral ML-KEM-768 keypair
     let (dk, ek) = MlKem768::generate(&mut rand_core_06::OsRng);
     let ek_bytes: Vec<u8> = EncodedSizeUser::as_bytes(&ek).to_vec();
-    let dk_bytes: Vec<u8> = EncodedSizeUser::as_bytes(&dk).to_vec();
+    let dk_bytes: Zeroizing<Vec<u8>> = Zeroizing::new(EncodedSizeUser::as_bytes(&dk).to_vec());
 
     // 2. Derive AES key -- salt is deterministically derived from EK (unique per blob)
     let salt_hash = blake3::hash(&ek_bytes);
@@ -253,7 +251,7 @@ pub fn pqc_hybrid_encrypt(
     let (ct, ss) = ek
         .encapsulate(&mut rand_core_06::OsRng)
         .map_err(|_| "pqc: ML-KEM-768 encapsulation failed".to_string())?;
-    let ss_bytes: Vec<u8> = ss.into_iter().collect();
+    let ss_bytes: Zeroizing<Vec<u8>> = Zeroizing::new(ss.into_iter().collect());
     let ct_bytes: Vec<u8> = ct.into_iter().collect();
 
     // 5. Authenticated second layer keyed by the ML-KEM shared secret
@@ -268,10 +266,7 @@ pub fn pqc_hybrid_encrypt(
         version: 2,
     };
 
-    // Wipe ephemeral secrets from the stack heap
     let dk_hex = hex_encode(&dk_bytes);
-    Zeroizing::new(ss_bytes);
-    Zeroizing::new(aes_key);
     Ok((blob, dk_hex))
 }
 
@@ -297,7 +292,7 @@ pub fn pqc_hybrid_decrypt(
     }
 
     // 1. Decapsulate ML-KEM
-    let dk_bytes = hex_decode(decapsulation_key)?;
+    let dk_bytes = Zeroizing::new(hex_decode(decapsulation_key)?);
     let ct_bytes = hex_decode(&blob.pqc_ciphertext)?;
 
     let dk_encoded = ml_kem::array::Array::try_from(dk_bytes.as_slice()).map_err(|_| {
@@ -317,7 +312,7 @@ pub fn pqc_hybrid_decrypt(
     let ss = dk
         .decapsulate(&ct_encoded)
         .map_err(|_| "pqc: ML-KEM-768 decapsulation failed".to_string())?;
-    let ss_bytes: Vec<u8> = ss.into_iter().collect();
+    let ss_bytes: Zeroizing<Vec<u8>> = Zeroizing::new(ss.into_iter().collect());
 
     // 2. Decrypt the second AEAD layer
     let double_encrypted = hex_decode(&blob.encrypted_data)?;
@@ -342,8 +337,6 @@ pub fn pqc_hybrid_decrypt(
     };
 
     let pt = aes_decrypt(&aes_key, &nonce_bytes, &classical_ciphertext)?;
-    Zeroizing::new(ss_bytes);
-    Zeroizing::new(aes_key);
     Ok(pt)
 }
 
@@ -370,7 +363,7 @@ pub fn pqc_wrap_dk(
 ) -> Result<([u8; 12], Vec<u8>), String> {
     use rand::RngCore;
 
-    let dk = hex_decode(dk_hex)?;
+    let dk = Zeroizing::new(hex_decode(dk_hex)?);
     if dk.len() != MLKEM768_DK_LEN {
         return Err(format!(
             "pqc: invalid ML-KEM-768 decapsulation key size (got {}, expected {MLKEM768_DK_LEN})",
@@ -386,8 +379,6 @@ pub fn pqc_wrap_dk(
     rand::rng().fill_bytes(&mut nonce);
     let wrapped = aes_encrypt(&key, &nonce, &dk)?;
 
-    Zeroizing::new(key);
-    Zeroizing::new(dk);
     Ok((nonce, wrapped))
 }
 
@@ -405,8 +396,10 @@ pub fn pqc_unwrap_dk(
     let salt = blake3::hash(&ek);
     let key = derive_key(password, salt.as_bytes())?;
 
-    let dk = aes_decrypt(&key, nonce, wrapped_dk)
-        .map_err(|e| format!("pqc: DK unwrap failed (wrong password or tampered header): {e}"))?;
+    let dk = Zeroizing::new(
+        aes_decrypt(&key, nonce, wrapped_dk)
+            .map_err(|e| format!("pqc: DK unwrap failed (wrong password or tampered header): {e}"))?,
+    );
     if dk.len() != MLKEM768_DK_LEN {
         return Err(format!(
             "pqc: unwrapped key has invalid size {} (expected {MLKEM768_DK_LEN})",
@@ -414,9 +407,7 @@ pub fn pqc_unwrap_dk(
         ));
     }
 
-    Zeroizing::new(key);
     let dk_hex = hex_encode(&dk);
-    Zeroizing::new(dk);
     Ok(dk_hex)
 }
 

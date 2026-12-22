@@ -17,12 +17,11 @@
 //! OPRF and key exchange over ristretto255 with TripleDH/SHA-512 — the crate's
 //! default pairing, which is what its test vectors and examples use.
 //!
-//! The key-stretching function is `Identity`: OPAQUE's KSF runs client-side on
-//! the password before the OPRF, so this is a hardening parameter, not a
-//! correctness one. A memory-hard KSF (Argon2id) belongs here before this is
-//! used against a real credential store; it is called out in the plan rather
-//! than silently defaulted, because changing it later invalidates every
-//! registration record.
+//! The key-stretching function is `argon2::Argon2<'static>` (memory-hard
+//! Argon2id; `opaque-ke` implements `Ksf` directly for `argon2::Argon2<'_>`):
+//! OPAQUE's KSF runs client-side on the password before the OPRF, hardening
+//! offline dictionary attacks against leaked credential records. Changing the
+//! KSF invalidates every prior registration record created under `Identity`.
 
 use opaque_ke::{
     CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
@@ -39,7 +38,7 @@ pub struct Cs;
 impl CipherSuite for Cs {
     type OprfCs = opaque_ke::Ristretto255;
     type KeyExchange = opaque_ke::TripleDh<opaque_ke::Ristretto255, sha2::Sha512>;
-    type Ksf = opaque_ke::ksf::Identity;
+    type Ksf = argon2::Argon2<'static>;
 }
 
 fn enc<T: Serialize>(v: &T, what: &str) -> Result<String, String> {
@@ -209,7 +208,7 @@ pub fn login_server_finish(state_hex: &str, finalization_hex: &str) -> Result<St
 /// Ciphersuite description, so a caller can record what a credential was
 /// registered under (changing it invalidates every record).
 pub fn suite_name() -> &'static str {
-    "OPAQUE(ristretto255, TripleDH/SHA-512, KSF=Identity) — RFC 9807"
+    "OPAQUE(ristretto255, TripleDH/SHA-512, KSF=Argon2id) — RFC 9807"
 }
 
 #[cfg(test)]

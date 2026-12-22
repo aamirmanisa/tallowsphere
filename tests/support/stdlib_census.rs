@@ -243,7 +243,8 @@ pub fn render(stem: &str, call: &str, opts: &Opts) -> String {
     if opts.opsec_waiver {
         out.push_str(
             "@opsec_waiver(rule: \"E5102\", reason: \"native-lowering census probe: \
-             the call is compiled and never executed\", reviewer: \"harbor\")\n",
+             the call is compiled and never executed\", reviewer: \"harbor\", \
+             expires_ms: 4102444800000)\n",
         );
     }
     if opts.legal {

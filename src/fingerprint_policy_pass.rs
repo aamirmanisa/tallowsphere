@@ -53,8 +53,9 @@
 //!   missing contact info.
 //!
 //! Escapes are the existing, logged `@opsec_waiver(rule: "...", reason: ...,
-//! reviewer: ...)` annotation (same vocabulary as the sibling E5001–E5004
-//! gates: the waiver suppresses the rule and emits W5001, never silently).
+//! reviewer: ..., expires_ms: <epoch-ms>)` annotation (same vocabulary as the
+//! sibling E5001–E5004 gates: live waivers suppress the rule and emit W5001,
+//! never silently; missing or expired `expires_ms` is rejected with E5005).
 //!
 //! # Scope note
 //! This pass is static: it gates *sources* (annotations, known stdlib
@@ -237,8 +238,19 @@ struct WaiverUse {
     rule: Option<String>,
     reason: Option<String>,
     reviewer: Option<String>,
+    /// Mandatory expiry (epoch ms), matching `tier_gate::Waiver::expires_ms`.
+    /// `None` (missing/non-literal) or `<= now_ms` is rejected — no perpetual waivers.
+    expires_ms: Option<i64>,
     fn_name: String,
     span: Span,
+}
+
+impl WaiverUse {
+    /// Hard boundary matching `tier_gate::Waiver::is_live`: `expires_ms > now_ms`.
+    /// Missing or non-literal `expires_ms` is rejected (no perpetual waivers).
+    fn is_live(&self, now_ms: i64) -> bool {
+        self.expires_ms.is_some_and(|exp| exp > now_ms)
+    }
 }
 
 // ── Free helpers over the AST ────────────────────────────────────────────────
@@ -274,6 +286,27 @@ fn ann_arg_str(ann: &Annotation, arg_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Named integer-literal annotation argument (used for `expires_ms:` on
+/// `@opsec_waiver`, matching `tier_gate::Waiver::expires_ms`).
+fn ann_arg_i64(ann: &Annotation, arg_name: &str) -> Option<i64> {
+    for arg in &ann.args {
+        if arg.name == arg_name {
+            if let ExprKind::IntLit(v) = arg.value.kind {
+                return i64::try_from(v).ok();
+            }
+        }
+    }
+    None
+}
+
+/// Current wall-clock time in epoch milliseconds, for waiver expiry checks.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Named `.ident` annotation argument.
@@ -318,6 +351,7 @@ fn collect_waivers(program: &Program) -> Vec<WaiverUse> {
                     rule: ann_arg_str(ann, "rule"),
                     reason: ann_arg_str(ann, "reason"),
                     reviewer: ann_arg_str(ann, "reviewer"),
+                    expires_ms: ann_arg_i64(ann, "expires_ms"),
                     fn_name: f.name.clone(),
                     span: ann.span,
                 });
@@ -961,8 +995,14 @@ impl<'a> FingerprintPolicyPass<'a> {
             .cloned();
         match found {
             Some(w) => {
-                self.note_waiver(&w);
-                true
+                let now = now_ms();
+                if w.is_live(now) {
+                    self.note_waiver(&w);
+                    true
+                } else {
+                    self.reject_waiver(&w, now);
+                    false
+                }
             }
             None => false,
         }
@@ -979,11 +1019,46 @@ impl<'a> FingerprintPolicyPass<'a> {
             .cloned();
         match found {
             Some(w) => {
-                self.note_waiver(&w);
-                true
+                let now = now_ms();
+                if w.is_live(now) {
+                    self.note_waiver(&w);
+                    true
+                } else {
+                    self.reject_waiver(&w, now);
+                    false
+                }
             }
             None => false,
         }
+    }
+
+    /// Emit the (deduplicated) E5005 diagnostic for a missing-expiry or expired
+    /// `@opsec_waiver` (no perpetual waivers; matching `tier_gate::Waiver`).
+    fn reject_waiver(&mut self, w: &WaiverUse, now: i64) {
+        let key = format!("expired::{}::{}", w.rule.clone().unwrap_or_default(), w.fn_name);
+        if !self.waiver_reported.insert(key) {
+            return;
+        }
+        let rule = w.rule.clone().unwrap_or_else(|| "?".into());
+        let detail = match w.expires_ms {
+            None => format!(
+                "opsec waiver rejected: fingerprint rule `{rule}` on `{}` is missing a valid \
+                 `expires_ms:` integer literal (epoch ms) — perpetual waivers are not allowed",
+                w.fn_name
+            ),
+            Some(exp) => format!(
+                "opsec waiver expired: fingerprint rule `{rule}` on `{}` expired at \
+                 expires_ms={exp} (now_ms={now}) — renew with a future timestamp or remove the \
+                 waiver",
+                w.fn_name
+            ),
+        };
+        self.diags.push(
+            Diagnostic::error("E5005", detail, w.span).with_help(
+                "add a future epoch-ms expiry: @opsec_waiver(rule: \"...\", reason: ..., \
+                 reviewer: ..., expires_ms: <future-epoch-ms>)",
+            ),
+        );
     }
 
     fn note_waiver(&mut self, w: &WaiverUse) {
@@ -991,12 +1066,14 @@ impl<'a> FingerprintPolicyPass<'a> {
         if !self.waiver_reported.insert(key) {
             return;
         }
+        let exp = w.expires_ms.unwrap_or(0);
         self.diags.push(
             Diagnostic::warning(
                 "W5001",
                 format!(
                     "opsec waiver in effect: fingerprint rule `{}` waived on `{}` by reviewer \
-                     '{}' (reason: '{}') — the escape is logged in this build, not silent",
+                     '{}' (reason: '{}', expires_ms: {exp}) — the escape is logged in this build, \
+                     not silent",
                     w.rule.clone().unwrap_or_else(|| "?".into()),
                     w.fn_name,
                     w.reviewer.clone().unwrap_or_else(|| "unspecified".into()),
@@ -1005,8 +1082,8 @@ impl<'a> FingerprintPolicyPass<'a> {
                 w.span,
             )
             .with_help(
-                "waivers are single-rule and auditable; remove once the underlying condition \
-                 is resolved (agent-03 R-1)",
+                "waivers are single-rule, time-bounded, and auditable; remove once the \
+                 underlying condition is resolved (agent-03 R-1)",
             ),
         );
     }
@@ -1180,7 +1257,7 @@ fn main() { print(add(1, 2)) }
     fn e5100_waiver_suppresses_and_emits_w5001() {
         let diags = run_fp_pass(
             r#"
-@opsec_waiver(rule: "E5100", reason: "internal dry-run tooling", reviewer: "ops-lead")
+@opsec_waiver(rule: "E5100", reason: "internal dry-run tooling", reviewer: "ops-lead", expires_ms: 4102444800000)
 fn collect() -> String {
     let r = fetch("https://example.org/a")
     r.text()
@@ -1191,6 +1268,42 @@ fn main() { print(collect()) }
         );
         assert!(!has(&diags, "E5100"), "waived: {:?}", diags.items);
         assert!(has(&diags, "W5001"), "waiver must be visible: {:?}", diags.items);
+    }
+
+    #[test]
+    fn opsec_waiver_missing_expiry_rejected() {
+        let diags = run_fp_pass(
+            r#"
+@opsec_waiver(rule: "E5100", reason: "perpetual waiver", reviewer: "ops-lead")
+fn collect() -> String {
+    let r = fetch("https://example.org/a")
+    r.text()
+}
+
+fn main() { print(collect()) }
+"#,
+        );
+        assert!(has(&diags, "E5100"), "waiver without expires_ms must not suppress E5100: {:?}", diags.items);
+        assert!(has(&diags, "E5005"), "missing expires_ms must emit E5005: {:?}", diags.items);
+        assert!(!has(&diags, "W5001"), "rejected waiver must not emit W5001: {:?}", diags.items);
+    }
+
+    #[test]
+    fn opsec_waiver_expired_rejected() {
+        let diags = run_fp_pass(
+            r#"
+@opsec_waiver(rule: "E5104", reason: "stale waiver", reviewer: "ops-lead", expires_ms: 1000)
+fn sneak() {
+    TlsFragment.fragment_hello("example.org")
+}
+
+@fingerprint_policy(policy: .normalize, bot_identity: "TallowScraper/0.1 (+https://x)")
+fn main() { sneak() }
+"#,
+        );
+        assert!(has(&diags, "E5104"), "expired waiver must not suppress E5104: {:?}", diags.items);
+        assert!(has(&diags, "E5005"), "expired waiver must emit E5005: {:?}", diags.items);
+        assert!(!has(&diags, "W5001"), "expired waiver must not emit W5001: {:?}", diags.items);
     }
 
     // ── Happy path ───────────────────────────────────────────────────────
@@ -1408,7 +1521,7 @@ fn main() { ech_call() }
     fn e5104_waiver_suppresses() {
         let diags = run_fp_pass(
             r#"
-@opsec_waiver(rule: "E5104", reason: "censored-network field use", reviewer: "ops-lead")
+@opsec_waiver(rule: "E5104", reason: "censored-network field use", reviewer: "ops-lead", expires_ms: 4102444800000)
 fn sneak() {
     TlsFragment.fragment_hello("example.org")
 }

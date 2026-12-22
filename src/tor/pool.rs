@@ -75,19 +75,19 @@ pub struct TorBrowserEgress {
 /// SOCKS5 credentials (RFC 1929) so Tor's `IsolateSOCKSAuth` assigns that
 /// stream its own circuit.
 ///
-/// Returns e.g. `socks5://<user>:<pass>@127.0.0.1:9050` when auth is present,
-/// or `socks5://127.0.0.1:9050` when not.
+/// Returns e.g. `socks5h://<user>:<pass>@127.0.0.1:9050` when auth is present,
+/// or `socks5h://127.0.0.1:9050` when not (remote DNS, .onion-capable).
 pub fn tor_proxy_url(cfg: &ProxyConfig) -> String {
     let addr = cfg.socks5_addr;
     match &cfg.auth {
         Some(a) => format!(
-            "socks5://{}:{}@{}:{}",
+            "socks5h://{}:{}@{}:{}",
             a.username,
             a.password,
             addr.ip(),
             addr.port()
         ),
-        None => format!("socks5://{}:{}", addr.ip(), addr.port()),
+        None => format!("socks5h://{}:{}", addr.ip(), addr.port()),
     }
 }
 
@@ -483,7 +483,7 @@ mod tests {
             tor_mode: true,
             auth: None,
         };
-        assert_eq!(tor_proxy_url(&no_auth), "socks5://127.0.0.1:9050");
+        assert_eq!(tor_proxy_url(&no_auth), "socks5h://127.0.0.1:9050");
 
         let with_auth = ProxyConfig {
             socks5_addr: ([127, 0, 0, 1], 9052).into(),
@@ -496,13 +496,14 @@ mod tests {
         let url = tor_proxy_url(&with_auth);
         assert_eq!(
             url,
-            "socks5://example.com:deadbeefdeadbeef@127.0.0.1:9052"
+            "socks5h://example.com:deadbeefdeadbeef@127.0.0.1:9052"
         );
-        // The SOCKS username (RFC 1929) must carry the stream/domain id so Tor's
+        // Must use remote-DNS socks5h:// (never socks5://) and carry the
+        // stream/domain id as the SOCKS username (RFC 1929) so Tor's
         // IsolateSOCKSAuth assigns a distinct circuit per domain.
         assert!(
-            url.starts_with("socks5://example.com:"),
-            "domain id must be the SOCKS username in the proxy URL: {url}"
+            url.starts_with("socks5h://example.com:"),
+            "domain id must be the SOCKS username in the socks5h proxy URL: {url}"
         );
     }
 

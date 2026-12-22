@@ -41,9 +41,12 @@
 //! - `@burn_plan` actually executing at run end → logged run-end event.
 //!
 //! # Waivers
-//! `@opsec_waiver(rule: "E5xxx", reason: "...", reviewer: "...")` on the
-//! offending function **or** on `main` suppresses exactly that one rule and
-//! emits `W5001` ("waiver in effect") so the escape is visible in every build.
+//! `@opsec_waiver(rule: "E5xxx", reason: "...", reviewer: "...", expires_ms: <epoch-ms>)`
+//! on the offending function **or** on `main` suppresses exactly that one rule
+//! and emits `W5001` ("waiver in effect") so the escape is visible in every build.
+//! Waivers require a mandatory `expires_ms` (matching `tier_gate::Waiver::expires_ms`);
+//! missing or expired (`expires_ms <= now_ms`) waivers are rejected with `E5005`
+//! and do **not** suppress the rule (no perpetual waivers).
 //! This is a logged, auditable escape — not a silent bypass (A5.2.1 §4).
 //!
 //! # Program scope
@@ -92,9 +95,20 @@ struct WaiverUse {
     rule: Option<String>,
     reason: Option<String>,
     reviewer: Option<String>,
+    /// Mandatory expiry (epoch ms), matching `tier_gate::Waiver::expires_ms`.
+    /// `None` (missing/non-literal) or `<= now_ms` is rejected — no perpetual waivers.
+    expires_ms: Option<i64>,
     /// Function carrying the waiver; `"main"` means program scope.
     fn_name: String,
     span: Span,
+}
+
+impl WaiverUse {
+    /// Hard boundary matching `tier_gate::Waiver::is_live`: `expires_ms > now_ms`.
+    /// Missing or non-literal `expires_ms` is rejected (no perpetual waivers).
+    fn is_live(&self, now_ms: i64) -> bool {
+        self.expires_ms.is_some_and(|exp| exp > now_ms)
+    }
 }
 
 /// Kind of direct-egress opt-out fact found in program data.
@@ -142,6 +156,27 @@ fn ann_arg_str(ann: &Annotation, arg_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extract a named integer-literal argument from an annotation (used for
+/// `expires_ms:` on `@opsec_waiver`, matching `tier_gate::Waiver::expires_ms`).
+fn ann_arg_i64(ann: &Annotation, arg_name: &str) -> Option<i64> {
+    for arg in &ann.args {
+        if arg.name == arg_name {
+            if let ExprKind::IntLit(v) = arg.value.kind {
+                return i64::try_from(v).ok();
+            }
+        }
+    }
+    None
+}
+
+/// Current wall-clock time in epoch milliseconds, for waiver expiry checks.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Collect all `@persona` uses, program-wide.
@@ -195,6 +230,7 @@ fn collect_waivers(program: &Program) -> Vec<WaiverUse> {
                     rule: ann_arg_str(ann, "rule"),
                     reason: ann_arg_str(ann, "reason"),
                     reviewer: ann_arg_str(ann, "reviewer"),
+                    expires_ms: ann_arg_i64(ann, "expires_ms"),
                     fn_name: f.name.clone(),
                     span: ann.span,
                 });
@@ -495,11 +531,45 @@ impl<'a> OpsecGatesPass<'a> {
             .cloned();
         match found {
             Some(w) => {
-                self.note_waiver(&w);
-                true
+                let now = now_ms();
+                if w.is_live(now) {
+                    self.note_waiver(&w);
+                    true
+                } else {
+                    self.reject_waiver(&w, now);
+                    false
+                }
             }
             None => false,
         }
+    }
+
+    /// Emit the (deduplicated) E5005 diagnostic for a missing-expiry or expired
+    /// `@opsec_waiver` (no perpetual waivers; matching `tier_gate::Waiver`).
+    fn reject_waiver(&mut self, w: &WaiverUse, now: i64) {
+        let key = format!("expired::{}::{}", w.rule.clone().unwrap_or_default(), w.fn_name);
+        if !self.waiver_reported.insert(key) {
+            return;
+        }
+        let rule = w.rule.clone().unwrap_or_else(|| "?".into());
+        let detail = match w.expires_ms {
+            None => format!(
+                "opsec waiver rejected: rule `{rule}` on `{}` is missing a valid `expires_ms:` \
+                 integer literal (epoch ms) — perpetual waivers are not allowed",
+                w.fn_name
+            ),
+            Some(exp) => format!(
+                "opsec waiver expired: rule `{rule}` on `{}` expired at expires_ms={exp} \
+                 (now_ms={now}) — renew with a future timestamp or remove the waiver",
+                w.fn_name
+            ),
+        };
+        self.diags.push(
+            Diagnostic::error("E5005", detail, w.span).with_help(
+                "add a future epoch-ms expiry: @opsec_waiver(rule: \"...\", reason: ..., \
+                 reviewer: ..., expires_ms: <future-epoch-ms>)",
+            ),
+        );
     }
 
     /// Emit the (deduplicated) W5001 "waiver in effect" warning.
@@ -508,12 +578,14 @@ impl<'a> OpsecGatesPass<'a> {
         if !self.waiver_reported.insert(key) {
             return;
         }
+        let exp = w.expires_ms.unwrap_or(0);
         self.diags.push(
             Diagnostic::warning(
                 "W5001",
                 format!(
-                    "opsec waiver in effect: rule `{}` waived on `{}` by reviewer '{}' (reason: '{}') — \
-                     the escape is logged in this build, not silent",
+                    "opsec waiver in effect: rule `{}` waived on `{}` by reviewer '{}' \
+                     (reason: '{}', expires_ms: {exp}) — the escape is logged in this build, \
+                     not silent",
                     w.rule.clone().unwrap_or_else(|| "?".into()),
                     w.fn_name,
                     w.reviewer.clone().unwrap_or_else(|| "unspecified".into()),
@@ -522,8 +594,8 @@ impl<'a> OpsecGatesPass<'a> {
                 w.span,
             )
             .with_help(
-                "waivers are single-rule and auditable; remove once the underlying condition is \
-                 resolved (A5.2.1 §4)",
+                "waivers are single-rule, time-bounded, and auditable; remove once the \
+                 underlying condition is resolved (A5.2.1 §4)",
             ),
         );
     }
@@ -1022,7 +1094,7 @@ fn main() { print(collect_a()) }
     fn e5001_waiver_suppresses_and_emits_w5001() {
         let diags = run_gates_pass(
             r#"
-@opsec_waiver(rule: "E5001", reason: "benign dev sandbox", reviewer: "ops-lead")
+@opsec_waiver(rule: "E5001", reason: "benign dev sandbox", reviewer: "ops-lead", expires_ms: 4102444800000)
 @persona(id: "alpha-1", compartment: "x")
 fn one() { print("1") }
 
@@ -1034,6 +1106,40 @@ fn main() { one() }
         );
         assert!(!has(&diags, "E5001"), "waived rule must not error: {:?}", diags.items);
         assert!(has(&diags, "W5001"), "waiver must be visible as W5001: {:?}", diags.items);
+    }
+
+    #[test]
+    fn opsec_waiver_missing_expiry_rejected() {
+        let diags = run_gates_pass(
+            r#"
+@opsec_waiver(rule: "E5002", reason: "no expiry perpetual waiver", reviewer: "ops-lead")
+@legal(basis: .public_data, purpose: "corpus", personal_data: false)
+fn main() {
+    let mode = env.get("TALLOW_ALLOW_DIRECT")
+    print(mode)
+}
+"#,
+        );
+        assert!(has(&diags, "E5002"), "waiver without expires_ms must not suppress E5002: {:?}", diags.items);
+        assert!(has(&diags, "E5005"), "missing expires_ms must emit E5005: {:?}", diags.items);
+        assert!(!has(&diags, "W5001"), "rejected waiver must not emit W5001: {:?}", diags.items);
+    }
+
+    #[test]
+    fn opsec_waiver_expired_rejected() {
+        let diags = run_gates_pass(
+            r#"
+@opsec_waiver(rule: "E5002", reason: "stale waiver", reviewer: "ops-lead", expires_ms: 1000)
+@legal(basis: .public_data, purpose: "corpus", personal_data: false)
+fn main() {
+    let mode = env.get("TALLOW_ALLOW_DIRECT")
+    print(mode)
+}
+"#,
+        );
+        assert!(has(&diags, "E5002"), "expired waiver must not suppress E5002: {:?}", diags.items);
+        assert!(has(&diags, "E5005"), "expired waiver must emit E5005: {:?}", diags.items);
+        assert!(!has(&diags, "W5001"), "expired waiver must not emit W5001: {:?}", diags.items);
     }
 
     // ── E5002 ────────────────────────────────────────────────────────────
@@ -1059,7 +1165,7 @@ fn main() {
     fn e5002_waiver_suppresses_and_emits_w5001() {
         let diags = run_gates_pass(
             r#"
-@opsec_waiver(rule: "E5002", reason: "operator debug rescue", reviewer: "ops-lead")
+@opsec_waiver(rule: "E5002", reason: "operator debug rescue", reviewer: "ops-lead", expires_ms: 4102444800000)
 @legal(basis: .public_data, purpose: "corpus", personal_data: false)
 fn main() {
     let mode = env.get("TALLOW_ALLOW_DIRECT")
@@ -1259,7 +1365,7 @@ fn main() {
     fn e5004_waiver_suppresses_and_emits_w5001() {
         let diags = run_gates_pass(
             r#"
-@opsec_waiver(rule: "E5004", reason: "internal dry-run tooling", reviewer: "ops-lead")
+@opsec_waiver(rule: "E5004", reason: "internal dry-run tooling", reviewer: "ops-lead", expires_ms: 4102444800000)
 fn main() {
     let r = fetch("https://example.org/dry")
     print(r.text())

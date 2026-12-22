@@ -16,10 +16,11 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use tfhe::prelude::*;
-use tfhe::{ClientKey, ConfigBuilder, FheUint8};
+use tfhe::{ClientKey, ConfigBuilder, FheUint8, ServerKey};
 
 struct Session {
     client_key: ClientKey,
+    server_key: ServerKey,
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Session>> {
@@ -33,26 +34,39 @@ fn handle_for(n: usize) -> String {
 
 /// Generate a client key and install its server key for this process.
 ///
-/// The server key is process-global in `tfhe`; generating a second session
-/// replaces it, which would break the first session's ciphertexts. The caller
-/// gets a fresh handle each time, and `encrypt`/`eval` re-install the session's
-/// server key before use so that two sessions can coexist in one process.
+/// The server key is installed globally/thread-locally in `tfhe`; generating a
+/// second session replaces it, which would break the first session's
+/// ciphertexts. Each `Session` retains its own `ServerKey`, and `add`
+/// re-installs it before evaluating so two sessions can coexist cleanly.
 pub fn keygen() -> Result<String, String> {
     let config = ConfigBuilder::default().build();
     let (client_key, server_key) = tfhe::generate_keys(config);
-    tfhe::set_server_key(server_key);
+    tfhe::set_server_key(server_key.clone());
     let mut reg = registry().lock().map_err(|_| "fhe registry poisoned".to_string())?;
     let handle = handle_for(reg.len());
-    reg.insert(handle.clone(), Session { client_key });
+    reg.insert(
+        handle.clone(),
+        Session {
+            client_key,
+            server_key,
+        },
+    );
     Ok(handle)
 }
 
-fn with_client<T>(handle: &str, f: impl FnOnce(&ClientKey) -> Result<T, String>) -> Result<T, String> {
+fn with_session<T>(
+    handle: &str,
+    f: impl FnOnce(&Session) -> Result<T, String>,
+) -> Result<T, String> {
     let reg = registry().lock().map_err(|_| "fhe registry poisoned".to_string())?;
     let session = reg
         .get(handle)
         .ok_or_else(|| format!("unknown fhe handle '{handle}' (keys do not survive the process)"))?;
-    f(&session.client_key)
+    f(session)
+}
+
+fn with_client<T>(handle: &str, f: impl FnOnce(&ClientKey) -> Result<T, String>) -> Result<T, String> {
+    with_session(handle, |session| f(&session.client_key))
 }
 
 /// Encrypt one byte. Returns the serialized ciphertext as hex.
@@ -66,7 +80,10 @@ pub fn encrypt(handle: &str, value: u8) -> Result<String, String> {
 
 /// Homomorphically add two ciphertexts. The plaintexts never leave the ciphertexts.
 pub fn add(handle: &str, a_hex: &str, b_hex: &str) -> Result<String, String> {
-    with_client(handle, |_| {
+    with_session(handle, |session| {
+        // Re-install this session's server key before evaluating so a later
+        // `keygen()` cannot clobber it.
+        tfhe::set_server_key(session.server_key.clone());
         let a: FheUint8 = deserialize(a_hex)?;
         let b: FheUint8 = deserialize(b_hex)?;
         let sum = &a + &b;
@@ -115,5 +132,24 @@ mod tests {
     #[test]
     fn unknown_handle_is_an_error() {
         assert!(encrypt("fhe-none", 1).is_err());
+    }
+
+    #[test]
+    fn two_sessions_coexist_without_clobbering_server_key() {
+        let h1 = keygen().expect("keygen 1");
+        let a1 = encrypt(&h1, 10).expect("encrypt a1");
+        let b1 = encrypt(&h1, 20).expect("encrypt b1");
+
+        // Creating a second session replaces tfhe's active server key.
+        let h2 = keygen().expect("keygen 2");
+        let a2 = encrypt(&h2, 100).expect("encrypt a2");
+        let b2 = encrypt(&h2, 23).expect("encrypt b2");
+
+        // Evaluating session 1 after session 2 must still use session 1's key.
+        let sum1 = add(&h1, &a1, &b1).expect("add 1");
+        assert_eq!(decrypt(&h1, &sum1).expect("decrypt 1"), 30);
+
+        let sum2 = add(&h2, &a2, &b2).expect("add 2");
+        assert_eq!(decrypt(&h2, &sum2).expect("decrypt 2"), 123);
     }
 }

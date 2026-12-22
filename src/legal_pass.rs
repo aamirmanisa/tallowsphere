@@ -30,6 +30,7 @@ struct LegalInfo {
     robots_txt: Option<String>,
     rate_limit: Option<String>,
     jurisdictions: Vec<String>,
+    unknown_args: Vec<(String, Span)>,
     span: Span,
 }
 
@@ -46,6 +47,7 @@ impl LegalInfo {
             robots_txt: None,
             rate_limit: None,
             jurisdictions: Vec::new(),
+            unknown_args: Vec::new(),
             span: ann.span,
         };
 
@@ -110,7 +112,9 @@ impl LegalInfo {
                         }
                     }
                 }
-                _ => {} // ignore unknown args (could warn)
+                other => {
+                    info.unknown_args.push((other.to_string(), arg.span));
+                }
             }
         }
 
@@ -197,6 +201,18 @@ impl<'a> LegalPass<'a> {
         };
 
         let info = LegalInfo::from_annotation(ann);
+
+        // ── Advisory W0106: unknown @legal argument ──────────────────────
+        for (arg_name, arg_span) in &info.unknown_args {
+            self.diags.warning(
+                "W0106",
+                format!(
+                    "@legal on `{}` has unknown argument `{}` (valid keys: basis, purpose, personal_data, retain_for, lia_completed, consent_ref, robots_txt, rate_limit, jurisdictions)",
+                    f.name, arg_name
+                ),
+                *arg_span,
+            );
+        }
 
         // ── Rule 2: basis is required ────────────────────────────────────
         if info.basis.is_none() {
@@ -1280,6 +1296,40 @@ fn process(data: String) -> String { data }"#,
         assert!(
             !diags.items.iter().any(|d| d.code == "W0105"),
             "W0105 should not fire for non-network functions: {:?}", diags.items
+        );
+    }
+
+    // ── W0106: unknown @legal named argument warning ────────────────
+
+    #[test]
+    fn w0106_unknown_legal_arg_warns() {
+        let diags = run_legal_pass(
+            r#"@legal(basis: .public_data, purpose: "fetch docs", typo_key: true)
+fn get_docs(url: String) -> String { fetch(url) }"#,
+        );
+        assert!(!diags.has_errors(), "unknown key should warn, not error: {:?}", diags.items);
+        let warning = diags
+            .items
+            .iter()
+            .find(|d| d.code == "W0106")
+            .expect("expected W0106 warning for unknown @legal argument");
+        assert!(
+            warning.msg.contains("typo_key"),
+            "W0106 warning should name the unknown key: {}",
+            warning.msg
+        );
+    }
+
+    #[test]
+    fn w0106_not_emitted_for_known_args() {
+        let diags = run_legal_pass(
+            r#"@legal(basis: .public_data, purpose: "fetch docs", jurisdictions: [.eu, .us], robots_txt: .respect)
+fn get_docs(url: String) -> String { fetch(url) }"#,
+        );
+        assert!(
+            !diags.items.iter().any(|d| d.code == "W0106"),
+            "W0106 should not fire for valid @legal keys: {:?}",
+            diags.items
         );
     }
 }
