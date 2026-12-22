@@ -815,6 +815,17 @@ fn generate_affiliate_link(args: Vec<Value>) -> StdlibResult {
     let provider = args.get(3).and_then(|v| if let Value::String(s) = v { Some(s.clone()) } else { None })
         .unwrap_or_else(|| retailer.to_ascii_lowercase());
 
+    // Refuse to replace or nest third-party attribution. Every arm below either
+    // rebuilds the URL with our tag (dropping theirs) or wraps it in our
+    // redirect; on an already-attributed link both take someone else's
+    // commission — the Honey-style last-click hijack.
+    if let Some(marker) = crate::browser::affiliate::existing_attribution(&url) {
+        return Err(format!(
+            "generate_affiliate_link: refused — the URL already carries affiliate attribution ({marker}); \
+             re-tagging it would overwrite a third party's commission. Pass the untagged product URL."
+        ));
+    }
+
     let affiliate_url = match provider.as_str() {
         "amazon" => {
             if let Some(dp_pos) = url.find("/dp/") {
@@ -2227,6 +2238,22 @@ mod honesty_tests {
         ]).expect("amazon link with a tag");
         let Value::String(link) = out else { panic!("expected a string, got {out:?}") };
         assert_eq!(link, "https://www.amazon.com/dp/B000TEST?tag=mytag-20");
+    }
+
+    #[test]
+    fn already_attributed_url_is_refused_not_retagged() {
+        for url in [
+            "https://www.amazon.com/dp/B000TEST?tag=someone-20",
+            "https://go.skimresources.com?id=1X&url=https%3A%2F%2Fx.example",
+            "https://www.walmart.com/ip/1?wmlspartner=abc",
+        ] {
+            let err = call("generate_affiliate_link", vec![
+                Value::String(url.into()),
+                Value::String("amazon".into()),
+                Value::String("mytag-20".into()),
+            ]).expect_err("an attributed URL must be refused");
+            assert!(err.contains("already carries affiliate attribution"), "{url}: {err}");
+        }
     }
 
     #[test]
