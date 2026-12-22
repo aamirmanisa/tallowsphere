@@ -104,19 +104,29 @@ pub enum AuthMethod {
 ///    without this candidate every manager-spawned daemon fails control-port
 ///    auth with a 515 (audit finding B2).
 ///
-/// Pure (no filesystem probing) so it is unit-testable without a daemon.
+/// Steps 1, 2 and the base-dir cookie are fixed paths; step 3 lists the
+/// `instance_*` directories that exist under the base dir (one `read_dir`,
+/// no cookie file is opened). See [`cookie_candidates_under`] for the
+/// base-dir-parameterised form the tests drive.
 pub fn autodetect_cookie_candidates() -> Vec<PathBuf> {
+    cookie_candidates_under(tallow_tor_base_dir().as_deref())
+}
+
+/// [`autodetect_cookie_candidates`] with an explicit Tallow Tor base dir, so
+/// the instance-dir enumeration can be tested against a directory the test
+/// controls instead of whatever happens to exist under the user's home.
+fn cookie_candidates_under(base: Option<&std::path::Path>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![
         "/var/run/tor/control.authcookie".into(),
         "/run/tor/control.authcookie".into(),
         "/var/lib/tor/control_auth_cookie".into(),
         "/tmp/tor_data/control_auth_cookie".into(),
     ];
-    if let Some(base) = tallow_tor_base_dir() {
+    if let Some(base) = base {
         // An external daemon run with the data dir as its DataDirectory.
         out.push(base.join("control_auth_cookie"));
         // Managed instances: `instance_0`, `instance_1`, ...
-        if let Ok(entries) = std::fs::read_dir(&base) {
+        if let Ok(entries) = std::fs::read_dir(base) {
             let mut instances: Vec<_> = entries
                 .flatten()
                 .filter(|e| e.file_name().to_string_lossy().starts_with("instance_"))
@@ -513,7 +523,24 @@ mod tests {
 
     #[test]
     fn autodetect_candidates_cover_system_tmp_and_tallow_layouts() {
-        let candidates = autodetect_cookie_candidates();
+        // The instance_* candidates are the directories that EXIST under the
+        // base dir, so this test builds its own base dir rather than relying
+        // on ~/.local/share/tallow/tor/instance_* existing on the test host
+        // (it does not on CI or a fresh box, which is why this test failed).
+        let root = std::env::temp_dir().join(format!(
+            "tallow-tor-autodetect-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let base = root.join("tallow").join("tor");
+        std::fs::create_dir_all(base.join("instance_1")).unwrap();
+        std::fs::create_dir_all(base.join("instance_0")).unwrap();
+        std::fs::create_dir_all(base.join("not_an_instance")).unwrap();
+        let candidates = cookie_candidates_under(Some(&base));
+        let _ = std::fs::remove_dir_all(&root);
         let strs: Vec<String> = candidates
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
@@ -542,6 +569,26 @@ mod tests {
                 .any(|s| s.ends_with("/tallow/tor/control_auth_cookie")),
             "AutoDetect must include the tallow base data-dir cookie, got: {strs:?}"
         );
+        // Instances are probed in name order and only instance_* dirs count.
+        let inst: Vec<&String> = strs.iter().filter(|s| s.contains("instance_")).collect();
+        assert_eq!(inst.len(), 2, "{strs:?}");
+        assert!(inst[0].ends_with("instance_0/control_auth_cookie"), "{strs:?}");
+        assert!(inst[1].ends_with("instance_1/control_auth_cookie"), "{strs:?}");
+        assert!(!strs.iter().any(|s| s.contains("not_an_instance")), "{strs:?}");
+    }
+
+    #[test]
+    fn autodetect_candidates_use_the_platform_base_dir() {
+        // The public entry point must feed the platform base dir (the same
+        // root TorManager spawns instance_N under) into the enumeration.
+        assert_eq!(
+            autodetect_cookie_candidates(),
+            cookie_candidates_under(tallow_tor_base_dir().as_deref())
+        );
+        // Without a base dir only the fixed system and /tmp layouts remain.
+        let fixed = cookie_candidates_under(None);
+        assert_eq!(fixed.len(), 4);
+        assert!(fixed.iter().any(|p| p == std::path::Path::new("/tmp/tor_data/control_auth_cookie")));
     }
 
     #[test]
