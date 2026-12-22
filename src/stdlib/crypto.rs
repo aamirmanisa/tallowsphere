@@ -198,7 +198,8 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         // SPAKE2 PAKE (33-01) -- real via spake2 crate
         "spake2_exchange" => Some(crypto_spake2_exchange(&args)),
         "spake2_start" => Some(crypto_spake2_start(&args)),
-        // Noise Framework (33-03) -- real via snow crate
+        // Noise Framework (33-03): noise_handshake is a real snow loopback self-test;
+        // noise_encrypt/noise_decrypt are retired (fail loudly)
         "noise_handshake" => Some(crypto_noise_handshake(&args)),
         "noise_encrypt" => Some(crypto_noise_encrypt(&args)),
         "noise_decrypt" => Some(crypto_noise_decrypt(&args)),
@@ -4919,7 +4920,13 @@ fn crypto_spake2_start(args: &[Value]) -> StdlibResult {
 // Noise Framework (33-03) -- real via snow crate
 // ---------------------------------------------------------------------------
 
-/// Noise handshake: Perform a full Noise protocol handshake and return session info.
+/// Noise handshake: LOOPBACK SELF-TEST ONLY. Runs a real snow handshake for the
+/// named pattern with both the initiator and the responder inside this process,
+/// using throwaway static keys. It validates that the pattern works and returns
+/// the public transcript values. It authenticates nobody, no secret leaves it,
+/// and its result must not be used to key anything (the handshake hash is
+/// public). `noise_encrypt`/`noise_decrypt` used to do exactly that and are
+/// retired.
 fn crypto_noise_handshake(args: &[Value]) -> StdlibResult {
     let pattern = match args.first() {
         Some(Value::String(s)) => s.clone(),
@@ -5051,128 +5058,28 @@ fn crypto_noise_handshake(args: &[Value]) -> StdlibResult {
     })
 }
 
-/// Noise encrypt: Encrypt plaintext using session hash as AES-256-GCM key.
-fn crypto_noise_encrypt(args: &[Value]) -> StdlibResult {
-    use aes_gcm::{Aes256Gcm, aead::{Aead, AeadCore, KeyInit, OsRng}};
-
-    let session_hash = match args.first() {
-        Some(Value::String(s)) => s.clone(),
-        _ => return Err("crypto.noise_encrypt expects (session_hash_hex, plaintext)".into()),
-    };
-    let plaintext = match get_string_arg(args, 1) {
-        Some(s) => s,
-        None => return Err("crypto.noise_encrypt: missing plaintext argument".into()),
-    };
-
-    // Derive 32-byte AES key from session hash hex (take first 32 bytes of decoded hex)
-    let hash_bytes = hex_decode(&session_hash)?;
-    if hash_bytes.len() < 32 {
-        return Err(format!(
-            "crypto.noise_encrypt: session_hash must be at least 32 bytes (64 hex chars), got {} bytes",
-            hash_bytes.len()
-        ));
-    }
-
-    let key = aes_gcm::Key::<Aes256Gcm>::from_slice(&hash_bytes[..32]);
-    let cipher = Aes256Gcm::new(key);
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_bytes())
-        .map_err(|e| format!("crypto.noise_encrypt: AES-256-GCM encryption failed: {e}"))?;
-
-    // Prepend nonce to ciphertext so decrypt can extract it
-    let mut combined = Vec::with_capacity(nonce.len() + ciphertext.len());
-    combined.extend_from_slice(&nonce);
-    combined.extend_from_slice(&ciphertext);
-
-    Ok(Value::Struct {
-        name: "NoiseMessage".into(),
-        fields: vec![
-            (
-                "ciphertext".into(),
-                Value::String(hex_encode(&combined)),
-            ),
-            ("session_hash".into(), Value::String(session_hash)),
-            ("length".into(), Value::Int(plaintext.len() as i128)),
-        ],
-    })
+/// Noise encrypt: retired. It used the handshake hash as an AES-256-GCM key.
+///
+/// The Noise handshake hash `h` is a public transcript value, not a secret: it
+/// is exactly what the two peers sign or compare for channel binding. Anyone who
+/// saw (or could recompute) the handshake could derive the key, so this was
+/// encryption in name only. Real Noise transport needs the live snow
+/// `TransportState` of ONE party of a two-party handshake, which this
+/// stateless builtin API cannot hold. It fails loudly instead of faking it.
+fn crypto_noise_encrypt(_args: &[Value]) -> StdlibResult {
+    Err(NOISE_TRANSPORT_RETIRED.replace("{fn}", "noise_encrypt"))
 }
 
-/// Noise decrypt: Decrypt ciphertext using session hash as AES-256-GCM key.
-fn crypto_noise_decrypt(args: &[Value]) -> StdlibResult {
-    use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit}};
-
-    let ciphertext_hex = match args.first() {
-        Some(Value::String(s)) => s.clone(),
-        _ => return Err("crypto.noise_decrypt expects (ciphertext_hex, session_hash_hex, nonce_hex?)".into()),
-    };
-    let session_hash = match get_string_arg(args, 1) {
-        Some(s) => s,
-        None => return Err("crypto.noise_decrypt: missing session_hash_hex argument".into()),
-    };
-    let nonce_hex = get_string_arg(args, 2); // optional 3rd arg
-
-    let hash_bytes = hex_decode(&session_hash)?;
-    if hash_bytes.len() < 32 {
-        return Err(format!(
-            "crypto.noise_decrypt: session_hash must be at least 32 bytes (64 hex chars), got {} bytes",
-            hash_bytes.len()
-        ));
-    }
-
-    let key = aes_gcm::Key::<Aes256Gcm>::from_slice(&hash_bytes[..32]);
-    let cipher = Aes256Gcm::new(key);
-
-    let ct_bytes = hex_decode(&ciphertext_hex)?;
-
-    let (nonce_bytes, ciphertext) = match nonce_hex {
-        Some(nh) => {
-            // Nonce provided as separate argument
-            let nb = hex_decode(&nh)?;
-            if nb.len() != 12 {
-                return Err(format!(
-                    "crypto.noise_decrypt: nonce must be 12 bytes, got {} bytes",
-                    nb.len()
-                ));
-            }
-            (nb, ct_bytes.as_slice())
-        }
-        None => {
-            // Nonce is prepended to ciphertext (first 12 bytes)
-            if ct_bytes.len() < 12 {
-                return Err("crypto.noise_decrypt: ciphertext too short (missing nonce)".into());
-            }
-            (ct_bytes[..12].to_vec(), &ct_bytes[12..])
-        }
-    };
-
-    let nonce = Nonce::from_slice(&nonce_bytes);
-    match cipher.decrypt(nonce, ciphertext) {
-        Ok(plaintext_bytes) => {
-            let plaintext = String::from_utf8(plaintext_bytes)
-                .map_err(|e| format!("crypto.noise_decrypt: decrypted data is not valid UTF-8: {e}"))?;
-            Ok(Value::Struct {
-                name: "NoisePlaintext".into(),
-                fields: vec![
-                    ("plaintext".into(), Value::String(plaintext)),
-                    ("session_hash".into(), Value::String(session_hash)),
-                    ("success".into(), Value::Bool(true)),
-                ],
-            })
-        }
-        Err(_) => {
-            Ok(Value::Struct {
-                name: "NoisePlaintext".into(),
-                fields: vec![
-                    ("plaintext".into(), Value::String(String::new())),
-                    ("session_hash".into(), Value::String(session_hash)),
-                    ("success".into(), Value::Bool(false)),
-                ],
-            })
-        }
-    }
+/// Noise decrypt: retired, see [`crypto_noise_encrypt`].
+fn crypto_noise_decrypt(_args: &[Value]) -> StdlibResult {
+    Err(NOISE_TRANSPORT_RETIRED.replace("{fn}", "noise_decrypt"))
 }
+
+const NOISE_TRANSPORT_RETIRED: &str = "crypto.{fn} is retired and always fails: it keyed AES-256-GCM \
+with the Noise handshake hash, which is public (not a secret), so it gave no confidentiality, and \
+crypto.noise_handshake runs both roles in one process so no peer is ever authenticated. A real \
+Noise channel needs a two-party session that is not exposed to scripts yet. To encrypt data now use \
+crypto.hpke_seal / crypto.hpke_open or crypto.age_encrypt / crypto.age_decrypt.";
 
 /// Noise patterns: Return list of supported Noise handshake patterns.
 fn crypto_noise_patterns(_args: &[Value]) -> StdlibResult {
@@ -8737,7 +8644,7 @@ const CRYPTO_INVENTORY: &[(&str, &[&str])] = &[
             "Blind-sign-style XOR blinding (EXPERIMENTAL, NOT a standard scheme) — blind_*_experimental",
             "FF1 format-preserving encryption (Feistel) — fpe_tokenize/fpe_detokenize",
             "Double Ratchet (X25519 + HKDF + AES-GCM) — double_ratchet_*",
-            "Noise protocol (snow crate) — noise_handshake/noise_encrypt/noise_decrypt",
+            "Noise protocol (snow crate) — noise_handshake (in-process loopback self-test only; noise_encrypt/noise_decrypt are retired and fail loudly)",
             "OPRF (BLAKE3 keyed-hash) — oprf_setup/oprf_blind/oprf_evaluate/oprf_finalize",
             "Binary watermarking (BLAKE3 tail embed) — watermark_embed/watermark_verify",
         ],
@@ -11519,65 +11426,24 @@ mod tests {
     }
 
     #[test]
-    fn test_noise_encrypt_returns_struct() {
-        // Use a valid 32-byte (64 hex char) session hash
+    fn noise_encrypt_and_decrypt_are_retired_and_fail_loudly() {
+        // They used the PUBLIC handshake hash as an AES key. Whatever the arguments,
+        // they must error and must not return a ciphertext or a plaintext.
         let session_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let result = crypto_noise_encrypt(&[
+        let e = crypto_noise_encrypt(&[
             Value::String(session_hash.into()),
             Value::String("hello world".into()),
-        ]).unwrap();
-        match &result {
-            Value::Struct { name, fields } => {
-                assert_eq!(name, "NoiseMessage");
-                let ciphertext = fields.iter().find(|(k, _)| k == "ciphertext").unwrap();
-                match &ciphertext.1 { Value::String(s) => assert!(!s.is_empty()), other => panic!("expected String, got {other:?}") }
-                let sh = fields.iter().find(|(k, _)| k == "session_hash").unwrap();
-                match &sh.1 { Value::String(s) => assert_eq!(s, session_hash), other => panic!("expected session_hash, got {other:?}") }
-                let length = fields.iter().find(|(k, _)| k == "length").unwrap();
-                match &length.1 { Value::Int(n) => assert_eq!(*n, 11), other => panic!("expected Int(11), got {other:?}") }
-            }
-            other => panic!("expected Struct, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_noise_decrypt_returns_struct() {
-        // Roundtrip: encrypt then decrypt
-        let session_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let plaintext_msg = "hello noise protocol";
-
-        // Encrypt first
-        let enc_result = crypto_noise_encrypt(&[
+        ]).unwrap_err();
+        assert!(e.contains("noise_encrypt") && e.contains("retired") && e.contains("hpke_seal"), "{e}");
+        let d = crypto_noise_decrypt(&[
+            Value::String("00".repeat(40)),
             Value::String(session_hash.into()),
-            Value::String(plaintext_msg.into()),
-        ]).unwrap();
-        let ciphertext_hex = match &enc_result {
-            Value::Struct { fields, .. } => {
-                match &fields.iter().find(|(k, _)| k == "ciphertext").unwrap().1 {
-                    Value::String(s) => s.clone(),
-                    _ => panic!("expected ciphertext string"),
-                }
-            }
-            _ => panic!("expected Struct from encrypt"),
-        };
-
-        // Decrypt (nonce is prepended to ciphertext)
-        let result = crypto_noise_decrypt(&[
-            Value::String(ciphertext_hex),
-            Value::String(session_hash.into()),
-        ]).unwrap();
-        match &result {
-            Value::Struct { name, fields } => {
-                assert_eq!(name, "NoisePlaintext");
-                let plaintext = fields.iter().find(|(k, _)| k == "plaintext").unwrap();
-                match &plaintext.1 { Value::String(s) => assert_eq!(s, plaintext_msg), other => panic!("expected decrypted data, got {other:?}") }
-                let success = fields.iter().find(|(k, _)| k == "success").unwrap();
-                match &success.1 { Value::Bool(true) => {} other => panic!("expected true, got {other:?}") }
-                let session = fields.iter().find(|(k, _)| k == "session_hash").unwrap();
-                match &session.1 { Value::String(s) => assert_eq!(s, session_hash), other => panic!("expected session_hash, got {other:?}") }
-            }
-            other => panic!("expected Struct, got {other:?}"),
-        }
+        ]).unwrap_err();
+        assert!(d.contains("noise_decrypt") && d.contains("retired"), "{d}");
+        assert!(crypto_noise_encrypt(&[]).is_err() && crypto_noise_decrypt(&[]).is_err());
+        // And through the dispatch table the interpreter and native plane share.
+        assert!(matches!(dispatch("noise_encrypt", vec![]), Some(Err(_))));
+        assert!(matches!(dispatch("noise_decrypt", vec![]), Some(Err(_))));
     }
 
     #[test]

@@ -29,7 +29,7 @@ def runtime_fns() -> tuple[set[str], list[tuple[str, str]]]:
     for path in RUNTIME:
         lines = path.read_text(errors="replace").splitlines()
         for i, line in enumerate(lines):
-            m = re.match(r'\s*pub extern "C" fn (tallow_[a-z0-9_]+)', line)
+            m = re.match(r'\s*pub (?:unsafe )?extern "C" fn (tallow_[a-z0-9_]+)', line)
             if not m:
                 continue
             name = m.group(1)

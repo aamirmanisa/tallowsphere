@@ -278,18 +278,21 @@ struct NoisePlaintext {
 }
 
 fn noise_handshake(pattern: String) -> NoiseSession {
-    // Perform a full Noise protocol handshake (XX, IK, NK, etc.)
+    // LOOPBACK SELF-TEST: runs a real snow handshake (XX, IK, NK, etc.) with both
+    // roles inside this process, so it authenticates no peer. Do not key anything
+    // from its handshake_hash: that value is public.
     // Uses Noise_{pattern}_25519_ChaChaPoly_BLAKE2s parameters
     panic("crypto.tl is dispatch-only; this body must never execute")
 }
 
 fn noise_encrypt(session_hash: String, plaintext: String) -> NoiseMessage {
-    // Encrypt plaintext using an established Noise session
+    // RETIRED: always errors. It keyed AES-256-GCM with the public handshake hash.
+    // Use hpke_seal or age_encrypt.
     panic("crypto.tl is dispatch-only; this body must never execute")
 }
 
 fn noise_decrypt(ciphertext: String, session_hash: String) -> NoisePlaintext {
-    // Decrypt ciphertext using an established Noise session
+    // RETIRED: always errors (see noise_encrypt). Use hpke_open or age_decrypt.
     panic("crypto.tl is dispatch-only; this body must never execute")
 }
 

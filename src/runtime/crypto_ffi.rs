@@ -1380,7 +1380,7 @@ mod tests {
 
         // Null salt must fail closed
         assert_eq!(
-            tallow_argon2id_hash(pw.as_ptr(), std::ptr::null(), 16, out.as_mut_ptr()),
+            unsafe { tallow_argon2id_hash(pw.as_ptr(), std::ptr::null(), 16, out.as_mut_ptr()) },
             -1
         );
         assert_eq!(out, [0u8; 32]);
@@ -1388,12 +1388,14 @@ mod tests {
         // Salt shorter than 8 bytes must fail closed
         let short_salt = b"1234567";
         assert_eq!(
-            tallow_argon2id_hash(
-                pw.as_ptr(),
-                short_salt.as_ptr(),
-                short_salt.len(),
-                out.as_mut_ptr()
-            ),
+            unsafe {
+                tallow_argon2id_hash(
+                    pw.as_ptr(),
+                    short_salt.as_ptr(),
+                    short_salt.len(),
+                    out.as_mut_ptr(),
+                )
+            },
             -1
         );
         assert_eq!(out, [0u8; 32]);
