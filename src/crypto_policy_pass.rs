@@ -46,20 +46,27 @@ const QUANTUM_SAFE_SYMMETRIC: &[&str] = &[
     "hkdf",
 ];
 
+fn normalize_algo(algo: &str) -> String {
+    algo.trim()
+        .to_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_")
+}
+
 /// Returns true if the given algorithm name is quantum-safe.
 pub fn is_quantum_safe(algo: &str) -> bool {
-    let normalized = algo.to_lowercase().replace('-', "_").replace(' ', "_");
+    let normalized = normalize_algo(algo);
     let n = normalized.as_str();
-    PQC_ALGORITHMS.iter().any(|a| n.contains(a))
-        || QUANTUM_SAFE_SYMMETRIC.iter().any(|a| n.contains(a))
+    PQC_ALGORITHMS.contains(&n)
+        || QUANTUM_SAFE_SYMMETRIC.contains(&n)
         || n == "hybrid"
 }
 
 /// Returns true if the given algorithm name is a known classical (non-quantum-safe) algorithm.
 pub fn is_classical(algo: &str) -> bool {
-    let normalized = algo.to_lowercase().replace('-', "_").replace(' ', "_");
+    let normalized = normalize_algo(algo);
     let n = normalized.as_str();
-    CLASSICAL_ALGORITHMS.iter().any(|a| n.contains(a))
+    CLASSICAL_ALGORITHMS.contains(&n)
 }
 
 // ── Crypto inventory ────────────────────────────────────────────────────────
@@ -484,6 +491,23 @@ mod tests {
         assert!(!is_classical("ml_kem_768"));
         assert!(!is_classical("aes_256"));
         assert!(!is_classical("blake3"));
+    }
+
+    #[test]
+    fn test_exact_matching_no_substring_misclassification() {
+        // PQC names containing classical substrings ("dsa") must not be flagged as classical.
+        assert!(!is_classical("ml_dsa"));
+        assert!(!is_classical("ml_dsa_65"));
+        assert!(!is_classical("slh_dsa"));
+        assert!(!is_classical("ML-DSA-65"));
+        assert!(!is_classical("adhoc"));
+        assert!(!is_classical("x25519_ml_kem_768"));
+
+        // Compound/aliased names containing quantum-safe substrings must not be classified safe.
+        assert!(!is_quantum_safe("rsa_2048_with_aes_256"));
+        assert!(!is_quantum_safe("not_kyber"));
+        assert!(!is_quantum_safe("sha256_deprecated"));
+        assert!(!is_quantum_safe("hybrid_custom"));
     }
 
     #[test]

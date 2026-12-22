@@ -289,6 +289,43 @@ pub static BSI_TR_02102_TABLE: &[AlgorithmPolicy] = &[
         recommended_replacement: Some("ml_kem_768"),
     },
 
+    // ─── Non-BSI regional standards (OSCCA / GOST) ─────────────────────────
+    AlgorithmPolicy {
+        name: "sm2",
+        status: BsiStatus::Deprecated,
+        min_key_bits: None,
+        note: "SM2 (OSCCA GM/T 0003): non-BSI regional algorithm, not recommended by BSI TR-02102",
+        recommended_replacement: Some("ml_dsa"),
+    },
+    AlgorithmPolicy {
+        name: "sm3",
+        status: BsiStatus::Deprecated,
+        min_key_bits: None,
+        note: "SM3 (OSCCA GM/T 0004): non-BSI regional hash algorithm, not recommended by BSI TR-02102",
+        recommended_replacement: Some("sha2_256"),
+    },
+    AlgorithmPolicy {
+        name: "sm4",
+        status: BsiStatus::Deprecated,
+        min_key_bits: Some(128),
+        note: "SM4 (OSCCA GB/T 32907): non-BSI regional block cipher, not recommended by BSI TR-02102",
+        recommended_replacement: Some("aes_256_gcm"),
+    },
+    AlgorithmPolicy {
+        name: "streebog",
+        status: BsiStatus::Deprecated,
+        min_key_bits: None,
+        note: "Streebog (GOST R 34.11-2012): non-BSI regional hash algorithm, not recommended by BSI TR-02102",
+        recommended_replacement: Some("sha3_256"),
+    },
+    AlgorithmPolicy {
+        name: "kuznyechik",
+        status: BsiStatus::Deprecated,
+        min_key_bits: Some(256),
+        note: "Kuznyechik (GOST R 34.12-2015): non-BSI regional block cipher, not recommended by BSI TR-02102",
+        recommended_replacement: Some("aes_256_gcm"),
+    },
+
     // ─── Forbidden algorithms (error) ──────────────────────────────────────
     AlgorithmPolicy {
         name: "md5",
@@ -1014,5 +1051,30 @@ fn do_crypto(data: String) -> String {
         assert_eq!(inventory.len(), 2, "should detect 2 crypto usages");
         assert_eq!(inventory[0].algorithm, "sha1");
         assert_eq!(inventory[1].algorithm, "aes_256_gcm");
+    }
+
+    #[test]
+    fn test_oscca_and_gost_classified_w2000() {
+        let src = r#"
+fn regional_crypto(data: String) -> String {
+    let s = data.sign(algo: .sm2)
+    let h1 = data.hash(algo: .sm3)
+    let e1 = data.encrypt(algo: .sm4)
+    let h2 = data.hash(algo: .streebog)
+    let e2 = data.encrypt(algo: .kuznyechik)
+    data
+}
+"#;
+        let diags = parse_and_check(src);
+        assert_eq!(diags.error_count(), 0, "regional algorithms should warn (W2000), not error");
+        let w2000: Vec<_> = diags.items.iter().filter(|d| d.code == "W2000").collect();
+        assert_eq!(w2000.len(), 5, "all 5 OSCCA/GOST algorithms should emit W2000");
+        for algo in ["sm2", "sm3", "sm4", "streebog", "kuznyechik"] {
+            assert!(
+                w2000.iter().any(|d| d.msg.contains(algo) && d.msg.contains("non-BSI")),
+                "expected non-BSI W2000 warning for `{algo}`, got: {:?}",
+                w2000
+            );
+        }
     }
 }

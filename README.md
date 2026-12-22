@@ -16,7 +16,7 @@
 
 ![release 1.7.3](https://img.shields.io/badge/release-1.7.3-E39B3E?style=flat-square&labelColor=171513)
 ![rust 1.98.1](https://img.shields.io/badge/rust-1.98.1-dea584?style=flat-square&labelColor=171513&logo=rust&logoColor=white)
-![linux-aarch64](https://img.shields.io/badge/linux--aarch64-published-2F7A53?style=flat-square&labelColor=171513)
+![5 platforms](https://img.shields.io/badge/platforms-5%20published-2F7A53?style=flat-square&labelColor=171513)
 ![extraction local · no egress](https://img.shields.io/badge/extraction-local%20%C2%B7%20no%20egress-E39B3E?style=flat-square&labelColor=171513)
 ![licence MIT](https://img.shields.io/badge/licence-MIT-6E675D?style=flat-square&labelColor=171513)
 [![build and conformance](https://github.com/aamirmanisa/tallowsphere/actions/workflows/ci.yml/badge.svg)](https://github.com/aamirmanisa/tallowsphere/actions/workflows/ci.yml)
@@ -37,7 +37,7 @@ Two properties shape everything here.
 
 | You came for | Entry point | What is verified |
 |---|---|---|
-| **Extraction** | `tallow schema check`, `tallow extract`, `tallow plan dry-run` | [`schemas/tallow/examples/`](schemas/tallow/examples/), and the row contract in `src/cli/extract_cmd.rs` — the `docs/extraction-engine/` documents were removed from the tree on 2026-10-31 ([record](MANIFEST.md)) |
+| **Extraction** | `tallow schema check`, `tallow extract`, `tallow plan dry-run` | [`schemas/tallow/examples/`](schemas/tallow/examples/), and the row contract in `src/cli/extract_cmd.rs` — the `docs/extraction-engine/` documents were removed from the tree on 2026-10-31 |
 | **The language** | `tallow check`, `build`, `run --interpret`, `fmt`, `lint` | [`conformance/`](conformance/), [`docs/spec/`](docs/spec/) |
 | **Operations** | `tallow-reader`, `tallow-daemon`, `tallow-locator`, `tallow-jobs` | [`crates/`](crates/), [`docs/operations/`](docs/operations/) |
 
@@ -82,11 +82,11 @@ Two limits of this path, named rather than rounded off:
   are written; the only exit-`1` paths are a contract that yields no item at all and an unloadable
   contract. A page with no `.product .name` produced `1 row(s)`, `"status":"quarantined"`,
   `quarantine_reasons: ["required_field_null: name", "row_confidence_below_min"]`, and exit `0`.
-- **`coercion` is honoured for the type transform, not for whitespace, and unknown names are accepted.**
+- **`coercion` is honoured for the type transform, not for whitespace; unknown names emit a warning.**
   `money` coerces (`$4.99` → `"499"`), but `.product .name` holding `Solo  Spaced` comes back with both
-  spaces although the contract declares `trim` + `normalize_whitespace`; and a contract declaring
-  `"not_a_real_coercion"` passes `schema check` (exit 0) and extracts without a warning
-  (`src/cli/schema_cmd.rs:76`, `src/browser/llm_extract.rs:1529`).
+  spaces although the contract declares `trim` + `normalize_whitespace`. A contract declaring an unknown
+  coercion name still passes `schema check` (exit 0, non-breaking), and now emits a `warning:` line on
+  stderr naming the field and unknown coercion (`src/cli/schema_cmd.rs`).
 
 ```json
 {"row_index":0,"status":"accepted","row_confidence":1.0,
@@ -137,7 +137,7 @@ There is deliberately no `--password` flag: a secret on the command line is a se
 
 ## Install
 
-### One line (linux-aarch64)
+### One line (Linux and macOS)
 
 ```console
 $ curl -fsSL https://raw.githubusercontent.com/aamirmanisa/tallowsphere/main/install.sh | bash
@@ -165,7 +165,7 @@ $ ./install.sh --from ./tallow-linux-aarch64-<version>.tar.gz    # air-gapped
 | Requirement | Why | Detail |
 |---|---|---|
 | **clang** | Tallow emits LLVM IR and asks `clang` to assemble and link it | 14–18; 18.1.3 is what every measurement here used. Override with `TALLOW_CLANG` |
-| **linux-aarch64** | The only platform with a published build | Everything else: [build from source](#building-from-source) |
+| **Published platforms** | 5 release archives (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`) | Windows: unpack the `.zip` archive. Everything else (e.g. musl): [build from source](#building-from-source) |
 | **~575 MB disk** | 46 MB compiler + 528 MB static archive | The archive is not optional: every program links against it |
 
 `clang` is required at **run time**, not only at build time — the compiler invokes it for each program it builds. A machine without `clang` can execute pre-built binaries but cannot compile anything.
@@ -181,8 +181,8 @@ tallow 1.6.0
   git: 0eed9d13f8
 ```
 
-[measured 2026-10-31 · the debug build produced from this tree at `0eed9d1`; `Cargo.toml:3` is
-`version = "1.6.0"`. Both `build` and `git` move on every rebuild — they are the provenance of the
+[measured 2026-10-31 · the debug build produced from this tree at `0eed9d1`; `Cargo.toml:3` was
+`version = "1.6.0"` at that revision (current tree: `1.7.3`). Both `build` and `git` move on every rebuild — they are the provenance of the
 binary you are holding, not of the release, so compare the shape, not the digits. The published
 v1.6.0 tarball reports its own build stamp.]
 
@@ -331,8 +331,6 @@ scripts/        packaging, gates, fault suite
 assets/         hero and diagram sources (SVG) plus the rendered PNGs
 ```
 
-`MANIFEST.md` records what this published tree contains, what was filtered out of the development repository, and why.
-
 ## Building from source
 
 ```console
@@ -448,19 +446,18 @@ $ cargo test --lib -- --test-threads=2
 |---|---|---|
 | **musl targets** | The browser backend needs BoringSSL's C++, which has no musl `g++` on this host (`MUSL_RC=101`) | blocked; needs an Alpine build host |
 | **Archive size** | `libtallow.a` is 528 MB; `strip` recovers ~11%, so the fix is a `cdylib` or a crate split | open |
-| **Platform builds** | Only `linux-aarch64` has a published artifact; x86_64, macOS and Windows have no CI-produced binary | open |
+| **Platform builds** | Release CI (`.github/workflows/release.yml`) publishes 5 archives: `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, and `windows-x86_64`; non-matrix targets (e.g. musl) remain build-from-source | 5 targets published |
 | **Declared types vs values** | `let x: i64 = "nope"` fails `check` with `error[E0117]: cannot bind a str literal to int` (`check failed: 1 error(s), 0 warning(s)`, exit 1); the control `let x: i64 = 5` passes [measured 2026-10-31, `tallow 1.6.0` at `0eed9d1`] | closed (#137) |
 | **Interpreter coercion** | In some stdlib arms the interpreter coerces an argument where the compiled leg refuses, so a wrong-typed call can pass `check` and return a plausible answer | open; recorded as a language-level question |
 
 ## Documentation
 
-- the extraction product's spec, checklist and runbook (`docs/extraction-engine/`) were **removed from this tree on 2026-10-31**; [`MANIFEST.md`](MANIFEST.md) records what they were and why they are not here
+- the extraction product's spec, checklist and runbook (`docs/extraction-engine/`) were **removed from this tree on 2026-10-31**
 - [`TALLOW_SPEC.md`](TALLOW_SPEC.md) — the language specification carried in this tree
 - [`stdlib/README.md`](stdlib/README.md) — the standard library map
 - [`conformance/README.md`](conformance/README.md) — the conformance harness
 - [`SECURITY.md`](SECURITY.md) — reporting, scope, and the cryptographic-validation statement
 - [`docs/operations/stub-register.md`](docs/operations/stub-register.md) — every admitted stub, one row each
-- [`MANIFEST.md`](MANIFEST.md) — what this published tree contains and what was filtered
 - [Tallow-Language](https://github.com/aamirmanisa/Tallow-Language) — specification, tutorial, conformance cases
 
 ## Contributing

@@ -87,4 +87,11 @@ Tallow includes cryptographic software:
 - ML-KEM (via ml-kem crate)
 - ML-DSA (via ml-dsa crate)
 
-This software may be subject to export controls. See LICENSE for details.
+## Transport & Fingerprinting Feature Defaults
+
+- **Default build (`stealth-http` enabled):** stock builds enable the `stealth-http` Cargo feature, which pulls in `wreq`/`wreq-util` and BoringSSL-backed TLS ClientHello impersonation. Building with `--no-default-features` drops BoringSSL TLS impersonation and falls back to the `ureq`/`rustls` transport path.
+- **`http2-fingerprint` is OFF by default:** the optional `h2` HTTP/2 fingerprinting client (`src/browser/http2_fingerprint.rs`) is not compiled into default builds and is only enabled when explicitly requested via `--features http2-fingerprint`.
+
+## Export Control Notice
+
+Tallow is publicly available open-source software that includes cryptographic functionality. The project makes **no formal ECCN classification, CCATS determination, or legal export-control representation** — users and redistributors are responsible for determining their own compliance obligations under US Export Administration Regulations (EAR) and any other applicable export or import laws before exporting, re-exporting, or importing this software.

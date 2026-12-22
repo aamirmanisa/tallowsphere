@@ -24,6 +24,18 @@ const EXIT_USAGE: i32 = 64;
 /// value here rather than an invented one.
 const CLI_DOMAIN: &str = "schema-cli";
 
+/// Coercion names recognised by `coercion_to_transform` in
+/// `src/browser/llm_extract.rs`. Keep in sync with that match arm.
+const KNOWN_COERCIONS: &[&str] = &[
+    "trim",
+    "normalize_whitespace",
+    "parse_money",
+    "parse_int",
+    "parse_float",
+    "parse_url",
+    "strip_html",
+];
+
 /// `schema check <file>` · `schema --help`.
 pub fn run_schema_args(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
@@ -71,11 +83,46 @@ fn check(args: &[String]) -> i32 {
     check_text(path, &text)
 }
 
+/// Return `(field_name, coercion_name)` pairs for every unknown coercion entry
+/// in a `tallow.extraction_schema.v1` JSON document.
+fn unknown_coercions(text: &str) -> Vec<(String, String)> {
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(fields) = doc.get("fields").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for field in fields {
+        let field_name = field
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unnamed>");
+        let Some(coercions) = field.get("coercion").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for c in coercions {
+            if let Some(name) = c.as_str() {
+                if !KNOWN_COERCIONS.contains(&name) {
+                    warnings.push((field_name.to_string(), name.to_string()));
+                }
+            }
+        }
+    }
+    warnings
+}
+
 /// The validation itself, split out so it is testable without the filesystem.
 /// Returns the process exit code and prints the verdict.
 fn check_text(path: &str, text: &str) -> i32 {
     match ExtractionSchema::from_v1_json(text, CLI_DOMAIN) {
         Ok(schema) => {
+            for (field, name) in unknown_coercions(text) {
+                eprintln!(
+                    "warning: {path}: field {field:?} declares unknown coercion {name:?} (known: {})",
+                    KNOWN_COERCIONS.join(", ")
+                );
+            }
             println!(
                 "ok: {path} — tallow.extraction_schema.v1, {} field(s)",
                 schema.fields.len()
@@ -152,5 +199,23 @@ mod tests {
             run_schema_args(&["check".to_string(), "/nonexistent/schema.json".to_string()]),
             EXIT_USAGE
         );
+    }
+
+    #[test]
+    fn unknown_coercion_warns_without_failing_check() {
+        let doc = r#"{
+            "schema_version": "tallow.extraction_schema.v1",
+            "fields": [{
+                "name": "price",
+                "selectors": [{"kind": "css", "value": ".price"}],
+                "coercion": ["trim", "not_a_real_coercion"]
+            }]
+        }"#;
+        assert_eq!(
+            unknown_coercions(doc),
+            vec![("price".to_string(), "not_a_real_coercion".to_string())]
+        );
+        assert_eq!(check_text("unknown_coercion", doc), EXIT_OK);
+        assert!(unknown_coercions(FIXTURE).is_empty());
     }
 }

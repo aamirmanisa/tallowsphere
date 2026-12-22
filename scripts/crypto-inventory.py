@@ -601,13 +601,12 @@ REGISTRY = [
         "patterns": [r"(?<![0-9A-Za-z_])[Ss][Pp][Aa][Kk][Ee]2\w*"],
     },
     {
-        # EXPERIMENTAL Argon2id + Ed25519 + BLAKE3 keyed-hash envelope aPAKE —
-        # NOT RFC 9392 OPAQUE (no OPRF). Token also appears in tallow-crypto
-        # pake/mod.rs ("OPAQUE is deferred to v2").
+        # REAL RFC 9807 OPAQUE via opaque-ke 4.0.1 (Ristretto255 OPRF,
+        # TripleDH/SHA-512 key exchange, KSF=Argon2id via argon2::Argon2).
         "name": "OPAQUE",
-        "family": "OPAQUE-style aPAKE — EXPERIMENTAL Argon2id + Ed25519 + BLAKE3 "
-        "keyed-hash envelope approximation; NOT RFC 9392 OPAQUE (no OPRF — the "
-        "separate OPRF entry is a distinct surface); fails closed per source notes",
+        "family": "OPAQUE (RFC 9807) — REAL augmented PAKE via opaque-ke 4.0.1 "
+        "(Ristretto255 OPRF, TripleDH/SHA-512 key exchange, KSF=Argon2id via "
+        "argon2::Argon2; src/opaque.rs)",
         "role": "pake",
         "quantumResistance": "classical-vulnerable",
         "state": "active",

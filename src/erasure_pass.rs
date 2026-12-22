@@ -25,7 +25,7 @@ const SERIALIZATION_FNS: &[&str] = &[
 
 /// Purge/delete related function or method names.
 const PURGE_PATTERNS: &[&str] = &[
-    "purge", "delete", "remove", "erase", "destroy", "wipe",
+    "purge", "delete", "erase", "destroy", "wipe",
 ];
 
 // ── Erasure Pass ────────────────────────────────────────────────────────────
@@ -111,6 +111,15 @@ impl<'a> ErasurePass<'a> {
                 }
             }
         }
+    }
+
+    /// Check if an identifier matches a purge pattern as a whole
+    /// underscore-delimited segment (e.g. `purge`, `delete_user`, `secure_wipe`),
+    /// avoiding false positives from generic calls like `list.remove(i)` or
+    /// unrelated substring matches like `undelete_check`.
+    fn is_purge_name(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        lower.split('_').any(|seg| PURGE_PATTERNS.contains(&seg))
     }
 
     /// Check if a TypeExpr refers to an @erasable type.
@@ -215,7 +224,7 @@ impl<'a> ErasurePass<'a> {
         match &expr.kind {
             ExprKind::MethodCall { object, method, args } => {
                 // Check if the method is a purge pattern
-                if PURGE_PATTERNS.iter().any(|p| method.contains(p)) {
+                if Self::is_purge_name(method) {
                     *has_purge = true;
                 }
 
@@ -245,7 +254,7 @@ impl<'a> ErasurePass<'a> {
             ExprKind::Call { callee, args } => {
                 // Check function name for purge/sink/serialization patterns
                 if let ExprKind::Ident(fn_name) = &callee.kind {
-                    if PURGE_PATTERNS.iter().any(|p| fn_name.contains(p)) {
+                    if Self::is_purge_name(fn_name) {
                         *has_purge = true;
                     }
                     if IO_SINKS.iter().any(|s| fn_name.contains(s)) {
@@ -262,7 +271,7 @@ impl<'a> ErasurePass<'a> {
                 // Also check module-qualified calls like fs.write_file
                 if let ExprKind::FieldAccess { object: obj, field } = &callee.kind {
                     if let ExprKind::Ident(_) = &obj.kind {
-                        if PURGE_PATTERNS.iter().any(|p| field.contains(p)) {
+                        if Self::is_purge_name(field) {
                             *has_purge = true;
                         }
                         if IO_SINKS.iter().any(|s| field.contains(s)) {
@@ -372,7 +381,7 @@ impl<'a> ErasurePass<'a> {
     /// a purge pattern and it takes a T-typed parameter, OR its body contains a
     /// purge-pattern call whose arguments involve a T-typed parameter.
     fn note_purge_handler(&self, f: &FnDecl, purge_handlers: &mut HashMap<String, bool>) {
-        let name_matches = PURGE_PATTERNS.iter().any(|p| f.name.contains(p));
+        let name_matches = Self::is_purge_name(&f.name);
 
         // Collect (param_name, erasable_type) pairs for this function.
         let mut param_types: Vec<(String, String)> = Vec::new();
@@ -462,7 +471,7 @@ impl<'a> ErasurePass<'a> {
                     _ => None,
                 };
                 if let Some(name) = callee_name {
-                    if PURGE_PATTERNS.iter().any(|p| name.contains(p))
+                    if Self::is_purge_name(&name)
                         && args
                             .iter()
                             .any(|a| self.expr_involves_param(&a.value, param))
@@ -477,7 +486,7 @@ impl<'a> ErasurePass<'a> {
                 }
             }
             ExprKind::MethodCall { object, method, args } => {
-                if PURGE_PATTERNS.iter().any(|p| method.contains(p))
+                if Self::is_purge_name(method)
                     && (self.expr_involves_param(object, param)
                         || args
                             .iter()
@@ -760,5 +769,73 @@ fn delete_user(profile: UserProfile) {
             "W0503 must not fire for UserProfile (delete_user handles it), got: {}",
             w0503[0].msg
         );
+    }
+
+    #[test]
+    fn erasure_pass_list_remove_does_not_satisfy_purge() {
+        let diags = run_erasure_pass(
+            r#"
+@erasable
+type UserProfile = private String
+
+fn store_user(profile: UserProfile, list: []i32, i: i32) {
+    fs.write_file("users.json", profile)
+    list.remove(i)
+}
+"#,
+        );
+        assert!(
+            diags.items.iter().any(|d| d.code == "E0505"),
+            "expected E0505 because list.remove(i) must not satisfy purge, got: {:?}",
+            diags.items
+        );
+    }
+
+    #[test]
+    fn erasure_pass_substring_does_not_satisfy_purge() {
+        let diags = run_erasure_pass(
+            r#"
+@erasable
+type UserProfile = private String
+
+fn store_user(profile: UserProfile) {
+    fs.write_file("users.json", profile)
+    undelete_cache(profile)
+}
+"#,
+        );
+        assert!(
+            diags.items.iter().any(|d| d.code == "E0505"),
+            "expected E0505 because undelete_cache must not match purge pattern, got: {:?}",
+            diags.items
+        );
+    }
+
+    #[test]
+    fn erasure_pass_real_purge_verbs_accepted() {
+        for call in &[
+            "db.erase(\"users\", profile)",
+            "db.destroy(\"users\", profile)",
+            "storage.wipe(profile)",
+            "storage.purge_record(profile)",
+        ] {
+            let src = format!(
+                r#"
+@erasable
+type UserProfile = private String
+
+fn store_user(profile: UserProfile) {{
+    fs.write_file("users.json", profile)
+    {call}
+}}
+"#
+            );
+            let diags = run_erasure_pass(&src);
+            assert!(
+                !diags.items.iter().any(|d| d.code == "E0505"),
+                "expected no E0505 for `{call}`, got: {:?}",
+                diags.items
+            );
+        }
     }
 }

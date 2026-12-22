@@ -25,6 +25,8 @@ pub struct DPBudgetPass<'a> {
     epsilon_map: HashMap<String, f64>,
     /// Per-function purpose strings from @purpose annotations.
     purpose_map: HashMap<String, String>,
+    /// Per-function custom budget thresholds from @epsilon(..., budget: b).
+    budget_map: HashMap<String, f64>,
     /// Default budget threshold (cumulative epsilon above this warns).
     budget_threshold: f64,
 }
@@ -37,6 +39,7 @@ impl<'a> DPBudgetPass<'a> {
             diags: Diagnostics::new(),
             epsilon_map: HashMap::new(),
             purpose_map: HashMap::new(),
+            budget_map: HashMap::new(),
             budget_threshold: 1.0,
         }
     }
@@ -54,9 +57,10 @@ impl<'a> DPBudgetPass<'a> {
         // purpose violations at call sites, and budget composition.
         let epsilon_map = self.epsilon_map.clone();
         let purpose_map = self.purpose_map.clone();
+        let budget_map = self.budget_map.clone();
         for item in &self.program.items {
             if let Item::Fn(f) = item {
-                self.check_function(f, &epsilon_map, &purpose_map);
+                self.check_function(f, &epsilon_map, &purpose_map, &budget_map);
             }
         }
 
@@ -82,11 +86,11 @@ impl<'a> DPBudgetPass<'a> {
                             self.epsilon_map.insert(f.name.clone(), val);
                         }
 
-                        // Check for custom budget threshold
+                        // Check for custom per-function budget threshold
                         for arg in &ann.args {
                             if arg.name == "budget" {
                                 if let Some(b) = self.expr_to_f64(&arg.value) {
-                                    self.budget_threshold = b;
+                                    self.budget_map.insert(f.name.clone(), b);
                                 }
                             }
                         }
@@ -142,6 +146,7 @@ impl<'a> DPBudgetPass<'a> {
         f: &FnDecl,
         epsilon_map: &HashMap<String, f64>,
         purpose_map: &HashMap<String, String>,
+        budget_map: &HashMap<String, f64>,
     ) {
         let has_epsilon = epsilon_map.contains_key(&f.name);
         let caller_purpose = purpose_map.get(&f.name);
@@ -186,13 +191,17 @@ impl<'a> DPBudgetPass<'a> {
             }
         }
 
-        // Budget threshold warning
-        if cumulative_epsilon > self.budget_threshold && has_epsilon {
+        // Budget threshold warning (scoped per function)
+        let budget_threshold = budget_map
+            .get(&f.name)
+            .copied()
+            .unwrap_or(self.budget_threshold);
+        if cumulative_epsilon > budget_threshold && has_epsilon {
             self.diags.push(Diagnostic::warning(
                 "W0500",
                 format!(
-                    "cumulative epsilon {cumulative_epsilon:.2} exceeds budget threshold {:.2} in function `{}`",
-                    self.budget_threshold, f.name
+                    "cumulative epsilon {cumulative_epsilon:.2} exceeds budget threshold {budget_threshold:.2} in function `{}`",
+                    f.name
                 ),
                 f.span,
             ));
@@ -500,6 +509,62 @@ fn normal_fn(x: i32) -> i32 { x }
         assert!(
             !diags.has_errors(),
             "expected no errors, got: {:?}",
+            diags.items
+        );
+    }
+
+    #[test]
+    fn dp_budget_threshold_is_per_function() {
+        let diags = run_dp_pass(
+            r#"
+@epsilon(0.6, budget: 5.0)
+fn high_budget(x: i32) -> i32 {
+    x.add_noise(epsilon: 0.6)
+}
+
+@epsilon(0.6)
+fn helper(x: i32) -> i32 {
+    x.add_noise(epsilon: 0.6)
+}
+
+@epsilon(0.6)
+fn default_budget_caller(x: i32) -> i32 {
+    helper(x)
+}
+"#,
+        );
+        let w0500: Vec<_> = diags.items.iter().filter(|d| d.code == "W0500").collect();
+        assert_eq!(
+            w0500.len(),
+            1,
+            "expected W0500 only for default_budget_caller (high_budget must not raise global threshold), got: {:?}",
+            diags.items
+        );
+        assert!(
+            w0500[0].msg.contains("default_budget_caller"),
+            "expected W0500 on default_budget_caller, got: {}",
+            w0500[0].msg
+        );
+    }
+
+    #[test]
+    fn dp_custom_budget_respected_for_annotated_fn() {
+        let diags = run_dp_pass(
+            r#"
+@epsilon(0.8)
+fn query_a(x: i32) -> i32 {
+    x.add_noise(epsilon: 0.8)
+}
+
+@epsilon(0.8, budget: 2.0)
+fn within_custom_budget(x: i32) -> i32 {
+    query_a(x)
+}
+"#,
+        );
+        assert!(
+            !diags.items.iter().any(|d| d.code == "W0500"),
+            "expected no W0500 when cumulative 1.6 <= custom budget 2.0, got: {:?}",
             diags.items
         );
     }

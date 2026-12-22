@@ -151,9 +151,12 @@ impl<'a> ConstTimePass<'a> {
     /// Check a statement for taint propagation and violations.
     fn check_stmt(&mut self, stmt: &Stmt, tainted: &mut HashSet<String>, fn_name: &str) {
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } | StmtKind::Var { name, value, .. } => {
-                // Taint propagation: if RHS references tainted var, taint LHS
-                if Self::expr_references_tainted(value, tainted) {
+            StmtKind::Let { name, ty, value } | StmtKind::Var { name, ty, value } => {
+                // Taint propagation: if RHS references tainted var or binding is
+                // explicitly typed as secret, taint LHS
+                if Self::expr_references_tainted(value, tainted)
+                    || ty.as_ref().is_some_and(|t| self.is_secret_type_expr(t))
+                {
                     tainted.insert(name.clone());
                 }
                 // Also check the value expression itself for violations
@@ -336,6 +339,11 @@ impl<'a> ConstTimePass<'a> {
             ExprKind::Assign { target, value } => {
                 self.check_expr(target, tainted, fn_name);
                 self.check_expr(value, tainted, fn_name);
+                if Self::expr_references_tainted(value, tainted) {
+                    if let Some(name) = Self::assign_target_name(target) {
+                        tainted.insert(name.to_string());
+                    }
+                }
             }
             ExprKind::Try(inner) => {
                 self.check_expr(inner, tainted, fn_name);
@@ -364,6 +372,33 @@ impl<'a> ConstTimePass<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Return true if a type expression names a `secret` type alias.
+    fn is_secret_type_expr(&self, ty: &TypeExpr) -> bool {
+        match &ty.kind {
+            TypeExprKind::Named(name) | TypeExprKind::Generic { name, .. } => self
+                .env
+                .type_aliases
+                .get(name)
+                .is_some_and(|t| t.is_secret()),
+            TypeExprKind::Optional(inner)
+            | TypeExprKind::Slice(inner)
+            | TypeExprKind::Boxed(inner) => self.is_secret_type_expr(inner),
+            TypeExprKind::Tuple(elems) => elems.iter().any(|e| self.is_secret_type_expr(e)),
+            _ => false,
+        }
+    }
+
+    /// Extract the root variable identifier from an assignment target.
+    fn assign_target_name(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.as_str()),
+            ExprKind::FieldAccess { object, .. } | ExprKind::Index { object, .. } => {
+                Self::assign_target_name(object)
+            }
+            _ => None,
         }
     }
 
@@ -786,6 +821,76 @@ entry:
             warnings.is_empty(),
             "expected no warnings for branch-free function, got: {:?}",
             warnings
+        );
+    }
+
+    #[test]
+    fn taint_propagation_through_assign_e1200() {
+        let diags = run_consttime_pass(
+            r#"
+type Password = secret String
+
+@constant_time
+fn bad_assign(pw: Password) -> bool {
+    var x = "ok"
+    x = pw
+    if x == "test" {
+        true
+    } else {
+        false
+    }
+}
+"#,
+        );
+        assert!(
+            diags.items.iter().any(|d| d.code == "E1200"),
+            "expected E1200 via taint propagation through Assign, got: {:?}",
+            diags.items
+        );
+    }
+
+    #[test]
+    fn taint_propagation_through_assign_e1204() {
+        let diags = run_consttime_pass(
+            r#"
+type SecretI32 = secret i32
+
+@constant_time
+fn f(pw: SecretI32) -> i32 {
+    var y = 0
+    y = pw + 1
+    y / 3
+}
+"#,
+        );
+        assert!(
+            diags.items.iter().any(|d| d.code == "E1204"),
+            "expected E1204 via taint propagation through Assign, got: {:?}",
+            diags.items
+        );
+    }
+
+    #[test]
+    fn local_secret_binding_tainted_e1200() {
+        let diags = run_consttime_pass(
+            r#"
+type SecretKey = secret String
+
+@constant_time
+fn f(raw: String) -> bool {
+    let k: SecretKey = raw
+    if k == "a" {
+        true
+    } else {
+        false
+    }
+}
+"#,
+        );
+        assert!(
+            diags.items.iter().any(|d| d.code == "E1200"),
+            "expected E1200 for local secret binding, got: {:?}",
+            diags.items
         );
     }
 }
