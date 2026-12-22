@@ -2020,7 +2020,9 @@ fn extract_price_from_html(html: &str, config: &serde_json::Value) -> Result<f64
 
     // Multi-currency price patterns: $, £, €, ¥, and bare numbers
     let price_patterns: [Option<regex::Regex>; 4] = [
-        regex::Regex::new(r"[\$\£\€\¥]\s*([0-9,]+\.[0-9]{2})").ok(),
+        // `\£` etc. are not valid escapes in the regex crate, so this pattern
+        // used to fail to compile and was silently dropped by `.ok()`.
+        regex::Regex::new(r"[$£€¥]\s*([0-9,]+\.[0-9]{2})").ok(),
         regex::Regex::new(r"\$\s*([0-9,]+\.[0-9]{2})").ok(),
         regex::Regex::new(r"([0-9,]+\.[0-9]{2})").ok(),
         regex::Regex::new(r"([0-9,]+)\s*(?:USD|EUR|GBP|JPY)").ok(),
@@ -2059,9 +2061,14 @@ fn extract_text_from_html(html: &str, selector: &str) -> Result<String, String> 
     }
     // Fallback: try extracting text from any tag containing the selector as a substring
     // (e.g., selector "h2" matches <h2 class="...">)
-    if let Some(re) = regex::Regex::new(&format!(r"<{}[^>]*>([^<]*(?:<(?!/?{}[ >])[^<]*)*)</{}>", 
-        regex::escape(selector), regex::escape(selector), regex::escape(selector))).ok() {
-        if let Some(caps) = re.captures(html) {
+    // The previous pattern used a negative lookahead `(?!...)`, which the regex
+    // crate rejects, so this fallback never ran. A lazy body up to the first
+    // matching close tag, taking the first element with non-empty text.
+    if let Ok(re) = regex::Regex::new(&format!(
+        r"(?s)<{sel}\b[^>]*>(.*?)</{sel}\s*>",
+        sel = regex::escape(selector)
+    )) {
+        for caps in re.captures_iter(html) {
             if let Some(m) = caps.get(1) {
                 let text = strip_html(m.as_str());
                 if !text.is_empty() {
@@ -2252,5 +2259,38 @@ mod honesty_tests {
         ]).expect_err("llm_classify must refuse");
         assert!(err.contains("no model endpoint"), "unexpected error: {err}");
         assert!(err.contains("score_deal_quality"), "refusal must name the alternative: {err}");
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+
+    #[test]
+    fn every_static_regex_in_this_file_compiles() {
+        let n = crate::stdlib::regex_lint::assert_static_regexes_compile(include_str!("deals.rs"));
+        assert!(n >= 4, "expected to find the price regexes, found {n}");
+    }
+
+    #[test]
+    fn price_pattern_accepts_pound_euro_and_yen() {
+        let cfg = serde_json::json!({});
+        // Before the fix the currency-symbol pattern did not compile, so a page
+        // listing "£5.00 ... $10.00" fell through to the dollar-only pattern.
+        assert_eq!(extract_price_from_html("<b>£5.00</b> was $10.00", &cfg), Ok(5.0));
+        assert_eq!(extract_price_from_html("€ 1,299.50", &cfg), Ok(1299.5));
+        assert_eq!(extract_price_from_html("¥980.00", &cfg), Ok(980.0));
+        assert_eq!(extract_price_from_html("$12.34", &cfg), Ok(12.34));
+    }
+
+    #[test]
+    fn text_fallback_finds_first_non_empty_element() {
+        // The prefix strategy hits the empty <h2> first; the regex fallback
+        // (previously an uncompilable lookahead) must find the next one.
+        let html = r#"<h2 class="a"></h2><h2 class="b">Real title</h2>"#;
+        assert_eq!(extract_text_from_html(html, "h2").as_deref(), Ok("Real title"));
+        // The regex fallback does not treat <h2x> as an <h2> (the prefix
+        // strategy finds the empty <h2x> first and yields nothing).
+        assert!(extract_text_from_html("<h2x></h2x><h2x>no</h2x>", "h2").is_err());
     }
 }
