@@ -2171,6 +2171,14 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare double @log(double)\n");
         ir.push_str("declare double @log2(double)\n");
         ir.push_str("declare double @log10(double)\n");
+        // STD-1: math.exp / math.trunc (math.ln lowers to @log above).
+        ir.push_str("declare double @exp(double)\n");
+        ir.push_str("declare double @trunc(double)\n");
+        ir.push_str("declare double @llvm.maxnum.f64(double, double)\n");
+        ir.push_str("declare double @llvm.minnum.f64(double, double)\n");
+        // STD-1: math.gcd / math.lcm share the interpreter's Rust code.
+        ir.push_str("declare i32 @tallow_math_gcd(i64, i64, ptr)\n");
+        ir.push_str("declare i32 @tallow_math_lcm(i64, i64, ptr)\n");
         ir.push('\n');
 
         // C stdlib declarations (for env/time modules)
@@ -29020,6 +29028,63 @@ impl<'a> CodeGen<'a> {
                 Ok(Some(LLValue::new(reg, LLType::I64)))
             }
             "log" => Ok(Some(self.emit_math_unary_c("log", args)?)),
+            // STD-1: the six declared-but-missing functions.
+            "exp" => Ok(Some(self.emit_math_unary_c("exp", args)?)),
+            "ln" => Ok(Some(self.emit_math_unary_c("log", args)?)),
+            "trunc" => Ok(Some(self.emit_math_unary_c("trunc", args)?)),
+            "clamp" => {
+                let x = self.emit_expr(&args[0].value)?;
+                let xf = self.coerce_to_f64(&x)?;
+                let lo = self.emit_expr(&args[1].value)?;
+                let lof = self.coerce_to_f64(&lo)?;
+                let hi = self.emit_expr(&args[2].value)?;
+                let hif = self.coerce_to_f64(&hi)?;
+                // lo > hi is a loud error on both planes (clamp_f64).
+                let bad = self.fresh_reg();
+                self.emit_line(&format!("{bad} = fcmp ogt double {lof}, {hif}"));
+                let bad_b = self.fresh_label("clamp.bad");
+                let ok_b = self.fresh_label("clamp.ok");
+                self.emit_line(&format!("br i1 {bad}, label %{bad_b}, label %{ok_b}"));
+                self.body.push_str(&format!("{bad_b}:\n"));
+                let msg = self.intern_string("math.clamp: lo is greater than hi");
+                self.emit_fatal_exit1("runtime error: ", &msg);
+                self.body.push_str(&format!("{ok_b}:\n"));
+                // max(x, lo) then min(_, hi), as f64::max/min (NaN-ignoring).
+                let m1 = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{m1} = call double @llvm.maxnum.f64(double {xf}, double {lof})"
+                ));
+                let reg = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{reg} = call double @llvm.minnum.f64(double {m1}, double {hif})"
+                ));
+                Ok(Some(LLValue::new(reg, LLType::F64)))
+            }
+            "gcd" | "lcm" => {
+                let a = self.emit_expr(&args[0].value)?;
+                let ai = self.coerce_to_i64(&a)?;
+                let b = self.emit_expr(&args[1].value)?;
+                let bi = self.coerce_to_i64(&b)?;
+                let out = self.fresh_reg();
+                self.emit_line(&format!("{out} = alloca i64"));
+                let rc = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{rc} = call i32 @tallow_math_{method}(i64 {ai}, i64 {bi}, ptr {out})"
+                ));
+                let failed = self.fresh_reg();
+                self.emit_line(&format!("{failed} = icmp ne i32 {rc}, 0"));
+                let bad_b = self.fresh_label("intmath.bad");
+                let ok_b = self.fresh_label("intmath.ok");
+                self.emit_line(&format!("br i1 {failed}, label %{bad_b}, label %{ok_b}"));
+                self.body.push_str(&format!("{bad_b}:\n"));
+                let err = self.fresh_reg();
+                self.emit_line(&format!("{err} = call ptr @tallow_last_error()"));
+                self.emit_fatal_exit1("runtime error: ", &err);
+                self.body.push_str(&format!("{ok_b}:\n"));
+                let reg = self.fresh_reg();
+                self.emit_line(&format!("{reg} = load i64, ptr {out}"));
+                Ok(Some(LLValue::new(reg, LLType::I64)))
+            }
             "log2" => Ok(Some(self.emit_math_unary_c("log2", args)?)),
             "log10" => Ok(Some(self.emit_math_unary_c("log10", args)?)),
 
@@ -33528,6 +33593,34 @@ mod tests {
         let program: &'static Program = Box::leak(Box::new(parser::Parser::parse(tokens).expect("parse error")));
         let env: &'static TypeEnv = Box::leak(Box::new(TypeChecker::new(program).check().0));
         CodeGen::new(program, env)
+    }
+
+    /// STD-1: the six declared math functions lower natively (gcd/lcm through
+    /// the interpreter's own Rust code, with a status check).
+    #[test]
+    fn std1_declared_math_functions_lower() {
+        let ir = compile_to_ir(
+            r#"
+            fn main() {
+                print(math.clamp(5.5, 0.0, 3.0))
+                print(math.exp(0.0))
+                print(math.ln(1.0))
+                print(math.trunc(2.7))
+                print(math.gcd(12, 18))
+                print(math.lcm(4, 6))
+            }
+        "#,
+        );
+        for needle in [
+            "@llvm.minnum.f64",
+            "call double @exp(",
+            "call double @log(",
+            "call double @trunc(",
+            "@tallow_math_gcd(",
+            "@tallow_math_lcm(",
+        ] {
+            assert!(ir.contains(needle), "missing {needle}");
+        }
     }
 
     /// The invariant behind the `open_graph` fix, checked against the real stdlib surface.
