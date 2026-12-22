@@ -1,7 +1,7 @@
 {
   "format": "tallow-sbom-min/1",
   "generator": "scripts/sbom-gen.py",
-  "lockfileSha256": "10ec45dcb52b96cde4486c20cafbd5f48776dfc49b31fcd0f40f1065a5e7b301",
+  "lockfileSha256": "2284c8cbb2a89854b0085fbe41bcb96a9bbc370cb1204e230e2e39e03f90a1d3",
   "packageCount": 766,
   "packages": [
     {"license":"0BSD OR MIT OR Apache-2.0","name":"adler2","source":"registry+https://github.com/rust-lang/crates.io-index","version":"2.0.1"},

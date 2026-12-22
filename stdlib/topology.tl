@@ -71,7 +71,8 @@ native fn v6_discover(target: String, timeout_ms: Int?) -> DiscoveryResult
 // daemon log a protocol error and close, losing the greeting.
 native fn banner(target: String, port: Int?, timeout_ms: Int?, probe: String?) -> BannerResult
 
-// TLS posture: negotiated version, cipher, ALPN, chain length, leaf SHA-256,
+// TLS posture: negotiated version, cipher, ALPN, key-exchange group (kx_group,
+// pq_hybrid — the probe offers X25519MLKEM768 like Chrome), chain length, leaf SHA-256,
 // certificate dNSName SANs, and trust as data (trusted=false + trust_error).
 // An expired or self-signed certificate is a posture to report, not a reason to
 // refuse to look.
@@ -79,7 +80,10 @@ native fn tls_posture(target: String, port: Int?, timeout_ms: Int?, sni: String?
 
 // JA4 client fingerprint computed from the ClientHello recorded off the
 // socket, not from the client configuration. JA4H (HTTP headers) is a
-// different measurement and is not returned.
+// different measurement and is not returned. The probe offers the
+// post-quantum hybrid like Chrome 131+ (X25519MLKEM768 first, X25519 share
+// beside it; TALLOW_TLS_CLASSICAL=1 for classical). JA4 itself does not encode
+// groups, so the result also carries groups, key_shares and pq_hybrid.
 native fn ja4(target: String, port: Int?, timeout_ms: Int?, sni: String?) -> JA4Result
 
 // TTL walk: a UDP probe per hop with IP_TTL set, read back as ICMP time-exceeded.

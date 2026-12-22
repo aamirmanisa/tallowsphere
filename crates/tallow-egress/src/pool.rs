@@ -187,6 +187,10 @@ fn client() -> Result<&'static reqwest::blocking::Client, FetchError> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
+    // reqwest is built without its ring fallback: make sure a process default
+    // exists (aws-lc-rs, X25519MLKEM768 preferred). Losing the race to an
+    // embedder's provider is fine; theirs is used.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let proxy = configured_proxy_url();
     let built = build_client(proxy.as_deref())?;
     Ok(CLIENT.get_or_init(|| built))

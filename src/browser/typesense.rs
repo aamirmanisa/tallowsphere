@@ -165,6 +165,7 @@ pub struct BulkResult {
 
 impl TypesenseClient {
     pub fn new(base_url: &str, api_key: &str) -> Self {
+        crate::net::tls_provider::ensure_installed();
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.to_string(),

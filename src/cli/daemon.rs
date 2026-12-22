@@ -235,6 +235,7 @@ pub async fn daemon_status() -> anyhow::Result<()> {
         Some((port, _token)) => {
             let url = format!("http://127.0.0.1:{}/health", port);
             scope_gate(&url, "GET")?;
+            crate::net::tls_provider::ensure_installed();
             let resp = reqwest::get(&url).await.context("failed to connect to daemon")?;
             if resp.status().is_success() {
                 let body: Value = resp.json().await.unwrap_or_default();

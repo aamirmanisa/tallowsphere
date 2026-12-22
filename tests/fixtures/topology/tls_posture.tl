@@ -13,4 +13,5 @@ fn main() with Net {
     print("version={r.version} cipher={r.cipher}")
     print("trusted={r.trusted} chain_len={r.chain_len}")
     print("sans={r.sans}")
+    print("kx_group={r.kx_group} pq_hybrid={r.pq_hybrid}")
 }

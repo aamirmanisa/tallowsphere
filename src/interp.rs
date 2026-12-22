@@ -5293,6 +5293,7 @@ impl Interpreter {
                 // unproxied — the same leak the compiled runtime had, which made
                 // "is my scrape behind Tor?" depend on native-vs-interpreter.
                 let mut agent_builder = ureq::Agent::config_builder()
+                    .tls_config(crate::net::tls_provider::ureq_tls_config())
                     .timeout_global(Some(effective_timeout))
                     // Parity with the native runtime's fetch_agent (src/runtime/fetch.rs):
                     // HTTP statuses are DATA, not transport failures — 4xx/5xx arrive as
