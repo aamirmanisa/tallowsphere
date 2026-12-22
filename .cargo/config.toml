@@ -14,8 +14,7 @@ incremental = false
 [target.x86_64-pc-windows-msvc]
 # Use faster linker on Windows (lld)
 # rustflags = ["-C", "link-arg=-fuse-ld=lld"]
-# x86_64 fast path — see the x86_64 section at the end of this file.
-rustflags = ["-C", "target-feature=+aes,+avx2,+pclmulqdq"]
+# x86_64: no CPU-feature floor — see the x86_64 section at the end of this file.
 
 [env]
 # Maximize Rayon thread pool for SIMD parser
@@ -68,46 +67,34 @@ rustflags = ["-C", "target-feature=+aes", "--cfg", "aes_armv8"]
 # libcrux flag itself.
 # NOTE: `+aes` means the shipped binary requires the ARMv8 AES extension (mandatory
 # from ARMv8.2-A on; absent on some ARMv8.0 cores). That is a deliberate trade for
-# these targets. The matching x86_64 call was made 2026-10-16 (sheet U-F12) — see
-# the x86_64 section at the end of this file. RustCrypto's `aes` does auto-detect
-# AES-NI at runtime on x86, but libcrux's x64 path needs the target feature, and
-# without it that path has the same silent cliff this flag exists to remove.
+# these targets (CPU-4): src/cpu_guard.rs checks the AES extension at startup (via
+# AT_HWCAP) so a core without it gets a one-line error instead of SIGILL, and
+# install.sh smoke-runs the binary before installing it. The x86_64 floor made on
+# 2026-10-16 was removed on 2026-12-14 — see the x86_64 section at the end of this file.
 [target.aarch64-unknown-linux-musl]
 rustflags = ["-C", "target-feature=+aes", "--cfg", "aes_armv8"]
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "target-feature=+aes", "--cfg", "aes_armv8"]
 
-# ── x86_64: the same cliff class, applied 2026-10-16 (sheet U-F12) ──────────────
-# The B7 audit (docs/CRYPTO-FASTPATH-AUDIT.md) found every x86_64 target carrying
-# NO flags, so libcrux's x64 AES path was compiled without the target features its
-# intrinsics require — the same silent-cliff class the aarch64 flag above prevents.
-# Mechanism, measured on aarch64 (98.7 MB/s without the flag, 909.3 MB/s with):
-# libcrux's AES/clmul wrappers are #[target_feature]-gated primitives, and a caller
-# compiled without the feature cannot inline them, so each round becomes a real
-# function call. The runtime check cannot save you — it reports the feature present
-# either way, which is what makes it silent.
+# ── x86_64: NO compile-time CPU floor (CPU-1, CPU-2 · 2026-12-14) ─────────────────
+# From 2026-10-16 to this change every x86_64 target carried
+# `-C target-feature=+aes,+avx2,+pclmulqdq`, for one reason: libcrux-aesgcm's x64 path
+# needs those as *target features* or it silently takes a slow call-per-round path.
+# libcrux-aesgcm was removed on 2026-10-21 (crates/tallow-crypto/Cargo.toml: AES-GCM is
+# RustCrypto aes-gcm 0.10 again, because libcrux-aesgcm 0.0.8 carries RUSTSEC-2026-0209
+# and -0211), and `cargo tree -i libcrux-aesgcm` is empty. RustCrypto's `aes` and the
+# `polyval` GHASH behind aes-gcm detect AES-NI / PCLMULQDQ at RUN time (cpufeatures),
+# so the fast path no longer depends on a build flag on x86_64.
 #
-#   +aes       AES-NI     -- libcrux's x64 path; RustCrypto `aes` auto-detects this
-#                            at runtime on x86, so it costs nothing there.
-#   +avx2      AVX2       -- libcrux's simd256 implementation (auto-enabled on x86_64).
-#   +pclmulqdq PCLMULQDQ  -- libcrux_platform::pmull_support() uses it for GHASH.
+# What the floor still cost: the flags apply to the whole crate graph, so the compiler
+# emitted AVX2 in ordinary code (311,871 ymm-register instructions in one debug build),
+# and every published x86_64 binary died with SIGILL — no message — on any CPU without
+# AVX2/AES-NI/PCLMULQDQ (pre-Haswell Intel, pre-Excavator AMD, many VMs and emulators
+# that mask AVX). The x86_64 targets therefore build at the plain x86-64 baseline, the
+# same baseline codegen.rs already uses for the programs `tallow build` emits.
 #
-# No `--cfg aes_armv8` here: that is RustCrypto's ARM opt-in and means nothing on x86.
-#
-# COMPATIBILITY CALL — decided by the operator 2026-10-16, and it is the reason this
-# was reported rather than applied when the audit ran: with these features the
-# binaries REQUIRE AES-NI + AVX2 + PCLMULQDQ (Intel Haswell 2013+, AMD Excavator
-# 2015+). Older x86_64 will fault. `+` adds to the default feature set, so
-# `crt-static` and the baseline SSE2 defaults are preserved.
-#
-# `x86_64-unknown-linux-gnu` is included deliberately: CI and local x86 builds
-# otherwise measure a crypto path ~9x slower than the one that ships.
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "target-feature=+aes,+avx2,+pclmulqdq"]
-
-[target.x86_64-unknown-linux-musl]
-rustflags = ["-C", "target-feature=+aes,+avx2,+pclmulqdq"]
-
-[target.x86_64-apple-darwin]
-rustflags = ["-C", "target-feature=+aes,+avx2,+pclmulqdq"]
+# If a floor is ever reintroduced, src/cpu_guard.rs turns a missing feature into a
+# one-line error at startup instead of SIGILL, and install.sh smoke-runs the binary
+# before installing it. The throughput delta of the current aes-gcm path with and
+# without +avx2,+pclmulqdq was NOT re-measured in this change (benchmarks/cliff-probe).
