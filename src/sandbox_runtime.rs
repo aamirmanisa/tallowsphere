@@ -4,8 +4,9 @@
 //! Two runtime helpers:
 //! - [`install_seccomp`]: drop a deny-by-default seccomp-BPF filter into the
 //!   current process (delegates to `sandbox_pass::install_seccomp_filter`).
-//! - [`install_landlock`]: filesystem confinement — restrict the process to a
-//!   read-only view of a set of paths (Landlock LSM, Linux >= 5.13). This
+//! - [`install_landlock`]: filesystem confinement — restrict reads and
+//!   execs to a set of paths (Landlock LSM, Linux >= 5.13); writes are not
+//!   restricted (see [`install_landlock_rw`] for that). This
 //!   coexists with seccomp; seccomp restricts syscalls, Landlock restricts
 //!   paths.
 //! - [`run_sandboxed`]: spawn a child process after `install_seccomp` +
@@ -28,10 +29,15 @@ pub fn install_seccomp(allowed: &[&str], deny_default: bool) -> Result<(), Strin
     crate::sandbox_pass::install_seccomp_filter(&policy)
 }
 
-/// Install a Landlock filesystem confinement restricting the current process
-/// to read-only access to `read_paths` (and everything beneath). Uses the
-/// `landlock` crate (safe wrappers over the Landlock LSM, Linux >= 5.13).
-/// Writes to any path NOT in `read_paths` are denied.
+/// Install a Landlock filesystem confinement that limits READ and EXECUTE
+/// access of the current process to `read_paths` (and everything beneath).
+/// Uses the `landlock` crate (safe wrappers over the Landlock LSM, Linux >= 5.13).
+///
+/// Writes are NOT restricted: the ruleset only handles the ABI v1 read rights
+/// (execute, read file, read dir), and Landlock leaves every unhandled right
+/// allowed. A child confined with this can still create, modify, truncate and
+/// delete files anywhere its DAC permissions allow. Use
+/// [`install_landlock_rw`] when writes must be fenced too.
 pub fn install_landlock(read_paths: &[std::path::PathBuf]) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -92,19 +98,58 @@ pub fn run_sandboxed(
     cmd: &mut Command,
     read_paths: &[std::path::PathBuf],
 ) -> Result<(), String> {
-    let read_paths = read_paths.to_vec();
+    // Check in the parent, where an error can be reported, that the hook can
+    // work at all. Before this, a kernel without Landlock or a read set with
+    // no existing path made the hook fail inside the child, the error was
+    // discarded, and the child ran unconfined with nothing logged anywhere.
+    let read_paths: Vec<std::path::PathBuf> =
+        read_paths.iter().filter(|p| p.exists()).cloned().collect();
+    if read_paths.is_empty() {
+        return Err("run_sandboxed: no existing read paths; refusing to register a hook that cannot confine".to_string());
+    }
+    landlock_supported()?;
 
-    // SAFETY: the hook runs in the child after fork; we only call libc and
-    // write to our own captured memory.
+    // SAFETY: the hook runs in the child after fork. install_landlock
+    // allocates (Vec, error strings), which is not async-signal-safe if
+    // another parent thread held the allocator lock at fork time; that is a
+    // known limitation of this helper. The failure path below only uses a
+    // static buffer and libc::write.
     unsafe {
         cmd.pre_exec(move || {
-            // Landlock is best-effort: a kernel without it (pre-5.13) still
-            // runs the child unconfined rather than failing the exec.
-            let _ = install_landlock(&read_paths);
+            // Still best-effort at this point (the parent already checked
+            // support), but never silent: say so on the child's stderr.
+            if install_landlock(&read_paths).is_err() {
+                const MSG: &[u8] =
+                    b"tallow: warning: Landlock confinement failed in the sandboxed child; it is running unconfined
+";
+                libc::write(2, MSG.as_ptr().cast(), MSG.len());
+            }
             Ok(())
         });
     }
     Ok(())
+}
+
+/// Report whether this kernel enforces Landlock (ABI v1 or later).
+///
+/// Builds a ruleset with a hard requirement and drops it without calling
+/// restrict_self, so it has no effect on the calling process.
+pub fn landlock_supported() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use landlock::{ABI, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr};
+        Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_read(ABI::V1))
+            .map_err(|e| format!("Landlock unavailable: {e}"))?
+            .create()
+            .map_err(|e| format!("Landlock unavailable (kernel >= 5.13 with the LSM enabled required): {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("landlock is Linux-only".to_string())
+    }
 }
 
 /// Install a Landlock ruleset with BOTH a read set and a write set:
@@ -324,6 +369,52 @@ mod tests {
             assert!(!outside.exists(), "no bytes may land outside the write set");
 
             let _ = std::fs::remove_dir_all(&scratch);
+        }
+    }
+
+    #[test]
+    fn run_sandboxed_refuses_a_read_set_with_no_existing_path() {
+        // Regression: this used to return Ok and register a hook that failed
+        // in the child, so the child ran unconfined without any message.
+        let mut cmd = std::process::Command::new("/bin/true");
+        let r = run_sandboxed(&mut cmd, &[std::path::PathBuf::from("/nonexistent/tallow-landlock-test")]);
+        assert!(r.is_err(), "expected a parent-side error, got {r:?}");
+    }
+
+    /// Writes are not fenced by run_sandboxed / install_landlock: the ruleset
+    /// only handles read rights. This pins the documented behaviour, and the
+    /// rw variant shows the same write is denied when writes are handled.
+    #[test]
+    fn run_sandboxed_does_not_restrict_writes_but_rw_variant_does() {
+        #[cfg(target_os = "linux")]
+        {
+            if landlock_supported().is_err() {
+                eprintln!("skipping: Landlock not available on this kernel");
+                return;
+            }
+            let dir = std::env::temp_dir().join(format!("tallow-ll-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let roots: Vec<std::path::PathBuf> = ["/usr", "/bin", "/lib", "/lib64", "/etc"]
+                .iter().map(std::path::PathBuf::from).collect();
+
+            let target = dir.join("ro-written.txt");
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg(format!("echo pwned > '{}'", target.display()));
+            run_sandboxed(&mut cmd, &roots).expect("hook registration");
+            let out = cmd.output().expect("child should run");
+            assert!(out.status.success(), "write outside the read set succeeds under run_sandboxed: {out:?}");
+            assert_eq!(std::fs::read_to_string(&target).unwrap().trim(), "pwned");
+
+            let target_rw = dir.join("rw-written.txt");
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg(format!("echo pwned > '{}'", target_rw.display()));
+            let devnull = vec![std::path::PathBuf::from("/dev/null")];
+            run_sandboxed_rw(&mut cmd, &roots, &devnull).expect("hook registration");
+            let out = cmd.output().expect("child should run");
+            assert!(!out.status.success(), "write outside the write set must fail under run_sandboxed_rw");
+            assert!(!target_rw.exists());
+
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
