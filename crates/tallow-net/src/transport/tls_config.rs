@@ -64,17 +64,19 @@ pub fn generate_self_signed() -> Result<TlsIdentity> {
 /// Configures a 5-minute idle timeout to keep connections alive while
 /// peers wait for each other in relay rooms.
 ///
-/// # Security — 0-RTT is disabled at two independent levels
+/// # Security — 0-RTT is disabled
 ///
-/// 1. `rustls::ServerConfig::max_early_data_size` defaults to **0** inside
-///    Quinn's `with_single_cert` constructor — the server never issues session
-///    tickets that permit early data, so no 0-RTT handshake can be initiated.
-/// 2. The relay never calls `Connection::accept_0rtt()` — even if a client
-///    somehow attempted a 0-RTT connection it would be silently dropped by Quinn.
+/// The rustls server config is built here (not via quinn's
+/// `ServerConfig::with_single_cert`) so that `max_early_data_size` stays **0**:
+/// quinn's convenience constructor sets it to `u32::MAX`
+/// (quinn-proto 0.11 `crypto/rustls.rs`, `QuicServerConfig::inner`), which makes
+/// every session ticket 0-RTT-capable and lets the server accept replayable,
+/// non-forward-secret early data without the application ever opting in.
+/// With 0 here, tickets carry no early-data permission and a resuming client
+/// cannot send 0-RTT at all (regression test:
+/// `quinn_server_refuses_0rtt_resumption`).
 ///
-/// **NEVER** change this to use `with_early_data()` or set
-/// `max_early_data_size > 0`. 0-RTT data is not forward secret and is
-/// replayable.
+/// **NEVER** set `max_early_data_size` to a non-zero value here.
 #[cfg(feature = "quic")]
 pub fn quinn_server_config(identity: &TlsIdentity) -> Result<quinn::ServerConfig> {
     let mut transport_config = quinn::TransportConfig::default();
@@ -84,11 +86,18 @@ pub fn quinn_server_config(identity: &TlsIdentity) -> Result<quinn::ServerConfig
             .expect("300s fits in IdleTimeout"),
     ));
 
-    let mut server_config = quinn::ServerConfig::with_single_cert(
-        identity.chain(),
-        identity.key_der.clone_key().into(),
-    )
-    .map_err(|e| NetworkError::TlsError(format!("quinn server config failed: {}", e)))?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| NetworkError::TlsError(format!("TLS protocol versions: {}", e)))?
+        .with_no_client_auth()
+        .with_single_cert(identity.chain(), identity.key_der.clone_key().into())
+        .map_err(|e| NetworkError::TlsError(format!("quinn server config failed: {}", e)))?;
+    // Explicit, even though 0 is the rustls default: this is the whole point.
+    tls.max_early_data_size = 0;
+    let quic_tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls)
+        .map_err(|e| NetworkError::TlsError(format!("quinn server config failed: {}", e)))?;
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_tls));
 
     server_config.transport_config(Arc::new(transport_config));
 
@@ -520,6 +529,92 @@ mod tests {
         let identity = generate_self_signed().unwrap();
         let config = quinn_server_config(&identity);
         assert!(config.is_ok());
+    }
+
+    /// Two connections to `server_config` from one resuming, 0-RTT-willing
+    /// client. Returns whether the second connection could start in 0-RTT.
+    #[cfg(feature = "quic")]
+    async fn second_connection_offers_0rtt(server_config: quinn::ServerConfig, pin: [u8; 32]) -> bool {
+        let server = quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            while let Some(incoming) = server.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(conn) = incoming.await {
+                        // Hold the connection open until the client closes it
+                        // so the NewSessionTicket is delivered.
+                        let _ = conn.closed().await;
+                    }
+                });
+            }
+        });
+
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(
+            crate::transport::spki_pin::PinnedSpkiVerifier::new(pin),
+        ))
+        .with_no_client_auth();
+        tls.enable_early_data = true; // shared resumption store across both dials
+        let client_cfg = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+        ));
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(client_cfg);
+
+        // First dial: full handshake, wait for the ticket to arrive.
+        let c1 = client.connect(server_addr, "localhost").unwrap().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        c1.close(0u32.into(), b"");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // Second dial: can it start in 0-RTT?
+        let connecting = client.connect(server_addr, "localhost").unwrap();
+        let offered = match connecting.into_0rtt() {
+            Ok((conn, _accepted)) => {
+                conn.close(0u32.into(), b"");
+                true
+            }
+            Err(connecting) => {
+                if let Ok(conn) = connecting.await {
+                    conn.close(0u32.into(), b"");
+                }
+                false
+            }
+        };
+        client.close(0u32.into(), b"");
+        srv.abort();
+        offered
+    }
+
+    /// Regression (round-2 audit R2-4): the relay QUIC server must not issue
+    /// 0-RTT-capable tickets. The control case proves the harness can see
+    /// 0-RTT: quinn's `with_single_cert` (the previous construction) does.
+    #[cfg(feature = "quic")]
+    #[tokio::test]
+    async fn quinn_server_refuses_0rtt_resumption() {
+        let identity = generate_self_signed().unwrap();
+        let pin = crate::transport::spki_pin::spki_sha256(&identity.cert_der).unwrap();
+
+        let ours = quinn_server_config(&identity).unwrap();
+        assert!(
+            !second_connection_offers_0rtt(ours, pin).await,
+            "quinn_server_config must not allow 0-RTT resumption"
+        );
+
+        let quinn_default = quinn::ServerConfig::with_single_cert(
+            identity.chain(),
+            identity.key_der.clone_key().into(),
+        )
+        .unwrap();
+        assert!(
+            second_connection_offers_0rtt(quinn_default, pin).await,
+            "control: quinn's with_single_cert enables 0-RTT (harness sanity)"
+        );
     }
 
     #[cfg(feature = "quic")]
