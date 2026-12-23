@@ -577,7 +577,7 @@
    "state": "active"
   },
   {
-   "family": "OPAQUE-style aPAKE — EXPERIMENTAL Argon2id + Ed25519 + BLAKE3 keyed-hash envelope approximation; NOT RFC 9392 OPAQUE (no OPRF — the separate OPRF entry is a distinct surface); fails closed per source notes",
+   "family": "OPAQUE (RFC 9807) — REAL augmented PAKE via opaque-ke 4.0.1 (Ristretto255 OPRF, TripleDH/SHA-512 key exchange, KSF=Argon2id via argon2::Argon2; src/opaque.rs)",
    "name": "OPAQUE",
    "patterns": [
     "(?<![0-9A-Za-z_])OPAQUE\\w*",
