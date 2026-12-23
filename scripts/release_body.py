@@ -19,13 +19,17 @@ from pathlib import Path
 CHANGELOG = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
 REQUIRED = ("added", "fixed")
 
-VERIFY_BLOCK = """
+VERIFY_BLOCK = r"""
 ---
 
 Five targets, each with a `.sha256` sidecar and a Sigstore keyless signature:
 
 ```
-cosign verify-blob --signature <archive>.sig <archive>
+cosign verify-blob \
+  --bundle <archive>.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/aamirmanisa/tallowsphere/\.github/workflows/release\.yml@refs/tags/' \
+  <archive>
 sha256sum -c <archive>.sha256
 ```
 """

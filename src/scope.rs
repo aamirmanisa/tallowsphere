@@ -517,11 +517,38 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn normalize_auth_path(path: &str) -> String {
+    let mut decoded = path.to_string();
+    for _ in 0..2 {
+        let next = percent_decode(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let lowered = decoded.to_ascii_lowercase();
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in lowered.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    if segs.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", segs.join("/"))
+    }
+}
+
 fn is_authentication_path(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
-    let p = percent_decode(path).to_ascii_lowercase();
+    let p = normalize_auth_path(path);
     AUTH_PATH_MARKERS.iter().any(|m| p.contains(m))
 }
 

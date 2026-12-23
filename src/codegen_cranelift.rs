@@ -323,6 +323,12 @@ impl CraneliftBackend {
         };
 
         emit_state.emit_block(&mut builder, &fn_decl.body)?;
+        if let Some(cur) = builder.current_block() {
+            if !block_is_filled(&builder, cur) {
+                let zero = builder.ins().iconst(sig_info.ret, 0);
+                builder.ins().return_(&[zero]);
+            }
+        }
         builder.finalize();
 
         Ok(func)
@@ -590,54 +596,36 @@ impl<'a> EmitState<'a> {
                     }
                     BinOp::Mod => builder.ins().srem(lhs, rhs),
 
-                    BinOp::Eq => {
-                        let cmp = builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::Equal,
-                            lhs,
-                            rhs,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
-                    BinOp::Neq => {
-                        let cmp = builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::NotEqual,
-                            lhs,
-                            rhs,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
-                    BinOp::Lt => {
-                        let cmp = builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::SignedLessThan,
-                            lhs,
-                            rhs,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
-                    BinOp::Gt => {
-                        let cmp = builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::SignedGreaterThan,
-                            lhs,
-                            rhs,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
-                    BinOp::Lte => {
-                        let cmp = builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::SignedLessThanOrEqual,
-                            lhs,
-                            rhs,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
-                    BinOp::Gte => {
-                        let cmp = builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::SignedGreaterThanOrEqual,
-                            lhs,
-                            rhs,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
+                    BinOp::Eq => builder.ins().icmp(
+                        cranelift_codegen::ir::condcodes::IntCC::Equal,
+                        lhs,
+                        rhs,
+                    ),
+                    BinOp::Neq => builder.ins().icmp(
+                        cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+                        lhs,
+                        rhs,
+                    ),
+                    BinOp::Lt => builder.ins().icmp(
+                        cranelift_codegen::ir::condcodes::IntCC::SignedLessThan,
+                        lhs,
+                        rhs,
+                    ),
+                    BinOp::Gt => builder.ins().icmp(
+                        cranelift_codegen::ir::condcodes::IntCC::SignedGreaterThan,
+                        lhs,
+                        rhs,
+                    ),
+                    BinOp::Lte => builder.ins().icmp(
+                        cranelift_codegen::ir::condcodes::IntCC::SignedLessThanOrEqual,
+                        lhs,
+                        rhs,
+                    ),
+                    BinOp::Gte => builder.ins().icmp(
+                        cranelift_codegen::ir::condcodes::IntCC::SignedGreaterThanOrEqual,
+                        lhs,
+                        rhs,
+                    ),
 
                     BinOp::And => {
                         let lb = builder.ins().icmp_imm(
@@ -650,8 +638,7 @@ impl<'a> EmitState<'a> {
                             rhs,
                             0,
                         );
-                        let r = builder.ins().band(lb, rb);
-                        builder.ins().uextend(types::I8, r)
+                        builder.ins().band(lb, rb)
                     }
                     BinOp::Or => {
                         let lb = builder.ins().icmp_imm(
@@ -664,8 +651,7 @@ impl<'a> EmitState<'a> {
                             rhs,
                             0,
                         );
-                        let r = builder.ins().bor(lb, rb);
-                        builder.ins().uextend(types::I8, r)
+                        builder.ins().bor(lb, rb)
                     }
                     BinOp::BitAnd => builder.ins().band(lhs, rhs),
                     BinOp::BitOr => builder.ins().bor(lhs, rhs),
@@ -689,14 +675,11 @@ impl<'a> EmitState<'a> {
                             builder.ins().fneg(val)
                         }
                     }
-                    UnOp::Not => {
-                        let cmp = builder.ins().icmp_imm(
-                            cranelift_codegen::ir::condcodes::IntCC::Equal,
-                            val,
-                            0,
-                        );
-                        builder.ins().uextend(types::I8, cmp)
-                    }
+                    UnOp::Not => builder.ins().icmp_imm(
+                        cranelift_codegen::ir::condcodes::IntCC::Equal,
+                        val,
+                        0,
+                    ),
                     UnOp::BitNot => builder.ins().bnot(val),
                     UnOp::Deref => val,
                 })
@@ -1153,9 +1136,11 @@ impl<'a> EmitState<'a> {
             let cond = self.pattern_cond(builder, &arm.pattern, subj)?;
             match cond {
                 Some(c) => {
-                    let fallthrough =
-                        if i + 1 < n { guard_blks[i + 1] } else { merge_blk };
-                    builder.ins().brif(c, arm_blks[i], &[], fallthrough, &[dflt0]);
+                    if i + 1 < n {
+                        builder.ins().brif(c, arm_blks[i], &[], guard_blks[i + 1], &[]);
+                    } else {
+                        builder.ins().brif(c, arm_blks[i], &[], merge_blk, &[dflt0]);
+                    }
                 }
                 None => {
                     // Wildcard / irrefutable binding: always matches.
@@ -1193,7 +1178,7 @@ impl<'a> EmitState<'a> {
                     subj,
                     lit,
                 );
-                Ok(Some(builder.ins().uextend(types::I8, cmp)))
+                Ok(Some(cmp))
             }
             Pattern::Ident(name) => {
                 let var = self.fresh_var(builder, types::I64);
@@ -1366,9 +1351,9 @@ mod tests {
         let source = r#"
             fn classify(x: i64) -> i64 {
                 return match x {
-                    0 => 10,
-                    1 => 20,
-                    _ => 30,
+                    0 -> 10,
+                    1 -> 20,
+                    _ -> 30,
                 }
             }
             fn main() -> i64 {

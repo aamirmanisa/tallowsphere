@@ -95,6 +95,9 @@ jobs:
           python3 scripts/check_ffi_symbols.py
           python3 scripts/check_test_coverage.py
           python3 scripts/check_deny_expiry.py
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            python3 scripts/release_body.py "${GITHUB_REF_NAME}" --check
+          fi
 
       - name: SBOM drift (blocking)
         # `tests/gate_sbom_parity.rs` compares the two *implementations* of the SBOM generator on

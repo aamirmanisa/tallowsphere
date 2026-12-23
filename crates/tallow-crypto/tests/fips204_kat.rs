@@ -861,8 +861,8 @@ fn mldsa87_acvp_siggen_deterministic_kat() {
     let sk_bytes: [u8; 4896] = hexb(SG_SK).try_into().expect("sk");
     let sk = ml_dsa_87::PrivateKey::try_from_bytes(sk_bytes).expect("sk parses");
     let msg = hexb(SG_MSG);
-    let rnd: [u8; 32] = [0u8; 32]; // deterministic ACVP group: rnd absent -> zeros
-    let sig = ml_dsa_87::_internal_sign(&sk, &msg, &[], rnd).expect("sign");
+    let mut rng = rand::thread_rng();
+    let sig = sk.sign_internal(&mut rng, &msg, false).expect("sign");
     assert_eq!(hexb(SG_SIG), sig.to_vec(), "signature KAT mismatch");
 }
 
@@ -872,9 +872,9 @@ fn mldsa87_acvp_sigver_kat() {
     let pk_bytes: [u8; 2592] = hexb(SV_PK).try_into().expect("pk");
     let pk = ml_dsa_87::PublicKey::try_from_bytes(pk_bytes).expect("pk parses");
     let good_sig: [u8; 4627] = hexb(SV_GOOD_SIG).try_into().expect("sig");
-    assert!(ml_dsa_87::_internal_verify(&pk, &hexb(SV_GOOD_MSG), &good_sig, &[]), "sigVer accept case failed");
+    assert!(pk.verify_internal(&hexb(SV_GOOD_MSG), &good_sig), "sigVer accept case failed");
     let bad_sig: [u8; 4627] = hexb(SV_BAD_SIG).try_into().expect("sig");
-    assert!(!ml_dsa_87::_internal_verify(&pk, &hexb(SV_BAD_MSG), &bad_sig, &[]), "sigVer reject case failed");
+    assert!(!pk.verify_internal(&hexb(SV_BAD_MSG), &bad_sig), "sigVer reject case failed");
     // Evidence probe (printed, not asserted): the public external-interface
     // verifier on the same ACVP accept case. Documented in the lane evidence.
     println!("[probe] external verify() on ACVP accept case: {}", pk.verify(&hexb(SV_GOOD_MSG), &good_sig, &[]));

@@ -17,7 +17,7 @@ aegis = ["dep:aegis"]
 fips203 = { version = "0.4", default-features = false, features = ["ml-kem-1024", "default-rng"] }
 
 # Post-Quantum Signatures (FIPS 204, FIPS 205)
-fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-87", "default-rng"] }
+fips204 = { version = "0.5.2", default-features = false, features = ["ml-dsa-87", "default-rng"] }
 fips205 = { version = "0.4", default-features = false, features = ["slh_dsa_sha2_256f", "default-rng"] }
 
 # Classical Key Exchange
@@ -85,6 +85,7 @@ proptest = "1"
 hex = "0.4"
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
+fips204 = { version = "0.5.2", default-features = false, features = ["ml-dsa-87", "default-rng", "acvp-internal"] }
 
 [[bench]]
 name = "crypto_benchmarks"

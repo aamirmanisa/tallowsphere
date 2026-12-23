@@ -6,7 +6,7 @@
 #
 # Excluded by policy: target/, .git/, fuzz/corpus/, fuzz/artifacts/, per-crate Cargo.lock,
 # and generated SBOM artifacts (*.cdx.json, *.sbom.json) — build outputs, not sources.
-b8ed1fd6a3db626c0081b51ac3a8c581c0b849da47856d3966f48418c0a64add  tallow-crypto/Cargo.toml
+e3be9c52aab5b8937dcb25ea272656c9f4ca7217dda441751c8eccc8ed4ad5bc  tallow-crypto/Cargo.toml
 505f7f0aa43a0dcca81bdc31b2cb0a16ab5dbbef08b0af34ec5fce67211efcd8  tallow-crypto/README.md
 fff66f251b7591eeefc92d1efbaa5291aacc7a7644727291d9f0a0d2e7a88353  tallow-crypto/benches/crypto_benchmarks.rs
 f6990104843631cc8e154e79163af7d35909846e0b9d2e7c92b652f9a3219eca  tallow-crypto/fuzz/.gitignore
@@ -84,7 +84,7 @@ bce36ecf7ba5e9e1fc85f91c1ee13d7987c9c288b9950d875080d56592cd212a  tallow-crypto/
 f35c6b2c252a3594ec714a09d92c5d60d384513847f6e78b6c33e912e8fbe3c7  tallow-crypto/src/symmetric/xchacha20.rs
 d14d7d63c89a5b322cf8df246c87dc2ac2e90ab91a270ed52ca4c2f432288c3b  tallow-crypto/tests/aes_gcm_differential.rs
 88a29168e9e891823acfa4612cbeb2e41ad3a94d308688b792689cd13520594d  tallow-crypto/tests/fips203_kat.rs
-adc8939c6483464b64d064341fb852320e3d19ff93033fca5ed908d5a8c72272  tallow-crypto/tests/fips204_kat.rs
+8c800f88fe5cfabf9a35307bb6ce8367c63028b866b2092a92c67be52d53a40d  tallow-crypto/tests/fips204_kat.rs
 9931a1f6b49ada690fc7a973c2e46ab96f09a6c3e068b6b8957fd1cfb84c14c6  tallow-crypto/tests/fixtures/aes_gcm_libcrux_vectors.json
 445b6f68cba874879682028b97060bde963acbb3756dfd78af4f3afcf00eb19d  tallow-crypto/tests/proptest_crypto.proptest-regressions
 69443a1c3a90edcc4d2d969586834de39f82a67d3b5b9903339e8987f4326a1c  tallow-crypto/tests/proptest_crypto.rs

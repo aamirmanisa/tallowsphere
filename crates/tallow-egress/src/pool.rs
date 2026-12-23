@@ -152,16 +152,25 @@ thread_local! {
     static REQUEST_TIMEOUT: Cell<Option<Duration>> = Cell::new(None);
 }
 
-/// Read `TALLOW_TOR_PROXY` if set and non-empty.
+/// Read `TALLOW_TOR_PROXY` (or `TALLOW_PROXY`) if set and non-empty.
 ///
+/// Rewrites `socks5://` to `socks5h://` so DNS resolution stays on the proxy.
 /// Standard proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`,
-/// `ALL_PROXY`) are also honored automatically by `reqwest` when
-/// `TALLOW_TOR_PROXY` is unset because `.no_proxy()` is not called.
+/// `ALL_PROXY`) are also honored automatically by `reqwest` when neither
+/// Tallow variable is set because `.no_proxy()` is not called.
 fn configured_proxy_url() -> Option<String> {
-    std::env::var("TALLOW_TOR_PROXY")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    ["TALLOW_TOR_PROXY", "TALLOW_PROXY"]
+        .into_iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .map(|url| match url.strip_prefix("socks5://") {
+            Some(rest) => format!("socks5h://{rest}"),
+            None => url,
+        })
 }
 
 fn build_client(proxy_url: Option<&str>) -> Result<reqwest::blocking::Client, FetchError> {

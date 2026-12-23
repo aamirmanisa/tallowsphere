@@ -9,6 +9,34 @@ not say what broke and what repaired it cannot be published.
 Format: [Keep a Changelog](https://keepachangelog.com/) · versions: [SemVer](https://semver.org/).
 Release identity for V1 is **local-only (R0)** — see `docs/release/versioning-policy.md`.
 
+## [v1.8.0] — 2026-12-22 — 39 PRs landed, crypto/Tor/egress hardening, PQ-TLS default, and Cranelift fixes
+
+### Added
+
+- Post-quantum hybrid TLS (`X25519MLKEM768` via `aws-lc-rs`) enabled by default across `ureq` and `reqwest`, removing `ring` from the default dependency graph.
+- Sigstore keyless bundle (`.sigstore.json`) publishing and fail-closed verification in both `install.sh` scripts, plus a CPU-1 exit-`132` pre-install smoke check.
+- Release gate verification of `scripts/release_body.py` so missing changelog headings fail before the 5-target build matrix runs.
+- LLVM optimization attributes (`nounwind`, `willreturn`, `readonly`, `readnone`, `allocsize`) with configurable `TALLOW_OPT_LEVEL` and `TALLOW_TARGET_CPU`.
+- Expanded stdlib math parity (`clamp`, `exp`, `ln`, `trunc`, `gcd`, `lcm`) and `STD-1..4` declaration/implementation gate.
+- Monolith test extraction moving 43,225 lines of unit tests out of `src/interp.rs`, `src/codegen.rs`, `src/typeck.rs`, and `src/main.rs` into dedicated test modules.
+
+### What was wrong
+
+- Critical crypto and signing defects remained open across `ml_dsa_87_sign` (`Cnsa2.sign`), `SignedManifest`, `crypto.noise_encrypt`/`noise_decrypt`, HSM slot targeting, `blind_sig` key wiping, and `tallow_argon2id_hash` (which fell back to a static salt on null/short input and did not zeroize stack key bytes).
+- Tor, egress, and scope gaps allowed `socks5://` local DNS leaks in `src/tor/manager.rs`, unproxied redirects in `crates/tallow-egress/src/pool.rs`, Chrome/Firefox profile mismatches in `src/browser/tor_stealth.rs`, and percent-encoded auth-path bypasses in `src/scope.rs`.
+- `fips204 0.4.6` introduced `RUSTSEC-2026-0682` (possible 32-bit overflow in ML-DSA verification) and `RUSTSEC-2026-0707` (compiler-introduced branches on secret coefficients on some targets), blocking `cargo deny --all-features check` in the release gate.
+- `scripts/release_body.py` still printed `cosign verify-blob --signature <archive>.sig` instead of the verifiable `--bundle <archive>.sigstore.json` command.
+- The Cranelift JIT backend panicked on intra-module calls (`emit_call_static` used unmapped hashed `UserExternalNameRef`s), double-sealed entry blocks, and emitted invalid `uextend(I8, I8)` instructions.
+- `CHANGELOG.md` lacked a `## [v1.8.0]` section and `ecdsa 0.17.0` (`RUSTSEC-2026-0675`) failed the security audit gate.
+
+### What was fixed
+
+- Landed all 39 queued PRs (closing PR backlog from 39 to 0), including `ml_dsa_87_sign` secret-key signing (#73), Ed25519 `SignedManifest` (#49), `crypto.noise_*` retirement (#74), HSM named-slot ops & IV return (#45/#46), `blind_sig` drop wiping (#48), TURN `md-5` (#47), QUIC 0-RTT rejection (#60), `relay-v1` Argon2id pairing (#62), CPU floor removal (#59), Chrome sandbox/site-isolation default (#43/#57), Landlock loud failure (#50), `tor_control` exit IP reporting (#61), compliance gates (#35/#36/#52), and `ecdsa 0.17.1` supply-chain fix (#51).
+- Upgraded `fips204` to `>=0.5.2` in `crates/tallow-crypto/Cargo.toml` to clear `RUSTSEC-2026-0682` and `RUSTSEC-2026-0707`.
+- Fixed `tallow_argon2id_hash` fail-closed salt validation + `Zeroizing`, OPAQUE dummy credential path, `TorInstance::socks_url()` `socks5h://` + `0700` `torrc` hygiene, `tallow-egress` redirect disabling + proxy honoring, `tor_stealth` profile consistency, and `scope.rs` percent-decoding.
+- Fixed Cranelift JIT: removed double `seal_block`, pre-declared functions in `JITModule` for `declare_func_in_func` in `emit_call_static`, dropped redundant `uextend(types::I8, ...)` on `I8` comparison results, added fallback terminator before `builder.finalize()`, and fixed `match` fallthrough args and test arrow syntax.
+- Updated `scripts/release_body.py` verification instructions to use `--bundle <archive>.sigstore.json` and gated changelog presence in `.github/workflows/release.yml`.
+
 ## [v1.7.3] — 2026-11-25 — an installed compiler can link again, and three advisories close
 
 ### Added
