@@ -227,7 +227,7 @@ jobs:
           - os: ubuntu-24.04
             target: aarch64-unknown-linux-gnu
             label: linux-aarch64
-          - os: macos-15
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             label: macos-x86_64
           - os: macos-15
@@ -543,7 +543,7 @@ jobs:
           # that had nothing to do with the build.
           name: tallow-${{ matrix.label }}
           path: dist/*
-          retention-days: 1
+          retention-days: 3
 
   # ── Draft release (manual dispatch with publish=true, or a v* tag) ─────
   publish:

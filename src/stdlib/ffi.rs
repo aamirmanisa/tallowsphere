@@ -121,14 +121,17 @@ fn libs() -> &'static Mutex<HashMap<String, std::sync::Arc<Loaded>>> {
     LIBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn dlopen(path: *const c_char, flags: i32) -> *mut c_void;
     fn dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
 }
 
-const RTLD_NOW: i32 = 2;
-const RTLD_LOCAL: i32 = 0;
+#[cfg(unix)]
+const RTLD_NOW: i32 = libc::RTLD_NOW;
+#[cfg(unix)]
+const RTLD_LOCAL: i32 = libc::RTLD_LOCAL;
 
 fn parse_sig(sig: &str) -> Option<Decl> {
     let (args_part, ret_part) = sig.split_once("->")?;
@@ -193,16 +196,31 @@ fn load(name: &str) -> Result<std::sync::Arc<Loaded>, String> {
         })?;
         decls.insert(fname.to_string(), decl);
     }
-    let c_path = std::ffi::CString::new(lib_path)
-        .map_err(|_| format!("ffi: library {name:?}: path contains a NUL"))?;
-    let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-    if handle.is_null() {
-        let e = unsafe {
-            let p = dlerror();
-            if p.is_null() { "dlopen failed".to_string() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
-        };
-        return Err(format!("ffi: dlopen {lib_path}: {e}"));
-    }
+    #[cfg(unix)]
+    let handle = {
+        let c_path = std::ffi::CString::new(lib_path)
+            .map_err(|_| format!("ffi: library {name:?}: path contains a NUL"))?;
+        let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+        if handle.is_null() {
+            let e = unsafe {
+                let p = dlerror();
+                if p.is_null() {
+                    "dlopen failed".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            return Err(format!("ffi: dlopen {lib_path}: {e}"));
+        }
+        handle
+    };
+    #[cfg(not(unix))]
+    let handle: *mut c_void = {
+        let _ = lib_path;
+        return Err(format!(
+            "ffi: library {name:?}: dynamic loading (dlopen) is not supported on this platform"
+        ));
+    };
     let loaded = std::sync::Arc::new(Loaded { handle, decls });
     libs()
         .lock()
@@ -287,11 +305,21 @@ pub fn call_i64(lib: &str, name: &str, args: &[Value]) -> Result<i64, String> {
             }
         }
     }
-    let sym = std::ffi::CString::new(name).map_err(|_| "ffi: bad symbol".to_string())?;
-    let p = unsafe { dlsym(loaded.handle, sym.as_ptr()) };
-    if p.is_null() {
-        return Err(format!("ffi: symbol {name} not found in {lib}"));
-    }
+    #[cfg(unix)]
+    let p = {
+        let sym = std::ffi::CString::new(name).map_err(|_| "ffi: bad symbol".to_string())?;
+        let p = unsafe { dlsym(loaded.handle, sym.as_ptr()) };
+        if p.is_null() {
+            return Err(format!("ffi: symbol {name} not found in {lib}"));
+        }
+        p
+    };
+    #[cfg(not(unix))]
+    let p: *mut c_void = {
+        return Err(format!(
+            "ffi: symbol {name} in {lib}: dynamic loading (dlsym) is not supported on this platform"
+        ));
+    };
     // Every arg is a register-width value: i64 in an integer register, the
     // string pointer in an integer register. Zero the unused slots so the
     // callee never sees a stale register.
@@ -329,11 +357,21 @@ pub fn call_str(lib: &str, name: &str, arg: &Value) -> Result<String, String> {
     if s.as_bytes().contains(&0) {
         return Err(format!("ffi: {lib}.{name}: argument contains a NUL byte"));
     }
-    let sym = std::ffi::CString::new(name).map_err(|_| "ffi: bad symbol".to_string())?;
-    let p = unsafe { dlsym(loaded.handle, sym.as_ptr()) };
-    if p.is_null() {
-        return Err(format!("ffi: symbol {name} not found in {lib}"));
-    }
+    #[cfg(unix)]
+    let p = {
+        let sym = std::ffi::CString::new(name).map_err(|_| "ffi: bad symbol".to_string())?;
+        let p = unsafe { dlsym(loaded.handle, sym.as_ptr()) };
+        if p.is_null() {
+            return Err(format!("ffi: symbol {name} not found in {lib}"));
+        }
+        p
+    };
+    #[cfg(not(unix))]
+    let p: *mut c_void = {
+        return Err(format!(
+            "ffi: symbol {name} in {lib}: dynamic loading (dlsym) is not supported on this platform"
+        ));
+    };
     let f: unsafe extern "C" fn(*const c_char) -> *const c_char = unsafe { std::mem::transmute(p) };
     let c = std::ffi::CString::new(s).map_err(|_| "ffi: bad argument".to_string())?;
     let out = unsafe { f(c.as_ptr()) };

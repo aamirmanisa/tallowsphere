@@ -33171,7 +33171,11 @@ const RT_CORE_SYMBOLS: &[&str] = &[
 fn ir_needs_full_runtime(ir: &str) -> bool {
     for line in ir.lines() {
         let t = line.trim_start();
-        if t.starts_with(';') || t.starts_with("declare ") || t.starts_with("define ") {
+        if t.starts_with(';')
+            || t.starts_with("declare ")
+            || t.starts_with("define ")
+            || t.starts_with("@.")
+        {
             continue;
         }
         let mut rest = t;
