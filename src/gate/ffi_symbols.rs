@@ -131,18 +131,19 @@ fn take_ident(bytes: &[u8], start: usize) -> Option<String> {
 
 /// Scan the runtime tree for `pub extern "C" fn tallow_*` definitions.
 pub fn runtime_fns(root: &Path) -> Vec<RuntimeFn> {
-    const NEEDLE: &str = "pub extern \"C\" fn ";
+    const NEEDLES: &[&str] = &["pub extern \"C\" fn ", "pub unsafe extern \"C\" fn "];
     let mut found = Vec::new();
     for path in runtime_files(root) {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
-            // The original matched `\s*pub extern "C" fn (tallow_...)`: leading
-            // whitespace only, so search for the needle and require the name.
-            let Some(pos) = line.find(NEEDLE) else {
+            // Mirror `\s*pub (?:unsafe )?extern "C" fn (tallow_...)` from check_ffi_symbols.py.
+            let Some(after) = NEEDLES
+                .iter()
+                .find_map(|needle| line.find(needle).map(|pos| pos + needle.len()))
+            else {
                 continue;
             };
-            let after = pos + NEEDLE.len();
             let Some(name) = take_ident(line.as_bytes(), after) else {
                 continue;
             };

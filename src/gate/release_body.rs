@@ -18,7 +18,20 @@ use std::path::{Path, PathBuf};
 
 const REQUIRED: [&str; 2] = ["added", "fixed"];
 
-const VERIFY_BLOCK: &str = "\n---\n\nFive targets, each with a `.sha256` sidecar and a Sigstore keyless signature:\n\n```\ncosign verify-blob --signature <archive>.sig <archive>\nsha256sum -c <archive>.sha256\n```\n";
+const VERIFY_BLOCK: &str = r#"
+---
+
+Five targets, each with a `.sha256` sidecar and a Sigstore keyless signature:
+
+```
+cosign verify-blob \
+  --bundle <archive>.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/aamirmanisa/tallowsphere/\.github/workflows/release\.yml@refs/tags/' \
+  <archive>
+sha256sum -c <archive>.sha256
+```
+"#;
 
 #[derive(Debug)]
 pub enum Outcome {
