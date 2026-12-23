@@ -3,15 +3,15 @@
 ## Supported Versions
 
 Security fixes land on the latest minor release line only. The current release is
-**v1.7.3** (2026-11-25); upgrade to the newest 1.7.x before reporting a problem against an
+**v1.8.0** (2026-12-23); upgrade to the newest 1.8.x before reporting a problem against an
 older build.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.7.x   | :white_check_mark: |
-| < 1.7   | :x:                |
+| 1.8.x   | :white_check_mark: |
+| < 1.8   | :x:                |
 
-When a new minor line ships (1.8.0), 1.7.x stops receiving fixes and this table moves with it
+When a new minor line ships (1.9.0), 1.8.x stops receiving fixes and this table moves with it
 in the same release commit.
 
 ## Cryptographic Validation (FIPS)

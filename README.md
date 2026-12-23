@@ -14,7 +14,7 @@
 
 <sub><a href="#extraction-in-five-minutes">Extraction</a> &nbsp;·&nbsp; <a href="#install">Install</a> &nbsp;·&nbsp; <a href="#the-language-underneath">The language</a> &nbsp;·&nbsp; <a href="#architecture">Architecture</a> &nbsp;·&nbsp; <a href="#building-from-source">Build</a> &nbsp;·&nbsp; <a href="#hosting-and-deployment">Deploy</a> &nbsp;·&nbsp; <a href="#what-it-does-not-do-yet">Limits</a></sub>
 
-![release 1.7.3](https://img.shields.io/badge/release-1.7.3-E39B3E?style=flat-square&labelColor=171513)
+![release 1.8.0](https://img.shields.io/badge/release-1.8.0-E39B3E?style=flat-square&labelColor=171513)
 ![rust 1.98.1](https://img.shields.io/badge/rust-1.98.1-dea584?style=flat-square&labelColor=171513&logo=rust&logoColor=white)
 ![5 platforms](https://img.shields.io/badge/platforms-5%20published-2F7A53?style=flat-square&labelColor=171513)
 ![extraction local · no egress](https://img.shields.io/badge/extraction-local%20%C2%B7%20no%20egress-E39B3E?style=flat-square&labelColor=171513)
@@ -217,7 +217,7 @@ tallow 1.6.0
 ```
 
 [measured 2026-10-31 · the debug build produced from this tree at `0eed9d1`; `Cargo.toml:3` was
-`version = "1.6.0"` at that revision (current tree: `1.7.3`). Both `build` and `git` move on every rebuild — they are the provenance of the
+`version = "1.6.0"` at that revision (current tree: `1.8.0`). Both `build` and `git` move on every rebuild — they are the provenance of the
 binary you are holding, not of the release, so compare the shape, not the digits. The published
 v1.6.0 tarball reports its own build stamp.]
 
