@@ -1476,7 +1476,7 @@ impl<'a> CodeGen<'a> {
         }
         cmd.arg(ll_path.to_string_lossy().to_string());
         cmd.arg("-o").arg(output_path.to_string_lossy().to_string());
-        link_platform_libs(&mut cmd, &cg.target);
+        link_platform_libs(&mut cmd, &cg.target, &ir);
         let out = cmd.output().map_err(|e| format!("failed to run clang: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -1510,9 +1510,13 @@ impl<'a> CodeGen<'a> {
         // wasm-ld enforces one signature per symbol, so the direct names
         // collide with wasi-libc. Rename the size-sensitive libc symbols to
         // tallow_* and let the C shim (wasm_libc_shim_source) adapt i64 <-> i32.
-        if cg.target.is_wasm {
+        let ir_for_link_scan = if cg.target.is_wasm {
+            let saved = ir.clone();
             ir = wasm_abi_rename_ir(&ir);
-        }
+            Some(saved)
+        } else {
+            None
+        };
 
         // Write .ll file
         let ll_path = output_path.with_extension("ll");
@@ -1592,7 +1596,11 @@ impl<'a> CodeGen<'a> {
             cmd.arg(flag);
         }
 
-        link_platform_libs(&mut cmd, &cg.target);
+        link_platform_libs(
+            &mut cmd,
+            &cg.target,
+            ir_for_link_scan.as_deref().unwrap_or(&ir),
+        );
 
         // Generate async stub runtime if program uses async
         let stub_path = if cg.has_async {
@@ -33144,7 +33152,80 @@ fn find_clang() -> Option<String> {
 /// Add the runtime archive and every platform library a Tallow program links
 /// against. Shared by the executable path and `compile_cdylib`: two copies of
 /// these lists drift, and a missing `-l` is a link failure in one artefact only.
-fn link_platform_libs(cmd: &mut std::process::Command, target: &TargetConfig) {
+/// Symbols exported by `crates/tallow-rt-core` (`libtallow_rt_core.a`).
+const RT_CORE_SYMBOLS: &[&str] = &[
+    "tallow_last_error",
+    "tallow_free_string",
+    "tallow_print_optional",
+    "tallow_no_match",
+    "tallow_str_parse_i64",
+    "tallow_math_gcd",
+    "tallow_math_lcm",
+];
+
+/// Returns `true` if `ir` references any runtime symbol outside `tallow-rt-core`.
+///
+/// Ignores comment, `declare`, and `define` lines because `emit_module()`
+/// emits the full prelude of `declare @tallow_*` signatures unconditionally.
+/// Callers targeting wasm32 must pass the IR *before* `wasm_abi_rename_ir`.
+fn ir_needs_full_runtime(ir: &str) -> bool {
+    for line in ir.lines() {
+        let t = line.trim_start();
+        if t.starts_with(';') || t.starts_with("declare ") || t.starts_with("define ") {
+            continue;
+        }
+        let mut rest = t;
+        while let Some(pos) = rest.find("@tallow_") {
+            let after = &rest[pos + 1..];
+            let sym_len = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let sym = &after[..sym_len];
+            let ir_local = matches!(
+                sym,
+                "tallow_redact_private" | "tallow_replace_all" | "tallow_abi_version"
+            );
+            let async_stub = sym.starts_with("tallow_async_");
+            if !ir_local && !async_stub && !RT_CORE_SYMBOLS.contains(&sym) {
+                return true;
+            }
+            rest = &after[sym_len..];
+        }
+        if t.contains("@compress2(") || t.contains("@uncompress(") {
+            return true;
+        }
+    }
+    false
+}
+
+fn link_platform_libs(cmd: &mut std::process::Command, target: &TargetConfig, ir: &str) {
+    // Demand-link the minimal pure-libc runtime archive when the program uses
+    // only core symbols (unless TALLOW_FORCE_FULL_RUNTIME is set).
+    if !ir_needs_full_runtime(ir) && std::env::var_os("TALLOW_FORCE_FULL_RUNTIME").is_none() {
+        if let Some(core_path) = find_rt_core_lib_for_target(target) {
+            cmd.arg(&core_path);
+            if target.is_windows {
+                cmd.arg("-fuse-ld=lld");
+                cmd.args([
+                    "-lws2_32",
+                    "-lbcrypt",
+                    "-luserenv",
+                    "-lntdll",
+                    "-lkernel32",
+                    "-lmsvcrt",
+                    "-lvcruntime",
+                    "-lucrt",
+                    "-llegacy_stdio_definitions",
+                ]);
+            } else if target.is_macos {
+                cmd.args(["-lpthread", "-lm"]);
+            } else if !target.is_wasm {
+                cmd.args(["-lpthread", "-ldl", "-lm"]);
+            }
+            return;
+        }
+    }
+
     // Link the Tallow runtime static library if available
     if let Some(lib_path) = find_runtime_lib_for_target(target) {
         cmd.arg(&lib_path);
@@ -33257,6 +33338,15 @@ fn find_runtime_lib() -> Option<String> {
     find_runtime_lib_for_target(&TargetConfig::host())
 }
 
+fn find_rt_core_lib_for_target(target: &TargetConfig) -> Option<String> {
+    let name = if target.is_windows {
+        "tallow_rt_core.lib"
+    } else {
+        "libtallow_rt_core.a"
+    };
+    find_archive_for_target(target, name, name)
+}
+
 fn find_runtime_lib_for_target(target: &TargetConfig) -> Option<String> {
     // The runtime library is a purpose-built static library for linking compiled
     // Tallow programs (async runtime, browser bindings, etc.). It is NOT the same as
@@ -33280,6 +33370,10 @@ fn find_runtime_lib_for_target(target: &TargetConfig) -> Option<String> {
     } else {
         "libtallow.a"
     };
+    find_archive_for_target(target, primary, fallback)
+}
+
+fn find_archive_for_target(target: &TargetConfig, primary: &str, fallback: &str) -> Option<String> {
 
     // The runtime archive is built for the HOST arch. Linking a host-arch
     // static archive into a cross target (aarch64, musl, wasm) makes ld.lld

@@ -113,6 +113,7 @@ impl TorManager {
     pub async fn start(count: usize) -> Result<Self, TorError> {
         let tor_bin = find_tor_binary().ok_or(TorError::NotInstalled)?;
         let base_dir = tor_data_dir();
+        ensure_data_dir(&base_dir)?;
 
         let mut instances = Vec::with_capacity(count);
 
@@ -229,12 +230,53 @@ impl Drop for TorManager {
 /// Create the instance data directory and, on Unix, restrict it to `0700`
 /// so cookie auth material and Tor state are not readable by other local users.
 fn ensure_data_dir(data_dir: &std::path::Path) -> Result<(), TorError> {
-    std::fs::create_dir_all(data_dir).map_err(|e| {
-        TorError::Io(format!(
-            "cannot create data dir {}: {e}",
-            data_dir.display()
-        ))
-    })?;
+    match std::fs::symlink_metadata(data_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(TorError::Io(format!(
+                    "refusing symlink tor data dir {}",
+                    data_dir.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(TorError::Io(format!(
+                    "tor data dir path is not a directory: {}",
+                    data_dir.display()
+                )));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(data_dir)
+                    .map_err(|err| {
+                        TorError::Io(format!(
+                            "cannot create data dir {}: {err}",
+                            data_dir.display()
+                        ))
+                    })?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(data_dir).map_err(|err| {
+                    TorError::Io(format!(
+                        "cannot create data dir {}: {err}",
+                        data_dir.display()
+                    ))
+                })?;
+            }
+        }
+        Err(e) => {
+            return Err(TorError::Io(format!(
+                "cannot stat data dir {}: {e}",
+                data_dir.display()
+            )));
+        }
+    }
 
     #[cfg(unix)]
     {
@@ -342,8 +384,16 @@ pub fn tor_data_dir() -> PathBuf {
             .join("tor");
     }
 
-    // Last resort
-    PathBuf::from("/tmp/tallow/tor")
+    // Last resort: UID/PID-scoped path under temp_dir() (never a fixed shared name).
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        std::env::temp_dir().join(format!("tallow-tor-{uid}-{}", std::process::id()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join(format!("tallow-tor-{}", std::process::id()))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -501,5 +551,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&unique);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_data_dir_refuses_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!(
+            "tallow_tor_sym_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let target = base.join("target");
+        let link = base.join("link");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(ensure_data_dir(&link).is_err(), "symlink data_dir must be rejected");
+        let target_mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(target_mode, 0o755, "symlink target permissions must not be modified");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_data_dir_refuses_regular_file() {
+        let unique = std::env::temp_dir().join(format!(
+            "tallow_tor_file_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&unique, b"not a dir").unwrap();
+        assert!(ensure_data_dir(&unique).is_err(), "regular file data_dir must be rejected");
+        let _ = std::fs::remove_file(&unique);
     }
 }

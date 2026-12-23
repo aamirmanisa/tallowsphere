@@ -28,10 +28,17 @@ fn mint_canvas_seed() -> u64 {
 /// - Canvas noise uses a per-instance minted seed (never a fleet constant)
 /// - Hardware concurrency is clamped to 2
 /// - Timezone is always UTC regardless of locale
+/// Current Tor Browser Firefox ESR User-Agent (single source of truth for profile and tests).
+const TOR_FIREFOX_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0";
+
+/// Current Chrome User-Agent aligned with `StealthProfile::chrome_windows()`.
+const TOR_CHROME_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+
 pub fn tor_browser_profile() -> StealthProfile {
     StealthProfile {
-        user_agent: "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
-            .to_string(),
+        user_agent: TOR_FIREFOX_UA.to_string(),
         platform: "Win32".to_string(),
         vendor: String::new(),
         languages: vec!["en-US".to_string(), "en".to_string()],
@@ -60,9 +67,7 @@ pub fn tor_browser_profile() -> StealthProfile {
 /// on-wire fingerprint is internally consistent with the Chromium engine.
 pub fn tor_chrome_profile() -> StealthProfile {
     StealthProfile {
-        user_agent:
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                .to_string(),
+        user_agent: TOR_CHROME_UA.to_string(),
         platform: "Win32".to_string(),
         vendor: "Google Inc.".to_string(),
         languages: vec!["en-US".to_string(), "en".to_string()],
@@ -123,14 +128,15 @@ pub fn is_tor_proxy(proxy: &str) -> bool {
     }
 }
 
-/// Adjusts an existing `StealthProfile` to match the full coherent Tor Browser
-/// (Firefox ESR) fingerprint.
-///
-/// Replaces all profile fields with `tor_browser_profile()` so no Chrome-era
-/// fields (such as `is_firefox_profile: false` or `vendor: "Google Inc."`)
-/// remain attached to the Firefox user agent.
+/// Adjusts an existing `StealthProfile` to Tor privacy defaults while staying
+/// coherent with the caller's browser engine: Firefox profiles receive
+/// `tor_browser_profile()`, and Chromium profiles receive `tor_chrome_profile()`.
 pub fn adjust_stealth_for_tor(profile: &mut StealthProfile) {
-    *profile = tor_browser_profile();
+    if profile.is_firefox_profile {
+        *profile = tor_browser_profile();
+    } else {
+        *profile = tor_chrome_profile();
+    }
 }
 
 #[cfg(test)]
@@ -140,10 +146,7 @@ mod tests {
     #[test]
     fn tor_profile_matches_tor_browser() {
         let p = tor_browser_profile();
-        assert!(
-            p.user_agent.contains("Firefox/128.0"),
-            "UA should contain Firefox/128.0"
-        );
+        assert_eq!(p.user_agent, TOR_FIREFOX_UA);
         assert_eq!(p.viewport, (1000, 900), "viewport should be 1000x900");
         assert_eq!(p.timezone, "UTC", "timezone should be UTC");
         assert_eq!(
@@ -186,6 +189,7 @@ mod tests {
 
     #[test]
     fn adjust_stealth_modifies_profile() {
+        // Chromium profile stays Chrome-consistent with Tor privacy posture.
         let mut profile = StealthProfile::chrome_windows();
         assert_eq!(profile.viewport, (1920, 1080));
         assert_eq!(profile.timezone, "America/New_York");
@@ -193,7 +197,7 @@ mod tests {
 
         adjust_stealth_for_tor(&mut profile);
 
-        let expected = tor_browser_profile();
+        let expected = tor_chrome_profile();
         assert_eq!(profile.user_agent, expected.user_agent);
         assert_eq!(profile.platform, expected.platform);
         assert_eq!(profile.vendor, expected.vendor);
@@ -207,8 +211,14 @@ mod tests {
         assert_eq!(profile.webgl_renderer, expected.webgl_renderer);
         assert_eq!(profile.timezone, "UTC");
         assert_eq!(profile.locale, expected.locale);
-        assert!(profile.is_firefox_profile);
+        assert!(!profile.is_firefox_profile);
         assert_ne!(profile.canvas_noise_seed, 0);
+
+        // Firefox profile stays Firefox ESR-consistent.
+        let mut ff_profile = tor_browser_profile();
+        adjust_stealth_for_tor(&mut ff_profile);
+        assert!(ff_profile.is_firefox_profile);
+        assert_eq!(ff_profile.user_agent, TOR_FIREFOX_UA);
     }
 
     #[test]

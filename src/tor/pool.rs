@@ -123,9 +123,8 @@ impl TorPool {
     /// circuit (NEWNYM). The returned `profile` should be merged into the
     /// session's stealth profile before the browser is spawned.
     pub async fn attach_browser(&self) -> Result<TorBrowserEgress, TorError> {
-        // Build + apply the Tor Browser fingerprint profile.
-        let mut profile = tor_browser_profile();
-        adjust_stealth_for_tor(&mut profile);
+        // Build a Chrome-consistent Tor privacy profile for the Chromium backend.
+        let profile = crate::browser::tor_stealth::tor_chrome_profile();
 
         let mut mgr = self.manager.lock().await;
         let n = mgr.count();
