@@ -367,6 +367,43 @@ struct FetchResponse {
     status: u16,
     body: String,
     url: String,
+    /// PAR-3: `Some(message)` when this handle is the `Err` value of an
+    /// `http.*` call whose connection failed (refused, reset, DNS, timeout).
+    /// The interpreter returns `Err("http.get: …")` there and the program
+    /// continues; the compiled plane used to abort. An error handle prints as
+    /// `Err("…")`, matches the `Err` arm, and any attempt to read it as a
+    /// response is a loud runtime error (exit 1), never a made-up status.
+    error: Option<String>,
+}
+
+/// PAR-3: build the `Err` handle for a failed `http.*` connection.
+fn error_handle(message: String) -> *mut c_void {
+    Box::into_raw(Box::new(FetchResponse {
+        status: 0,
+        body: String::new(),
+        url: String::new(),
+        error: Some(message),
+    })) as *mut c_void
+}
+
+/// PAR-3: reading a response field off an `Err` handle is the compiled form of
+/// the interpreter's "unknown method … on Err": a loud runtime error, exit 1.
+fn refuse_if_err(resp: &FetchResponse, what: &str) {
+    if let Some(e) = &resp.error {
+        unsafe extern "C" {
+            fn fflush(stream: *mut c_void) -> i32;
+        }
+        // Flush what the program already printed, so the order on a terminal
+        // matches the interpreter's.
+        unsafe {
+            fflush(std::ptr::null_mut());
+        }
+        eprintln!(
+            "runtime error: type error: .{what} on Err({e:?}): the request failed; \
+             match on the result (Ok(r) / Err(e)) before using it as a response"
+        );
+        std::process::exit(1);
+    }
 }
 
 // ── FFI Functions ───────────────────────────────────────────────────────────
@@ -529,6 +566,7 @@ fn response_to_handle_result(
         status,
         body,
         url: url.to_string(),
+        error: None,
     });
     Ok(Box::into_raw(resp) as *mut c_void)
 }
@@ -549,6 +587,7 @@ pub unsafe extern "C" fn tallow_response_status(handle: *mut c_void) -> i32 {
         return -1;
     }
     let resp = unsafe { &*(handle as *const FetchResponse) };
+    refuse_if_err(resp, "status");
     resp.status as i32
 }
 
@@ -568,6 +607,7 @@ pub unsafe extern "C" fn tallow_response_body(handle: *mut c_void) -> *mut c_cha
         return std::ptr::null_mut();
     }
     let resp = unsafe { &*(handle as *const FetchResponse) };
+    refuse_if_err(resp, "body");
     string_to_cstr(&resp.body)
 }
 
@@ -587,7 +627,134 @@ pub unsafe extern "C" fn tallow_response_url(handle: *mut c_void) -> *mut c_char
         return std::ptr::null_mut();
     }
     let resp = unsafe { &*(handle as *const FetchResponse) };
+    refuse_if_err(resp, "url");
     string_to_cstr(&resp.url)
+}
+
+/// PAR-3: `http.get/post/put/delete/patch/head` on the compiled plane.
+///
+/// Same gate order as [`tallow_fetch_method`] (proxy, then the scope register,
+/// then the gated redirect follow), and the same refusal classes as the
+/// interpreter's `src/stdlib/http.rs`:
+///
+/// - an authorization-class refusal (scope register, proxy, a mid-chain
+///   redirect refusal) returns null with the reason in `tallow_last_error`,
+///   and codegen turns that into a fatal runtime error — the interpreter
+///   raises a runtime error for these too;
+/// - a **transport** failure (connection refused, reset, DNS, timeout)
+///   returns an `Err` handle carrying `"http.<method>: <refusal>"`, the exact
+///   text of the interpreter's `Err` value, so the program can handle it.
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_http_request(
+    url: *const c_char,
+    method: *const c_char,
+    body: *const c_char,
+    body_len: i64,
+) -> *mut c_void {
+    let method_str = unsafe { cstr_to_str(method) }
+        .unwrap_or("GET")
+        .trim_start_matches('.')
+        .to_uppercase();
+    let method_lower = method_str.to_lowercase();
+    let url_str = match unsafe { cstr_to_str(url) } {
+        Some(s) => s,
+        None => {
+            set_last_error(format!("http.{method_lower} requires a URL argument"));
+            return std::ptr::null_mut();
+        }
+    };
+    let body_bytes: Vec<u8> = if body.is_null() || body_len <= 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(body as *const u8, body_len as usize) }.to_vec()
+    };
+    let agent = match fetch_agent(url_str) {
+        Ok(agent) => agent,
+        Err(e) => {
+            set_last_error(e);
+            return std::ptr::null_mut();
+        }
+    };
+    if let Err(r) = crate::scope::require(url_str, &method_str) {
+        set_last_error(format!("{} — {}", r.code(), r.explain()));
+        return std::ptr::null_mut();
+    }
+    let result = crate::runtime::egress_http::follow(
+        &agent,
+        url_str,
+        &method_str,
+        if body_bytes.is_empty() {
+            None
+        } else {
+            Some(body_bytes.as_slice())
+        },
+        &[],
+    );
+    match result {
+        Ok(followed) => response_to_handle(followed.response, &followed.final_url),
+        Err(refusal) => match &refusal {
+            crate::runtime::egress_http::FollowRefusal::Transport { .. } => {
+                error_handle(format!("http.{method_lower}: {refusal}"))
+            }
+            _ => {
+                set_last_error(format!("http.{method_lower}: {refusal}"));
+                std::ptr::null_mut()
+            }
+        },
+    }
+}
+
+/// PAR-3: 1 when the handle is an `Err` value (a failed connection), else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_response_is_err(handle: *mut c_void) -> i64 {
+    if handle.is_null() {
+        return 1;
+    }
+    let resp = unsafe { &*(handle as *const FetchResponse) };
+    i64::from(resp.error.is_some())
+}
+
+/// PAR-3: the `Err` message of an error handle (null for a real response).
+/// Caller frees with tallow_free_string().
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_response_error(handle: *mut c_void) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+    let resp = unsafe { &*(handle as *const FetchResponse) };
+    match &resp.error {
+        Some(e) => string_to_cstr(e),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// PAR-3: view an `http.*` handle as a `%struct.TallowResult` for `match`:
+/// `Ok(handle)` (value_type 3) for a response, `Err(message)` (value_type 2)
+/// for a failed connection. The box is leaked like every other native Result.
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_response_to_result(handle: *mut c_void) -> *mut c_void {
+    let boxed = if handle.is_null() {
+        BatchResultBox {
+            tag: 1,
+            value: string_to_cstr("http: null response handle") as i64,
+            value_type: VTYPE_STRING,
+        }
+    } else {
+        let resp = unsafe { &*(handle as *const FetchResponse) };
+        match &resp.error {
+            Some(e) => BatchResultBox {
+                tag: 1,
+                value: string_to_cstr(e) as i64,
+                value_type: VTYPE_STRING,
+            },
+            None => BatchResultBox {
+                tag: 0,
+                value: handle as i64,
+                value_type: VTYPE_HANDLE,
+            },
+        }
+    };
+    Box::into_raw(Box::new(boxed)) as *mut c_void
 }
 
 /// Free a response handle previously returned by tallow_fetch().

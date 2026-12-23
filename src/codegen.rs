@@ -517,6 +517,23 @@ pub const ARRAY_LITERAL_MIXED_NUMERIC_REFUSAL: &str =
      float element would be truncated to an integer; write every element as a float \
      (`[1.0, 1.5]`) or every element as an int (`[1, 2]`)";
 
+/// PAR-1: the element type of an array value, followed through every level
+/// of nesting. `ArrayElemShape` answers "can `print` render this?" and stops
+/// at the first level (`NonScalar`), so after one index of a `[][]String` or a
+/// `[][]i64` parameter nothing knew whether the slot held a pointer or an
+/// integer: the string matrix printed an address and the parameter read `0`,
+/// both with exit 0. This is recorded per binding (literal, annotation,
+/// parameter, declared call result) and peeled one level per index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NestElem {
+    /// A scalar element of this `ELEM_*` kind.
+    Scalar(i32),
+    /// The element is itself an array whose elements are described inside.
+    Array(Box<NestElem>),
+    /// Anything else (struct, map, handle): no claim is made.
+    Other,
+}
+
 /// Static element shape of an array VALUE (B4).
 ///
 /// This is a property of the value's element layout, not of the expression
@@ -856,6 +873,12 @@ pub struct CodeGen<'a> {
     /// — so `print(xs)` refuses exactly what `print([..])` refuses: the shape is
     /// a property of the value, never of the print argument's syntax.
     variable_array_elem_shape: HashMap<String, ArrayElemShape>,
+    /// PAR-1: the element type of an array binding through every nesting
+    /// level (see `NestElem`).
+    variable_nested_elem: HashMap<String, NestElem>,
+    /// PAR-3: bindings that hold an `http.*` result — a response handle that
+    /// may be the `Err` of a failed connection (see `tallow_http_request`).
+    http_result_vars: std::collections::HashSet<String>,
     /// Handler-name → wrapper symbol for native callbacks. Declared once per
     /// name, emitted after the module body (see docs/browser-callback-abi.md).
     callback_wrappers: Vec<(String, String)>,
@@ -1118,6 +1141,8 @@ impl<'a> CodeGen<'a> {
             emitted_fn_thunks: std::collections::HashSet::new(),
             variable_array_elem_is_ptr: HashMap::new(),
             variable_array_elem_shape: HashMap::new(),
+            variable_nested_elem: HashMap::new(),
+            http_result_vars: std::collections::HashSet::new(),
             callback_wrappers: Vec::new(),
             variable_result_payload_kind: HashMap::new(),
             string_variables: HashSet::new(),
@@ -2271,6 +2296,11 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("; Tallow runtime FFI\n");
         ir.push_str("declare ptr @tallow_fetch(ptr)\n");
         ir.push_str("declare ptr @tallow_fetch_method(ptr, ptr, ptr, i64)\n");
+        // PAR-3: http.* — a failed connection is an `Err` handle, not an abort.
+        ir.push_str("declare ptr @tallow_http_request(ptr, ptr, ptr, i64)\n");
+        ir.push_str("declare i64 @tallow_response_is_err(ptr)\n");
+        ir.push_str("declare ptr @tallow_response_error(ptr)\n");
+        ir.push_str("declare ptr @tallow_response_to_result(ptr)\n");
         ir.push_str("declare ptr @tallow_http_batch(ptr, i64)\n");
         // The `http.batch` verb's TYPED entry ABI (BatchResponse records).
         // `tallow_http_batch` stays for `pool.map`, whose Result element shape
@@ -4998,6 +5028,7 @@ void tallow_async_runtime_shutdown(void) {
         self.variable_array_elem_struct.clear();
         self.variable_is_array.clear();
         self.variable_array_elem_shape.clear();
+        self.variable_nested_elem.clear();
         self.variable_is_string.clear();
         self.variable_data_enum.clear();
         self.variable_is_fn.clear();
@@ -5076,6 +5107,11 @@ void tallow_async_runtime_shutdown(void) {
             if let Some(shape) = self.array_shape_of_type_expr(&param.ty) {
                 self.variable_array_elem_shape
                     .insert(param.name.clone(), shape);
+            }
+            // PAR-1: and its element type through every level (`[][]i64`).
+            if let TypeExprKind::Slice(inner) = &param.ty.kind {
+                let nest = self.nest_elem_of_type_expr(inner);
+                self.variable_nested_elem.insert(param.name.clone(), nest);
             }
             if let TypeExprKind::Slice(inner) = &param.ty.kind {
                 self.variable_is_array.insert(param.name.clone(), true);
@@ -5629,6 +5665,7 @@ void tallow_async_runtime_shutdown(void) {
         self.variable_struct_types.clear();
         self.variable_is_array.clear();
         self.variable_array_elem_shape.clear();
+        self.variable_nested_elem.clear();
         self.variable_array_element_type.clear();
         self.variable_privacy.clear();
         self.current_fn_name = Some(func.name.clone());
@@ -5748,6 +5785,11 @@ void tallow_async_runtime_shutdown(void) {
             if let Some(shape) = self.array_shape_of_type_expr(&param.ty) {
                 self.variable_array_elem_shape
                     .insert(param.name.clone(), shape);
+            }
+            // PAR-1: and its element type through every level (`[][]i64`).
+            if let TypeExprKind::Slice(inner) = &param.ty.kind {
+                let nest = self.nest_elem_of_type_expr(inner);
+                self.variable_nested_elem.insert(param.name.clone(), nest);
             }
             if let TypeExprKind::Slice(inner) = &param.ty.kind {
                 // []T parameter — mark as array
@@ -6597,6 +6639,7 @@ void tallow_async_runtime_shutdown(void) {
                             {
                                 self.browser_variables
                                     .insert(name.clone(), "Response".to_string());
+                                self.http_result_vars.insert(name.clone());
                             }
                             // http.batch(...) → "BatchResponseArray": the
                             // runtime returns a NATIVE array with one entry per
@@ -6898,6 +6941,20 @@ void tallow_async_runtime_shutdown(void) {
                         self.variable_array_elem_shape.remove(name);
                     }
                 }
+                // PAR-1: the element type through every nesting level, from the
+                // annotation when there is one, else from the initializer.
+                let nest = match ty.as_ref().map(|t| &t.kind) {
+                    Some(TypeExprKind::Slice(inner)) => Some(self.nest_elem_of_type_expr(inner)),
+                    _ => self.nest_elem_of_value(value),
+                };
+                match nest {
+                    Some(n) => {
+                        self.variable_nested_elem.insert(name.clone(), n);
+                    }
+                    None => {
+                        self.variable_nested_elem.remove(name);
+                    }
+                }
 
                 // Source 3: RHS is a variable that already has privacy
                 if !self.variable_privacy.contains_key(name) {
@@ -7051,6 +7108,12 @@ void tallow_async_runtime_shutdown(void) {
                             None => {
                                 self.variable_array_elem_shape.remove(name);
                             }
+                        }
+                        // PAR-1: a reassignment replaces the nested element
+                        // type too, unless the new value is unknown, in which
+                        // case the declared type (if any) still holds.
+                        if let Some(n) = self.nest_elem_of_value(value) {
+                            self.variable_nested_elem.insert(name.clone(), n);
                         }
                     }
                 }
@@ -8581,6 +8644,22 @@ void tallow_async_runtime_shutdown(void) {
                     // static type: `m["a"]` on a map must route to the map store
                     // even if the key expression is not recognised as a string,
                     // and must never be refused as an immutable String.
+                    // PAR-2: `m["b"][1] = v` — the receiver is a tagged box read
+                    // out of a map and the key is an integer. Its payload is an
+                    // array buffer (tag 6); storing through the map path wrote
+                    // map slots into an array and crashed. Dispatch on the
+                    // runtime tag and refuse anything that is not an array.
+                    if obj.ty == LLType::Tagged && idx.ty != LLType::I8Ptr && !obj_is_map {
+                        let elem_i64 = if val.ty == LLType::F64 {
+                            let bits = self.fresh_reg();
+                            self.emit_line(&format!("{bits} = bitcast double {} to i64", val.reg));
+                            bits
+                        } else {
+                            self.coerce_to_i64(&val)?
+                        };
+                        self.emit_tagged_array_store(&obj, &idx_i64, &elem_i64)?;
+                        return Ok(val);
+                    }
                     if obj_is_map || obj.ty == LLType::Tagged || idx.ty == LLType::I8Ptr {
                         let string_keys = idx.ty == LLType::I8Ptr;
                         let var_name = if let ExprKind::Ident(n) = &object.kind {
@@ -8626,16 +8705,39 @@ void tallow_async_runtime_shutdown(void) {
                                 .to_string(),
                         );
                     }
-                    // Array slots are bare i64s (no tags), so the store just needs
-                    // the coerced element value.
-                    let elem_i64 = self.coerce_to_i64(&val)?;
+                    if obj.ty != LLType::I8Ptr {
+                        // PAR-2: the receiver is not an array buffer (e.g. an
+                        // inner element whose layout is unknown). Storing into
+                        // it would write through an integer; refuse instead.
+                        return Err(format!(
+                            "index assignment: the receiver (`{}`) is not a native array \
+                             or map on this plane (type {:?}); refusing rather than store \
+                             nothing",
+                            await_expr_shape(object),
+                            obj.ty
+                        ));
+                    }
+                    // Array slots are bare i64s (no tags). A float element is
+                    // stored as its IEEE-754 bit pattern (BP20) — the read path
+                    // bitcasts it back — not truncated by `coerce_to_i64`.
+                    let elem_i64 = if val.ty == LLType::F64 {
+                        let bits = self.fresh_reg();
+                        self.emit_line(&format!("{bits} = bitcast double {} to i64", val.reg));
+                        bits
+                    } else {
+                        self.coerce_to_i64(&val)?
+                    };
                     self.emit_array_store(&obj, &idx_i64, &elem_i64)?;
                     Ok(val)
                 } else {
-                    // Any other assign target: compute the value, store nothing.
-                    // Kept fail-visible rather than silently discarded.
-                    let val = self.emit_expr(value)?;
-                    Ok(val)
+                    // Any other assign target used to compute the value and
+                    // store nothing, exit 0 — a store that silently did not
+                    // store. Refuse it so the build fails loudly.
+                    Err(format!(
+                        "assignment target `{}` is not supported on the native plane; \
+                         refusing rather than discard the store",
+                        await_expr_shape(target)
+                    ))
                 }
             }
 
@@ -9226,14 +9328,28 @@ void tallow_async_runtime_shutdown(void) {
                     // bit pattern (BP20), so the loaded slot is handed back as
                     // the double it encodes — `print(fs[0])`, arithmetic and
                     // comparisons then see 1.5 instead of 4609434218613702656.
-                    if self.array_value_shape(object) == Some(ArrayElemShape::Scalar(ELEM_FLOAT)) {
+                    if self.array_value_shape(object) == Some(ArrayElemShape::Scalar(ELEM_FLOAT))
+                        || self.nest_elem_of_value(object) == Some(NestElem::Scalar(ELEM_FLOAT))
+                    {
                         let as_f64 = self.fresh_reg();
                         self.emit_line(&format!("{as_f64} = bitcast i64 {loaded} to double"));
                         return Ok(LLValue::new(as_f64, LLType::F64));
                     }
                     Ok(LLValue::new(loaded, LLType::I64))
                 } else {
-                    Ok(LLValue::new("0".into(), LLType::I64))
+                    // PAR-1: this used to answer the constant `0` for any
+                    // receiver that is not a string, an array buffer, a map or
+                    // a tagged box — so `a[1][0]` on a `[][]i64` parameter
+                    // printed 0 with exit 0 while the interpreter printed 3.
+                    // A value the backend cannot index is a refusal, never a
+                    // made-up element (fail-closed; the build reports it).
+                    Err(format!(
+                        "native backend cannot index a value of type {:?} (receiver `{}`): \
+                         its element layout is not known here, so the native plane refuses \
+                         rather than emit a made-up value (PAR-1)",
+                        obj.ty,
+                        await_expr_shape(object)
+                    ))
                 }
             }
 
@@ -13373,6 +13489,13 @@ void tallow_async_runtime_shutdown(void) {
             // and then failed with `runtime error: index 1 out of bounds` —
             // measured at 88d358e, native plane, no archive message in play.
             ExprKind::Index { object, .. } => {
+                // PAR-1/PAR-2: a known nested element type is the answer — an
+                // inner array is never a string, however pointer-shaped.
+                match self.nest_elem_of_value(object) {
+                    Some(NestElem::Scalar(k)) => return k == ELEM_STR,
+                    Some(NestElem::Array(_)) => return false,
+                    _ => {}
+                }
                 if matches!(
                     self.array_value_shape(object),
                     Some(ArrayElemShape::NonScalar)
@@ -13430,6 +13553,15 @@ void tallow_async_runtime_shutdown(void) {
     /// tracked variable, an array literal, and an array returned by a call
     /// (`doc.links()`, `doc.select(…)`, `el.children()`).
     fn array_expr_elem_is_ptr(&self, array: &Expr) -> bool {
+        // PAR-1: when the element type is known through every nesting level,
+        // it is the answer: an inner array or a string is a pointer slot, a
+        // scalar number is not. Only when nothing is known do the older
+        // per-form heuristics below apply.
+        match self.nest_elem_of_value(array) {
+            Some(NestElem::Array(_)) | Some(NestElem::Scalar(ELEM_STR)) => return true,
+            Some(NestElem::Scalar(_)) => return false,
+            _ => {}
+        }
         match &array.kind {
             ExprKind::Ident(v) => self
                 .variable_array_elem_is_ptr
@@ -15766,6 +15898,72 @@ void tallow_async_runtime_shutdown(void) {
 
         let val = self.emit_expr(expr)?;
 
+        // PAR-3: an `http.*` result may be the `Err` of a failed connection.
+        // It prints exactly as the interpreter's value does — `Err("http.get:
+        // …")` — and a real response keeps its existing rendering.
+        if val.ty == LLType::I8Ptr && self.expr_is_http_call_result(expr) {
+            let is_err = self.fresh_reg();
+            self.emit_line(&format!(
+                "{is_err} = call i64 @tallow_response_is_err(ptr {})",
+                val.reg
+            ));
+            let c = self.fresh_reg();
+            self.emit_line(&format!("{c} = icmp ne i64 {is_err}, 0"));
+            let err_b = self.fresh_label("httpprint.err");
+            let ok_b = self.fresh_label("httpprint.ok");
+            let join_b = self.fresh_label("httpprint.done");
+            self.emit_line(&format!("br i1 {c}, label %{err_b}, label %{ok_b}"));
+            self.body.push_str(&format!("{err_b}:\n"));
+            let msg = self.fresh_reg();
+            self.emit_line(&format!(
+                "{msg} = call ptr @tallow_response_error(ptr {})",
+                val.reg
+            ));
+            let head = self.intern_string("Err(\"");
+            let tail = self.intern_string("\")");
+            for part in [head, msg, tail] {
+                let r = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{r} = call i32 (ptr, ...) @printf(ptr @.fmt.str, ptr {part})"
+                ));
+            }
+            self.emit_line(&format!("br label %{join_b}"));
+            // A real response used to reach `%s` and print the handle's own
+            // bytes (binary garbage, exit 0). It takes the reduced rendering
+            // the `http.batch` entries already use: `Response { status: N,
+            // url: "…" }` (the compiled handle has no body/headers/time_ms to
+            // render the interpreter's longer form).
+            let _ = expr;
+            let as_i = self.fresh_reg();
+            self.body.push_str(&format!("{ok_b}:\n"));
+            self.emit_line(&format!("{as_i} = ptrtoint ptr {} to i64", val.reg));
+            let handle_b = self.fresh_label("httpprint.handle");
+            self.emit_line(&format!("br label %{handle_b}"));
+            self.emit_result_handle_print(&as_i, &handle_b, &join_b)?;
+            self.body.push_str(&format!("{join_b}:\n"));
+            return Ok(LLValue::new("0".into(), LLType::I64));
+        }
+        self.emit_print_loaded(expr, val)
+    }
+
+    /// PAR-3: is this expression the value of an `http.get/post/put/delete/
+    /// patch/head` call — inline, or a binding initialised from one?
+    fn expr_is_http_call_result(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(n) => self.http_result_vars.contains(n),
+            ExprKind::MethodCall { object, method, .. } => {
+                matches!(&object.kind, ExprKind::Ident(o) if o == "http")
+                    && matches!(
+                        method.as_str(),
+                        "get" | "post" | "put" | "delete" | "patch" | "head"
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The tail of `emit_print_value` once the value has been emitted.
+    fn emit_print_loaded(&mut self, expr: &Expr, val: LLValue) -> Result<LLValue, String> {
         // An optional prints as `nil` or as its payload rendered by the boxed
         // kind; the runtime owns the dispatch so the value never reaches a
         // format string as a bare integer.
@@ -16176,6 +16374,74 @@ void tallow_async_runtime_shutdown(void) {
     /// Every way an array reaches `print` — a binding, a parameter, a struct
     /// field, a call result — resolves here to the same shape, because all of
     /// them read the same `[]T` declaration or the same literal.
+    /// PAR-1: the nested element type of one declared element annotation.
+    fn nest_elem_of_type_expr(&self, elem: &TypeExpr) -> NestElem {
+        match &elem.kind {
+            TypeExprKind::Slice(inner) => NestElem::Array(Box::new(self.nest_elem_of_type_expr(inner))),
+            TypeExprKind::Named(_) => match self.elem_shape_of_type_expr(elem) {
+                ArrayElemShape::Scalar(k) => NestElem::Scalar(k),
+                _ => NestElem::Other,
+            },
+            _ => NestElem::Other,
+        }
+    }
+
+    /// PAR-1: the nested element type of one declared element type.
+    fn nest_elem_of_type(&self, t: &Type) -> NestElem {
+        match t {
+            Type::Array(inner) => NestElem::Array(Box::new(self.nest_elem_of_type(inner))),
+            other => match self.elem_shape_of_type(other) {
+                ArrayElemShape::Scalar(k) => NestElem::Scalar(k),
+                _ => NestElem::Other,
+            },
+        }
+    }
+
+    /// PAR-1: the element type of an array-valued expression, through every
+    /// nesting level, or `None` when the expression gives no evidence.
+    /// `[["a"],["b"]]` is `Array(Scalar(STR))`; indexing peels one level.
+    fn nest_elem_of_value(&self, e: &Expr) -> Option<NestElem> {
+        match &e.kind {
+            ExprKind::Ident(name) => self.variable_nested_elem.get(name).cloned(),
+            ExprKind::Array(items) => {
+                let first = items.first()?;
+                Some(match &first.kind {
+                    ExprKind::IntLit(_) => NestElem::Scalar(ELEM_INT),
+                    ExprKind::FloatLit(_) => NestElem::Scalar(ELEM_FLOAT),
+                    ExprKind::BoolLit(_) => NestElem::Scalar(ELEM_BOOL),
+                    ExprKind::StringLit(_) | ExprKind::Interpolation(_) => {
+                        NestElem::Scalar(ELEM_STR)
+                    }
+                    ExprKind::Array(_) => NestElem::Array(Box::new(
+                        self.nest_elem_of_value(first).unwrap_or(NestElem::Other),
+                    )),
+                    ExprKind::Ident(_) | ExprKind::Index { .. } => {
+                        match self.nest_elem_of_value(first) {
+                            // The element is an array value whose element type is known.
+                            Some(inner) if self.expr_is_native_array(first) => {
+                                NestElem::Array(Box::new(inner))
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                })
+            }
+            ExprKind::Index { object, .. } => match self.nest_elem_of_value(object)? {
+                NestElem::Array(inner) => Some(*inner),
+                _ => None,
+            },
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Ident(f) => match self.env.functions.get(f).map(|s| &s.return_type) {
+                    Some(Type::Array(inner)) => Some(self.nest_elem_of_type(inner)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn array_value_shape(&self, e: &Expr) -> Option<ArrayElemShape> {
         match &e.kind {
             ExprKind::Array(items) => Some(self.array_items_shape(items)),
@@ -16768,6 +17034,17 @@ void tallow_async_runtime_shutdown(void) {
                 Pattern::Variant { name, .. } if name == "Ok" || name == "Err"
             ) || matches!(&arm.pattern, Pattern::Ident(name) if name == "Ok" || name == "Err")
         });
+        // PAR-3: an `http.*` result is matched as the Result it stands for:
+        // `Ok(resp)` binds the response handle, `Err(e)` the failure text —
+        // the same arms the interpreter takes.
+        if is_result_match && subj.ty == LLType::I8Ptr && self.expr_is_http_call_result(subject) {
+            let res = self.fresh_reg();
+            self.emit_line(&format!(
+                "{res} = call ptr @tallow_response_to_result(ptr {})",
+                subj.reg
+            ));
+            return self.emit_result_match(&LLValue::new(res, LLType::ResultPtr), arms, Some(3));
+        }
         if is_result_match && (subj.ty == LLType::I8Ptr || subj.ty == LLType::ResultPtr) {
             // Fail-loud guard: an Ok/Err match on a native FFI handle (fetch/http
             // Response or browser object) is a type mismatch — the handle is an
@@ -17641,7 +17918,7 @@ void tallow_async_runtime_shutdown(void) {
                                     // Payload binding is type-directed where the codegen knows the kind
                                     // (string 2 / browser handle 4) and keeps the long-standing i64 shape
                                     // otherwise — the shape the codegen tests pin. See `result_payload_kind_of_expr`.
-                                    if matches!(payload_kind, Some(2) | Some(4)) {
+                                    if matches!(payload_kind, Some(2) | Some(3) | Some(4)) {
                                         let str_ptr = self.fresh_reg();
                                         self.emit_line(&format!(
                                             "{str_ptr} = inttoptr i64 {inner_val} to ptr"
@@ -17652,6 +17929,13 @@ void tallow_async_runtime_shutdown(void) {
                                             "store ptr {str_ptr}, ptr {alloca}"
                                         ));
                                         self.variables.insert(n.clone(), (alloca, LLType::I8Ptr));
+                                        // PAR-3: an `http.*` Ok payload is a
+                                        // response handle; field reads route
+                                        // through the response FFI.
+                                        if payload_kind == Some(3) {
+                                            self.browser_variables
+                                                .insert(n.clone(), "Response".to_string());
+                                        }
                                     } else {
                                         let alloca = self.fresh_reg();
                                         self.emit_line(&format!("{alloca} = alloca i64"));
@@ -23245,17 +23529,30 @@ void tallow_async_runtime_shutdown(void) {
         self.emit_line(&format!("{arr_base} = inttoptr i64 {opay} to ptr"));
         let arr_count = self.fresh_reg();
         self.emit_line(&format!("{arr_count} = load i64, ptr {arr_base}"));
+        // Unsigned compare: a negative index is out of range too (it used to
+        // pass a signed `slt` and read before the buffer).
         let arr_in = self.fresh_reg();
         self.emit_line(&format!(
-            "{arr_in} = icmp slt i64 {key_val}, {arr_count}"
+            "{arr_in} = icmp ult i64 {key_val}, {arr_count}"
         ));
         let arr_ok = self.fresh_label("nested.arrin");
         let arr_out = self.fresh_label("nested.arrbail");
         self.emit_line(&format!(
             "br i1 {arr_in}, label %{arr_ok}, label %{arr_out}"
         ));
+        // PAR-2/PAR-1: an out-of-range index into an array held by a map value
+        // answered nil with exit 0 while the interpreter failed with "index N
+        // out of bounds". It is the same loud error as every other array read.
         self.body.push_str(&format!("{arr_out}:\n"));
-        self.emit_line(&format!("br label %{end_l}"));
+        let oob_msg = self.intern_string("index ");
+        let oob_idx =
+            self.scalar_to_string_ext(&LLValue::new(key_val.to_string(), LLType::I64))?;
+        let oob_suff = self.intern_string(" out of bounds (native error)\n");
+        self.emit_stderr_write(&oob_msg);
+        self.emit_stderr_write(&oob_idx);
+        self.emit_stderr_write(&oob_suff);
+        self.emit_line("call void @exit(i32 1)");
+        self.emit_line("unreachable");
         self.body.push_str(&format!("{arr_ok}:\n"));
         let arr_slot = self.fresh_reg();
         self.emit_line(&format!("{arr_slot} = add i64 {key_val}, 1"));
@@ -23471,6 +23768,46 @@ void tallow_async_runtime_shutdown(void) {
         ));
         self.emit_line(&format!("store i64 {val_i64}, ptr {slot}"));
         Ok(LLValue::new(val_i64.to_string(), LLType::I64))
+    }
+
+    /// PAR-2: store into the array held by a tagged box (`m["b"][1] = v`).
+    /// Tag 6 is an array buffer (see `emit_nested_index`); any other tag is a
+    /// loud runtime error, never a store into the wrong layout.
+    fn emit_tagged_array_store(
+        &mut self,
+        obj: &LLValue,
+        idx_i64: &str,
+        val_i64: &str,
+    ) -> Result<(), String> {
+        let tag_ptr = self.fresh_reg();
+        self.emit_line(&format!(
+            "{tag_ptr} = getelementptr %struct.TaggedValue, ptr {}, i32 0, i32 0",
+            obj.reg
+        ));
+        let tag = self.fresh_reg();
+        self.emit_line(&format!("{tag} = load i64, ptr {tag_ptr}"));
+        let is_arr = self.fresh_reg();
+        self.emit_line(&format!("{is_arr} = icmp eq i64 {tag}, 6"));
+        let ok_b = self.fresh_label("tagset.array");
+        let bad_b = self.fresh_label("tagset.notarray");
+        self.emit_line(&format!("br i1 {is_arr}, label %{ok_b}, label %{bad_b}"));
+        self.body.push_str(&format!("{bad_b}:\n"));
+        let msg = self.intern_string("index assignment: the value is not an array (native error)\n");
+        self.emit_stderr_write(&msg);
+        self.emit_line("call void @exit(i32 1)");
+        self.emit_line("unreachable");
+        self.body.push_str(&format!("{ok_b}:\n"));
+        let pay_ptr = self.fresh_reg();
+        self.emit_line(&format!(
+            "{pay_ptr} = getelementptr %struct.TaggedValue, ptr {}, i32 0, i32 1",
+            obj.reg
+        ));
+        let pay = self.fresh_reg();
+        self.emit_line(&format!("{pay} = load i64, ptr {pay_ptr}"));
+        let base = self.fresh_reg();
+        self.emit_line(&format!("{base} = inttoptr i64 {pay} to ptr"));
+        self.emit_array_store(&LLValue::new(base, LLType::I8Ptr), idx_i64, val_i64)?;
+        Ok(())
     }
 
     /// `map[key] = value` / `map.set(key, value)`.
@@ -31425,7 +31762,16 @@ impl<'a> CodeGen<'a> {
                     let url = self.emit_expr(&arg.value)?;
                     let url_str = self.coerce_to_string(&url)?;
                     let resp = self.fresh_reg();
-                    self.emit_line(&format!("{resp} = call ptr @tallow_fetch(ptr {url_str})"));
+                    let get_s = self.intern_string("GET");
+                    self.emit_line(&format!(
+                        "{resp} = call ptr @tallow_http_request(ptr {url_str}, ptr {get_s}, ptr null, i64 0)"
+                    ));
+                    // PAR-3: a transport failure (connection refused, reset,
+                    // DNS, timeout) is NOT null any more: it is an `Err` handle
+                    // carrying the interpreter's exact `Err` text, so the
+                    // program can match on it. Only authorization-class
+                    // refusals still come back null and stop the program here.
+                    //
                     // Fail-closed, exactly like `net.connect`: the FFI returns
                     // null with the reason in `tallow_last_error` for a scope
                     // refusal (deny-by-default, checked inside `tallow_fetch`),
@@ -31461,8 +31807,10 @@ impl<'a> CodeGen<'a> {
                     let method_upper = method.to_uppercase();
                     let method_str = self.intern_string(&method_upper);
                     let resp = self.fresh_reg();
+                    // PAR-3: same contract as GET — a transport failure is an
+                    // `Err` handle, an authorization refusal is null (fatal).
                     self.emit_line(&format!(
-                        "{resp} = call ptr @tallow_fetch_method(ptr {url_str}, ptr {method_str}, ptr {body_str}, i64 {body_len})"
+                        "{resp} = call ptr @tallow_http_request(ptr {url_str}, ptr {method_str}, ptr {body_str}, i64 {body_len})"
                     ));
                     // Same fatal guard as GET: a null means the register
                     // refused the REAL method (`crate::scope::require` inside
@@ -33605,7 +33953,7 @@ mod tests {
                 print(math.clamp(5.5, 0.0, 3.0))
                 print(math.exp(0.0))
                 print(math.ln(1.0))
-                print(math.trunc(2.7))
+                print(math.trunc(3.9))
                 print(math.gcd(12, 18))
                 print(math.lcm(4, 6))
             }
@@ -33621,6 +33969,83 @@ mod tests {
         ] {
             assert!(ir.contains(needle), "missing {needle}");
         }
+    }
+
+    /// PAR-4: the `&&` phi names the block the right operand ENDS in. A
+    /// bounds-checked index on the right used to leave `logical.eval` as the
+    /// phi's predecessor while the branch came from `idxok` — invalid IR.
+    #[test]
+    fn par4_short_circuit_phi_names_its_real_predecessor() {
+        let ir = compile_to_ir(
+            r#"
+            fn main() {
+                let lines = "a\nb\n".split("\n")
+                var n: i64 = lines.len()
+                if n > 0 && lines[n - 1] == "" { n = n - 1 }
+                print(n)
+            }
+        "#,
+        );
+        let phi = ir
+            .lines()
+            .find(|l| l.contains("= phi i64") && l.contains("logical.short"))
+            .expect("short-circuit phi");
+        assert!(!phi.contains("%logical.eval,"), "stale predecessor in phi: {phi}");
+        assert!(!phi.contains("%logical.eval ]"), "stale predecessor in phi: {phi}");
+    }
+
+    /// PAR-1: a `[][]i64` parameter's element is an inner array pointer, so
+    /// `a[1][0]` compiles to a real load instead of the constant 0 it used to.
+    #[test]
+    fn par1_nested_array_param_index_is_a_load() {
+        let ir = compile_to_ir(
+            r#"
+            fn f(a: [][]i64) -> i64 { a[1][0] }
+            fn main() { print(f([[1, 2], [3, 4]])) }
+        "#,
+        );
+        let body: String = ir
+            .split("define")
+            .find(|d| d.contains("@tallow.f("))
+            .expect("fn f")
+            .to_string();
+        assert!(body.contains("inttoptr i64"), "{body}");
+        assert!(!body.contains("ret i64 0\n"), "{body}");
+    }
+
+    /// PAR-2: `m["b"][1] = v` stores through the tag-6 array branch with a
+    /// loud refusal for any other tag — never a map store into an array.
+    #[test]
+    fn par2_map_of_arrays_store_dispatches_on_the_tag() {
+        let ir = compile_to_ir(
+            r#"
+            fn main() {
+                var m = {"a": [1, 2], "b": [3, 4]}
+                m["b"][1] = 40
+                print(m["b"][1])
+            }
+        "#,
+        );
+        assert!(ir.contains("tagset.array"), "{ir}");
+        assert!(ir.contains("idxset.oob"), "{ir}");
+    }
+
+    /// PAR-3: http.get goes through `tallow_http_request` (transport failure =
+    /// Err handle), and an Ok/Err match converts the handle to a Result.
+    #[test]
+    fn par3_http_get_match_lowers_to_a_result() {
+        let ir = compile_to_ir(
+            r#"
+            fn main() with Net(get) {
+                match http.get("http://127.0.0.1:1/x") {
+                    Ok(resp) -> print(resp.status),
+                    Err(e) -> print(e),
+                }
+            }
+        "#,
+        );
+        assert!(ir.contains("call ptr @tallow_http_request("), "{ir}");
+        assert!(ir.contains("call ptr @tallow_response_to_result("), "{ir}");
     }
 
     /// The invariant behind the `open_graph` fix, checked against the real stdlib surface.
@@ -42451,8 +42876,8 @@ mod tests {
         // http.post must route through the method+body FFI (FIX3) — NOT the
         // GET-only tallow_fetch, and the body must be forwarded.
         assert!(
-            ir.contains("call ptr @tallow_fetch_method"),
-            "http.post should call tallow_fetch_method FFI, got:\n{ir}"
+            ir.contains("call ptr @tallow_http_request"),
+            "http.post should call tallow_http_request FFI, got:\n{ir}"
         );
         assert!(
             ir.contains("@.str.POST") || ir.contains("POST"),
@@ -42470,8 +42895,8 @@ mod tests {
         "#,
         );
         assert!(
-            ir.contains("call ptr @tallow_fetch_method"),
-            "http.post should call tallow_fetch_method FFI"
+            ir.contains("call ptr @tallow_http_request"),
+            "http.post should call tallow_http_request FFI"
         );
         // The body string must be passed (not discarded).
         assert!(
@@ -42490,8 +42915,8 @@ mod tests {
         "#,
         );
         assert!(
-            ir.contains("@tallow_fetch_method"),
-            "http.put should call tallow_fetch_method FFI"
+            ir.contains("call ptr @tallow_http_request"),
+            "http.put should call tallow_http_request FFI"
         );
     }
 

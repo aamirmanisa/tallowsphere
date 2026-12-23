@@ -491,6 +491,7 @@ jobs:
             --test deny_warnings
             --test legal_advisory_code
             --test circumvention_opt_in
+            --test require_native_env
             --test gate_panic_policy_parity
             --test gate_release_parity
             --test gate_sbom_parity

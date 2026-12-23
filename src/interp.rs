@@ -13950,9 +13950,55 @@ impl Interpreter {
                 return Ok(val);
             }
         }
+        // PAR-2: a chained target (`m[1][0] = v`, `m["k"][2] = v`,
+        // `s.items[0] = v`). Values are copied, so the update is rebuilt from
+        // the innermost container outwards: read the container the last step
+        // names (bounds-checked like any read), store into it, then assign the
+        // updated container back to its own target, recursively. This used to
+        // be "invalid assignment target" here while the native plane stored the
+        // value — the planes now agree, and an out-of-range step on either side
+        // is a loud runtime error.
+        if matches!(
+            &target.kind,
+            ExprKind::Index { .. } | ExprKind::FieldAccess { .. }
+        ) {
+            self.exec_assign_chained(target, val.clone(), env)?;
+            return Ok(val);
+        }
         Err(RuntimeError::TypeError(
             "invalid assignment target".to_string(),
         ))
+    }
+
+    /// PAR-2: store `val` at a chained place expression; see `exec_assign`.
+    fn exec_assign_chained(
+        &mut self,
+        target: &Expr,
+        val: Value,
+        env: &mut Env,
+    ) -> Result<(), RuntimeError> {
+        match &target.kind {
+            ExprKind::Ident(name) => {
+                if !env.set(name, val) {
+                    return Err(RuntimeError::UndefinedVar(name.clone()));
+                }
+                Ok(())
+            }
+            ExprKind::Index { object, index } => {
+                let container = self.eval_expr(object, env)?;
+                let idx = self.eval_expr(index, env)?;
+                let updated = index_assign(container, idx, val)?;
+                self.exec_assign_chained(object, updated, env)
+            }
+            ExprKind::FieldAccess { object, field } => {
+                let container = self.eval_expr(object, env)?;
+                let updated = field_assign(container, field, val)?;
+                self.exec_assign_chained(object, updated, env)
+            }
+            _ => Err(RuntimeError::TypeError(
+                "invalid assignment target".to_string(),
+            )),
+        }
     }
 
     // ── Agent Runtime Helpers ────────────────────────────────────────────
@@ -24107,6 +24153,19 @@ impl Interpreter {
                             true
                         }
                     }
+                    // PAR-3: `http.*` yields a bare `Response` on success and
+                    // an `Err` value when the connection fails, so a program
+                    // that handles the failure with `match { Ok(r) -> ..,
+                    // Err(e) -> .. }` must reach the `Ok` arm on success. It
+                    // used to fail with "non-exhaustive match" instead. The
+                    // compiled plane matches the same way.
+                    ("Ok", resp @ Value::Struct { name: sname, .. }) if sname == "Response" => {
+                        if let Some(field) = fields.first() {
+                            self.pattern_matches(&field.pattern, resp, env)
+                        } else {
+                            true
+                        }
+                    }
                     // P1-B: Option convention — `Some(v)` matches any non-nil
                     // value and binds it (stdlib/cli.tl `flag_or`: present map
                     // values are plain values, only missing ⇒ nil/None).
@@ -25766,14 +25825,18 @@ fn index_assign(container: Value, idx: Value, val: Value) -> Result<Value, Runti
             Ok(Value::Map(pairs))
         }
         Value::Array(mut arr) => {
-            if let Value::Int(i) = idx {
-                let i = i as usize;
-                if i < arr.len() {
-                    arr[i] = val;
-                } else {
-                    return Err(RuntimeError::Error(format!("index {i} out of bounds")));
-                }
+            // A non-integer index used to fall through and return the array
+            // unchanged: `a["x"] = 1` was a silent no-op. It is a type error.
+            let Value::Int(i) = idx else {
+                return Err(RuntimeError::TypeError(format!(
+                    "array index must be an integer, got {}",
+                    type_name(&idx)
+                )));
+            };
+            if i < 0 || (i as usize) >= arr.len() {
+                return Err(RuntimeError::Error(format!("index {i} out of bounds")));
             }
+            arr[i as usize] = val;
             Ok(Value::Array(arr))
         }
         _ => Err(RuntimeError::TypeError(
