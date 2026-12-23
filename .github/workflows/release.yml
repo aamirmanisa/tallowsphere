@@ -34,6 +34,7 @@ jobs:
   gate:
     name: Release gate
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # ORDER MATTERS: this step must stay ABOVE dtolnay/rust-toolchain.
@@ -67,6 +68,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.98.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: tallow-ci
 
       - name: Assert tag ↔ Cargo.toml version consistency
         shell: bash
@@ -117,11 +122,29 @@ jobs:
         shell: bash
         run: python3 scripts/crypto-inventory.py --check scripts/crypto-inventory.json
 
+      - name: Parity checks (fail fast before lib suite)
+        # Rust <-> Python gate mirror mismatches previously surfaced ~24 min into
+        # the run after Full lib suite and Conformance. Running them here fails in
+        # ~2 minutes while preserving the exact same coverage.
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked \
+            --test gate_capability_registry_parity \
+            --test gate_census_page_methods_parity \
+            --test gate_census_surface_parity \
+            --test gate_crypto_inventory_parity \
+            --test gate_docs_examples_parity \
+            --test gate_ffi_symbols_parity \
+            --test gate_panic_policy_parity \
+            --test gate_release_parity \
+            --test gate_sbom_parity
+
       - name: Full lib suite
         shell: bash
         run: |
           set -o pipefail
-          cargo test --lib --locked -- --test-threads=2 2>&1 | tee lib.log
+          cargo test --lib --locked -- --test-threads=4 2>&1 | tee lib.log
 
       - name: Install the native link dependencies
         run: |
@@ -176,15 +199,6 @@ jobs:
             --test zeroize_adoption \
             --test async_await_idempotent \
             --test await_payload_kinds \
-            --test gate_capability_registry_parity \
-            --test gate_census_page_methods_parity \
-            --test gate_census_surface_parity \
-            --test gate_crypto_inventory_parity \
-            --test gate_docs_examples_parity \
-            --test gate_ffi_symbols_parity \
-            --test gate_panic_policy_parity \
-            --test gate_release_parity \
-            --test gate_sbom_parity \
             --test result_payload_typing 2>&1 | tee integration.log
 
       - name: Write this run's measured numbers
@@ -263,20 +277,38 @@ jobs:
         # the tallow crate itself recompiles.
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      - name: Enable sccache (local object store)
-        # Measured on the first cached attempt (cold 39704345890, warm 39708330189):
-        # the GitHub-cache backend recorded 716 failed writes out of 992 compiles on
-        # linux-x86_64 and delivered an 11.8% hit rate. The repository cache is
-        # already largely spent on the ten CI jobs' 300-700 MB rust-cache entries,
-        # so per-object writes do not survive. One archive per target is the shape
-        # that fits: a single entry, restored whole, no per-object traffic.
+      - name: Enable sccache (remote S3/R2 when configured, local object store fallback)
+        # Optional remote cache (eliminates GitHub's 10 GB cache ceiling and shares
+        # compiled crates across PRs, main, and all 5 release targets):
+        #   Repo secrets: SCCACHE_BUCKET, SCCACHE_ENDPOINT (for R2),
+        #                 AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
+        # When SCCACHE_BUCKET is unset, falls back cleanly to the local .sccache
+        # archive stored via actions/cache below.
         shell: bash
+        env:
+          REMOTE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          REMOTE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          REMOTE_REGION: ${{ secrets.SCCACHE_REGION }}
+          REMOTE_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          REMOTE_SECRET_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         run: |
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-          echo "SCCACHE_DIR=$GITHUB_WORKSPACE/.sccache" >> "$GITHUB_ENV"
-          echo "SCCACHE_CACHE_SIZE=2500M" >> "$GITHUB_ENV"
           echo "SCCACHE_LOG=error" >> "$GITHUB_ENV"
           echo "SCCACHE_ERROR_LOG=$GITHUB_WORKSPACE/sccache-error.log" >> "$GITHUB_ENV"
+          if [ -n "${REMOTE_BUCKET}" ] && [ -n "${REMOTE_KEY_ID}" ] && [ -n "${REMOTE_SECRET_KEY}" ]; then
+            echo "sccache mode: remote bucket ${REMOTE_BUCKET}"
+            echo "SCCACHE_BUCKET=${REMOTE_BUCKET}" >> "$GITHUB_ENV"
+            echo "SCCACHE_REGION=${REMOTE_REGION:-auto}" >> "$GITHUB_ENV"
+            if [ -n "${REMOTE_ENDPOINT}" ]; then
+              echo "SCCACHE_ENDPOINT=${REMOTE_ENDPOINT}" >> "$GITHUB_ENV"
+            fi
+            echo "SCCACHE_USE_LOCAL=0" >> "$GITHUB_ENV"
+          else
+            echo "sccache mode: local object store (.sccache)"
+            echo "SCCACHE_DIR=$GITHUB_WORKSPACE/.sccache" >> "$GITHUB_ENV"
+            echo "SCCACHE_CACHE_SIZE=2500M" >> "$GITHUB_ENV"
+            echo "SCCACHE_USE_LOCAL=1" >> "$GITHUB_ENV"
+          fi
 
       # No Windows target-directory cache. It was added on 2026-10-22 and then
       # measured twice: the first run never restored it (step 0 s, a miss), and
@@ -288,6 +320,7 @@ jobs:
       # mtimes, so the scripts it was meant to skip re-run anyway. Removed.
 
       - name: Restore the compiler cache
+        if: env.SCCACHE_USE_LOCAL == '1'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ github.workspace }}/.sccache
@@ -347,12 +380,14 @@ jobs:
           Add-MpPreference -ExclusionProcess "link.exe" -ErrorAction SilentlyContinue
           Add-MpPreference -ExclusionProcess "lib.exe" -ErrorAction SilentlyContinue
 
-      - name: Build (binary)
+      - name: Build (binary + runtime archive)
+        # Single cargo invocation compiles both `tallow` and `libtallow.a`
+        # (avoiding a second full workspace resolution & link pass).
         shell: bash
         run: |
           start=$(date +%s)
-          cargo build --profile release --locked --target ${{ matrix.target }} --bin tallow --timings
-          echo "::notice::bin build $(( $(date +%s) - start ))s"
+          cargo build --profile release --locked --target ${{ matrix.target }} --bin tallow --lib --timings
+          echo "::notice::bin+lib build $(( $(date +%s) - start ))s"
 
       - name: Where the build spent its time
         shell: bash
@@ -373,17 +408,6 @@ jobs:
               for u in top:
                   print(f"  {(u.get('duration') or 0):8.1f}s  {u.get('mode','?'):10} {u.get('name','?')}")
           PY
-
-      - name: Build (runtime archive)
-        shell: bash
-        run: |
-          # libtallow.a is the archive the compiler links compiled programs
-          # against; it must be shipped beside the binary (see
-          # scripts/package_release.sh) or every program that calls a runtime
-          # symbol fails to link on a machine without a build tree.
-          start=$(date +%s)
-          cargo build --profile release --locked --target ${{ matrix.target }} --lib
-          echo "::notice::lib build $(( $(date +%s) - start ))s"
 
       - name: Compiler cache statistics
         # The hit rate is the number that explains a fast or slow build; without
