@@ -1,4 +1,4 @@
 {
   "kind": "accept",
-  "stdout": "dash: —\ncafé · 日本語 · Ω\n"
+  "stdout": "dash: \u2014\ncaf\u00e9 \u00b7 \u65e5\u672c\u8a9e \u00b7 \u03a9\n"
 }

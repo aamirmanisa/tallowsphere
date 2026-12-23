@@ -1,6 +1,6 @@
 # `stdlib/*.tl` — declaration surface, not compilable source
 
-These 85 files declare the standard library's **surface**: every `fn` (and every
+These 92 files declare the standard library's **surface**: every `fn` (and every
 `native fn`) that a program may call, with its parameter and return types. They are
 read by `tallow doctor`, not by the compiler's parser:
 
@@ -30,20 +30,18 @@ native evidence, and dispatch arms that no declaration names. The evidence is st
 Argument kinds are enforced: a call `module.f(...)` is checked against the scalar
 parameter types declared here (`Int`, `Float`, `Bool`, `String`), with E0117 on a mismatch.
 
-## Why they do not compile
+## What `tallow check` makes of them
 
-They are written in a declaration dialect, not in the language:
+`native fn` without a body is accepted by the checker, and the files use the
+language's own type spellings: nested slices are `[][]T` (spec §3.2) and `Int` /
+`Float` are language type names (spec §3.1: `Int` is a 128-bit integer, `Float` is
+`f64`), not a separate dialect. `tallow check` accepts **91 of the 92 files**
+[measured 2026-12-14, debug build of `b734017`]; the exception is `stdlib/test.tl`
+(E0116 at :59: `assert_not_nil` returns `T?` where `T` is required).
 
-| construct | example | language equivalent |
-| --- | --- | --- |
-| `native fn` without a body | `native fn read(path: String, has_headers: Bool) -> [[String]]` | none — the language has no extern declaration |
-| nested slice types | `[[String]]` | none — one level of `[T]` only |
-| `Int` / `Float` | `fn momentum(prices: [Float], lookback: Int) -> [Float]` | `i64` / `f64` |
-
-So `tallow check stdlib/csv.tl` is *expected* to fail, and 11 of 85 files happen to be
-written entirely in compilable syntax. This is a **self-hosting gap**, tracked as register
-row #129: Tallow cannot yet express its own standard-library declarations. Until it can,
-these files are documentation with a machine check, and the machine check is
+They are still declarations, not implementation: nothing here is compiled or linked,
+and a call from a program is not yet checked against these signatures (audit finding
+STD-4). The machine check that the declared surface is real is
 `doctor --stdlib-drift`.
 
 ## Rules for editors
