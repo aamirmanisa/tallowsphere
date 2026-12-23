@@ -47,7 +47,7 @@ use cranelift_codegen::isa::{self, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Linkage, Module};
+use cranelift_module::{FuncId, Linkage, Module};
 use target_lexicon::Triple;
 
 use crate::ast::*;
@@ -205,52 +205,51 @@ impl CraneliftBackend {
     ) -> Result<(), String> {
         self.collect_functions(program);
 
-        // Compile each function to Cranelift IR
-        let mut ir_functions: Vec<(String, Function)> = Vec::new();
-        let mut ctx = CompileContext {
+        let jit_builder = JITBuilder::with_isa(
+            self.isa.clone(),
+            cranelift_module::default_libcall_names(),
+        );
+        let mut module = JITModule::new(jit_builder);
+
+        // Pre-declare every top-level function so intra-module calls can use
+        // `module.declare_func_in_func(func_id, builder.func)` instead of
+        // synthesizing unmapped UserExternalNameRef hashes.
+        let mut func_ids: HashMap<String, FuncId> = HashMap::new();
+        for item in &program.items {
+            if let Item::Fn(fn_decl) = item {
+                let sig_info = self
+                    .functions
+                    .get(&fn_decl.name)
+                    .ok_or_else(|| format!("signature not found for '{}'", fn_decl.name))?;
+                let mut sig = Signature::new(self.isa.default_call_conv());
+                for (_, clif_ty) in &sig_info.params {
+                    sig.params.push(AbiParam::new(*clif_ty));
+                }
+                sig.returns.push(AbiParam::new(sig_info.ret));
+                let id = module
+                    .declare_function(&fn_decl.name, Linkage::Export, &sig)
+                    .map_err(|e| format!("failed to declare function '{}': {e}", fn_decl.name))?;
+                func_ids.insert(fn_decl.name.clone(), id);
+            }
+        }
+
+        // Compile each function to Cranelift IR and define it in the module.
+        let ctx = CompileContext {
             env,
             functions: self.functions.clone(),
         };
 
         for item in &program.items {
             if let Item::Fn(fn_decl) = item {
-                let ir_fn = self.emit_function(fn_decl, &mut ctx)?;
-                ir_functions.push((fn_decl.name.clone(), ir_fn));
+                let id = func_ids[&fn_decl.name];
+                let ir_fn = self.emit_function(fn_decl, &ctx, &mut module, &func_ids)?;
+                let mut mod_ctx = module.make_context();
+                mod_ctx.func = ir_fn;
+                module
+                    .define_function(id, &mut mod_ctx)
+                    .map_err(|e| format!("failed to define function '{}': {e}", fn_decl.name))?;
+                module.clear_context(&mut mod_ctx);
             }
-        }
-
-        // JIT finalize
-        self.finalize_module(ir_functions)?;
-
-        Ok(())
-    }
-
-    fn finalize_module(
-        &mut self,
-        ir_fns: Vec<(String, Function)>,
-    ) -> Result<(), String> {
-        let mut jit_builder = JITBuilder::with_isa(
-            self.isa.clone(),
-            cranelift_module::default_libcall_names(),
-        );
-        let mut module = JITModule::new(jit_builder);
-
-        let mut func_ids: Vec<(String, cranelift_module::FuncId)> = Vec::new();
-
-        for (name, func) in &ir_fns {
-            let mut ctx = module.make_context();
-            ctx.func = func.clone();
-
-            let id = module
-                .declare_function(name, Linkage::Export, &ctx.func.signature)
-                .map_err(|e| format!("failed to declare function '{name}': {e}"))?;
-
-            module
-                .define_function(id, &mut ctx)
-                .map_err(|e| format!("failed to define function '{name}': {e}"))?;
-            func_ids.push((name.clone(), id));
-
-            module.clear_context(&mut ctx);
         }
 
         module
@@ -272,6 +271,8 @@ impl CraneliftBackend {
         &mut self,
         fn_decl: &FnDecl,
         ctx: &CompileContext,
+        module: &mut JITModule,
+        func_ids: &HashMap<String, FuncId>,
     ) -> Result<Function, String> {
         let sig_info = self
             .functions
@@ -315,6 +316,8 @@ impl CraneliftBackend {
             variables,
             loop_stack: Vec::new(),
             functions: &ctx.functions,
+            func_ids,
+            module,
             isa: &*self.isa,
             next_var,
         };
@@ -362,6 +365,8 @@ struct EmitState<'a> {
     /// Stack of enclosing loop contexts (outermost first).
     loop_stack: Vec<LoopCtx>,
     functions: &'a HashMap<String, FnSig>,
+    func_ids: &'a HashMap<String, FuncId>,
+    module: &'a mut JITModule,
     isa: &'a dyn TargetIsa,
     /// Monotonic counter for allocating fresh `Variable` ids.
     next_var: usize,
@@ -1061,9 +1066,10 @@ impl<'a> EmitState<'a> {
         name: &str,
         args: &[CallArg],
     ) -> Result<ClifValue, String> {
-        let sig_info = self
-            .functions
+        let func_id = self
+            .func_ids
             .get(name)
+            .copied()
             .ok_or_else(|| format!("unknown function: '{name}'"))?;
 
         let mut arg_vals: Vec<ClifValue> = Vec::new();
@@ -1072,27 +1078,7 @@ impl<'a> EmitState<'a> {
             arg_vals.push(val);
         }
 
-        let mut callee_sig = Signature::new(self.isa.default_call_conv());
-        for (_, clif_ty) in &sig_info.params {
-            callee_sig.params.push(AbiParam::new(*clif_ty));
-        }
-        callee_sig.returns.push(AbiParam::new(sig_info.ret));
-
-        let hash = name
-            .as_bytes()
-            .iter()
-            .fold(0usize, |acc, &b| {
-                acc.wrapping_mul(31).wrapping_add(b as usize)
-            });
-        let sig_ref = builder.import_signature(callee_sig);
-        let fn_ref = builder.import_function(cranelift_codegen::ir::ExtFuncData {
-            name: cranelift_codegen::ir::ExternalName::User(
-                cranelift_codegen::ir::UserExternalNameRef::from_u32(hash as u32),
-            ),
-            signature: sig_ref,
-            colocated: true,
-        });
-
+        let fn_ref = self.module.declare_func_in_func(func_id, builder.func);
         let call = builder.ins().call(fn_ref, &arg_vals);
         Ok(builder.inst_results(call)[0])
     }
