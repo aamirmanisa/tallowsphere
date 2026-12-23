@@ -217,6 +217,16 @@ fn rel_src(path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Files holding test modules that tools/split_monoliths.py moved out of their
+/// parent (MON-1/MON-2). Their text used to sit after the parent's
+/// #[cfg(test)], which this gate already cut, so they are skipped here.
+fn is_split_test_module(rel: &str) -> bool {
+    include_str!("../tools/split_monoliths.moved")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .any(|l| rel.trim_start_matches('/').ends_with(l.trim()))
+}
+
 fn src_rs_files() -> Vec<PathBuf> {
     let dir = src_dir();
     let mut files = Vec::new();
@@ -227,7 +237,9 @@ fn src_rs_files() -> Vec<PathBuf> {
             let path = ent.path();
             if path.is_dir() {
                 walk(&path, out);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !is_split_test_module(&path.to_string_lossy().replace('\\', "/"))
+            {
                 out.push(path);
             }
         }
