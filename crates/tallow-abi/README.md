@@ -20,6 +20,11 @@ defines — this crate is the definition, the generated files are instances of i
 Status codes: `INVALID_ARGUMENT -1`, `INVALID_UTF8 -2`, `PRIVACY_QUALIFIED -3`,
 `INVALID_HANDLE -4`, `INTERNAL -5`, `UNIMPLEMENTED -6`, `ABI_MISMATCH -7`.
 
+> **Note (`INTERNAL -5` in release builds):** `[profile.release]` (and `max`,
+> which inherits from it) sets `panic = "abort"`, so panics abort rather than
+> unwinding to return `INTERNAL`. In release builds, `INTERNAL` is only
+> returned for recoverable internal invariant failures.
+
 ## Ownership
 
 1. A `tallow_buf` a `tallow_*` function **returns** is owned by the caller and
@@ -58,4 +63,11 @@ refuse such a declaration. The exporter refuses those by
 name at build time: a value crossing a C boundary exports the value and drops the
 compiler's proof that it was never logged or serialized.
 
-Licence: MIT.
+## Related
+
+- [tallow-bindgen](https://crates.io/crates/tallow-bindgen) — Rust and C binding generator (`tallow build --emit=header`)
+- [tallow-rt-core](https://crates.io/crates/tallow-rt-core) — minimal pure-`libc` runtime archive for compiled `.tl` programs
+- [tallowsphere](https://github.com/aamirmanisa/tallowsphere) — Tallow compiler & engine (`v1.8.0`)
+- [Tallow-Language](https://github.com/aamirmanisa/Tallow-Language) — language specification & conformance suite
+
+License: MIT.

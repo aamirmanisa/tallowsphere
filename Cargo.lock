@@ -7677,7 +7677,7 @@ dependencies = [
 
 [[package]]
 name = "tallow-abi"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "tallow-admission"
@@ -7709,7 +7709,7 @@ dependencies = [
 
 [[package]]
 name = "tallow-bindgen"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tallow-abi",
 ]
@@ -7927,7 +7927,7 @@ dependencies = [
 
 [[package]]
 name = "tallow-rt-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]

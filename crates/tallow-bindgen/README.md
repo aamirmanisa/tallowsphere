@@ -59,4 +59,11 @@ at build time rather than as undefined behaviour at run time.
 with `cc -Wall -Werror` against the emitted header, `dlopen`s the result and
 asserts every field. A field-order or width mistake fails there as a wrong value.
 
-Licence: MIT.
+## Related
+
+- [tallow-abi](https://crates.io/crates/tallow-abi) — stable C ABI contract for Tallow-produced libraries
+- [tallow-rt-core](https://crates.io/crates/tallow-rt-core) — minimal pure-`libc` runtime archive for compiled `.tl` programs
+- [tallowsphere](https://github.com/aamirmanisa/tallowsphere) — Tallow compiler & engine (`v1.8.0`)
+- [Tallow-Language](https://github.com/aamirmanisa/Tallow-Language) — language specification & conformance suite
+
+License: MIT.

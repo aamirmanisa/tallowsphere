@@ -1,10 +1,15 @@
 [package]
 name = "tallow-rt-core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
+readme = "README.md"
+include = ["src/**", "README.md", "Cargo.toml"]
 description = "Minimal pure-std/libc runtime staticlib for compiled Tallow programs"
 repository = "https://github.com/aamirmanisa/tallowsphere"
+documentation = "https://docs.rs/tallow-rt-core"
+keywords = ["tallow", "runtime", "ffi", "staticlib"]
+categories = ["compilers", "development-tools::ffi"]
 
 [lib]
 name = "tallow_rt_core"
