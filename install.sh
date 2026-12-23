@@ -156,7 +156,19 @@ if [ -n "$FROM" ]; then
 else
     base="${TALLOW_RELEASE_BASE:-https://github.com/$REPO/releases/download/v$VERSION}"
     echo "fetching $base/$asset"
-    curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset"
+    if ! curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset"; then
+        cat >&2 <<EOF
+no release to install: v$VERSION has no asset $asset
+  looked in  $base
+  platform   $label
+
+Nothing was installed. Options:
+  --version <v>        a release that exists
+  --from <archive>     a .tar.gz you built or downloaded yourself
+  build from source    https://github.com/aamirmanisa/tallowsphere
+EOF
+        exit 2
+    fi
     if curl -fsSL --retry 3 -o "$tmp/$asset.sha256" "$base/$asset.sha256" 2>/dev/null; then
         (cd "$tmp" && sha256sum -c "$asset.sha256")
     elif [ "${TALLOW_ALLOW_UNVERIFIED:-}" = "1" ]; then

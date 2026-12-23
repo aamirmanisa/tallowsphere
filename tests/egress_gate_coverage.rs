@@ -454,7 +454,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2220,
+        line: 2239,
         guard: "target_os = \"macos\"",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -463,7 +463,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2237,
+        line: 2256,
         guard: "not(any(target_os = \"windows\", target_os = \"macos\"))",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -472,7 +472,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2247,
+        line: 2266,
         guard: "not(any(target_os = \"windows\", target_os = \"macos\"))",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -481,7 +481,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2257,
+        line: 2276,
         guard: "not(any(target_os = \"windows\", target_os = \"macos\"))",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -490,7 +490,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4864,
+        line: 4881,
         guard: "unix",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -590,7 +590,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     // ── only on Windows (the counterparts, so the pair is auditable) ───────
     CfgSite {
         file: "src/browser/process.rs",
-        line: 1640,
+        line: 1643,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -608,7 +608,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2184,
+        line: 2203,
         guard: "target_os = \"windows\"",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -617,7 +617,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2200,
+        line: 2219,
         guard: "target_os = \"windows\"",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -626,7 +626,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5039,
+        line: 5041,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -635,7 +635,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5050,
+        line: 5052,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -644,7 +644,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5058,
+        line: 5060,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -1176,3 +1176,83 @@ fn cfg_scanner_sees_a_planted_unix_site() {
     assert_eq!(sites[0].class, "proc");
     assert_eq!(sites[0].guard, "unix");
 }
+
+/// Measured production egress sites across `crates/*/src/`.
+///
+/// Separate from `src/`'s `DEBT` so `DEBT_CAP` stays tightly bounded while
+/// ensuring new ungated HTTP/raw-socket code cannot hide inside workspace crates.
+const CRATES_EGRESS_DEBT: &[(&str, &str)] = &[
+    ("crates/tallow-admission/src/bin/tallow-mesh.rs", "mesh node CLI binary connecting to operator-supplied overlay addrs"),
+    ("crates/tallow-admission/src/io.rs", "admission socket I/O layer"),
+    ("crates/tallow-daemon/src/mesh.rs", "daemon mesh transport"),
+    ("crates/tallow-egress/src/pool.rs", "standalone HTTP range-fetch pool (proxy/Tor honored, redirects disabled; caller enforces scope)"),
+    ("crates/tallow-egress/src/proxy.rs", "standalone SOCKS5/HTTP proxy transport helper"),
+    ("crates/tallow-net/src/privacy/tor_control.rs", "loopback Tor ControlPort socket"),
+    ("crates/tallow-net/src/relay/directory.rs", "relay directory HTTP client"),
+    ("crates/tallow-net/src/signaling/client.rs", "WebRTC/transfer signaling client"),
+    ("crates/tallow-net/src/transport/tcp_tls.rs", "TLS-wrapped TCP transfer transport"),
+    ("crates/tallow-net/src/transport/test_support.rs", "test harness helper compiled inside tallow-net"),
+    ("crates/tallow-reader/src/engine.rs", "standalone reader engine HTTP client"),
+];
+
+const CRATES_EGRESS_CAP: usize = 11;
+
+#[test]
+fn workspace_crates_egress_census() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = root.join("crates");
+
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    if let Ok(rd) = fs::read_dir(&crates_dir) {
+        for entry in rd.flatten() {
+            let src = entry.path().join("src");
+            if src.is_dir() {
+                walk(&src, &mut files);
+            }
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "crates/*/src/**/*.rs was empty — the walk drifted");
+
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(path).expect("read crate rs");
+        if !egress_sites(&text).is_empty() && !is_gated(&text) {
+            found.insert(rel);
+        }
+    }
+
+    let debt_map: BTreeMap<&str, &str> = CRATES_EGRESS_DEBT.iter().copied().collect();
+    let debt_set: BTreeSet<String> = debt_map.keys().map(|s| s.to_string()).collect();
+
+    assert!(
+        CRATES_EGRESS_DEBT.len() <= CRATES_EGRESS_CAP,
+        "CRATES_EGRESS_DEBT grew beyond cap ({} > {CRATES_EGRESS_CAP})",
+        CRATES_EGRESS_DEBT.len()
+    );
+
+    let unenumerated: Vec<_> = found.difference(&debt_set).cloned().collect();
+    let stale: Vec<_> = debt_set.difference(&found).cloned().collect();
+    assert!(
+        unenumerated.is_empty() && stale.is_empty(),
+        "crates/*/src/ egress census drifted!\n  unenumerated: {unenumerated:?}\n  stale: {stale:?}"
+    );
+}
+
