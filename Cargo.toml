@@ -449,6 +449,7 @@ members = [
     "crates/tallow-advisory",
     "crates/tallow-abi",
     "crates/tallow-bindgen",
+    "crates/tallow-rt-core",
 ]
 # `fuzz/` is a detached crate: cargo-fuzz builds it with nightly and a
 # sanitizer, which must never be part of a normal workspace build.
