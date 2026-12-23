@@ -934,7 +934,9 @@ impl<S: std::io::Write> std::io::Write for InterruptibleIo<S> {
 }
 
 /// Connect to the relay and emit the relay-v1 preamble
-/// (`<verb>\n<code>\n\x01`), returning interruptible read/write halves.
+/// (`<verb>\n<pairing token>\n\x01`), returning interruptible read/write halves.
+/// The pairing token is `relay_pairing_token(code)` — the code never leaves
+/// this process.
 ///
 /// Transport is chosen by the resolved [`TransferTransportPolicy`]:
 ///  * proxied route ⇒ the SOCKS5→TLS tunnel (`ProxiedTcpTlsTransport`, TLS 1.3;
@@ -951,6 +953,7 @@ fn relay_v1_connect(
     use std::io::Write;
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(relay_wait_seconds());
+    let pairing_token = tallow_protocol::transfer::relay::relay_pairing_token(code);
 
     let (reader, mut writer) = if policy.is_proxied() {
         let proxy = policy.proxy.as_ref().ok_or_else(|| {
@@ -986,7 +989,9 @@ fn relay_v1_connect(
     writer
         .write_all(verb.as_bytes())
         .and_then(|_| writer.write_all(b"\n"))
-        .and_then(|_| writer.write_all(code.as_bytes()))
+        // Pair on the Argon2id room-id token, never the code: the relay is
+        // untrusted and the code's other half is the CPace password (R2-1).
+        .and_then(|_| writer.write_all(pairing_token.as_bytes()))
         .and_then(|_| writer.write_all(b"\n"))
         .and_then(|_| writer.write_all(&[0x01u8]))
         .and_then(|_| writer.flush())
