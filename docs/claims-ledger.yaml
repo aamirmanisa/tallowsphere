@@ -1022,7 +1022,7 @@
 - id: R-M24
   claim: "`cargo test --lib`: 9,150 passed, 0 failed, 33 ignored in 368.99 s at the released commit"
   sources:
-  - README.md:327
+  - README.md:295
   label: partial
   bucket: S
   owner: qa
