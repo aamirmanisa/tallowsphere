@@ -121,7 +121,7 @@ fn test_fs_stat() {
 
     let source = format!(
         r#"fn main() {{
-            let info = fs.stat("{path_str}")
+            let info = fs.stat("{path_str}")?
             print(info.size)
             print(info.is_file)
             print(info.is_dir)
@@ -142,7 +142,7 @@ fn test_fs_stat_directory() {
 
     let source = format!(
         r#"fn main() {{
-            let info = fs.stat("{path_str}")
+            let info = fs.stat("{path_str}")?
             print(info.is_file)
             print(info.is_dir)
         }}"#
@@ -163,7 +163,7 @@ fn test_fs_stat_modified_at() {
 
     let source = format!(
         r#"fn main() {{
-            let info = fs.stat("{path_str}")
+            let info = fs.stat("{path_str}")?
             print(info.modified_at)
         }}"#
     );
@@ -179,7 +179,7 @@ fn test_fs_stat_modified_at() {
 #[test]
 fn test_fs_temp_file() {
     let source = r#"fn main() {
-        let p = fs.temp_file()
+        let p = fs.temp_file()?
         print(p)
     }"#;
     let output = run_output(source);
@@ -334,4 +334,16 @@ fn test_fs_link_and_inode() {
     let output = run_output(&source);
     assert_eq!(output, vec!["linked"]);
     cleanup(&dir);
+}
+
+#[test]
+fn test_fs_stat_missing_is_err_not_abort() {
+    let source = r#"fn main() {
+        match fs.stat("/nonexistent-tallowx-xyz") {
+            Ok(info) -> print("ok"),
+            Err(e) -> print("err"),
+            _ -> print("other"),
+        }
+    }"#;
+    assert_eq!(run_output(source), vec!["err"]);
 }

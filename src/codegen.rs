@@ -30230,7 +30230,9 @@ impl<'a> CodeGen<'a> {
         self.body.push_str(&format!("{fail_b}:\n"));
         let err_reg = self.fresh_reg();
         self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
-        self.emit_fatal_exit1("fs.stat: ", &err_reg);
+        // No fatal exit: declared Result<FileInfo>, failure is an Err
+        // payload selected in build_result_struct below.
+        self.emit_line(&format!("br label %{ok_b}"));
         self.body.push_str(&format!("{ok_b}:\n"));
 
         // Load the six integer slots.
@@ -30261,7 +30263,9 @@ impl<'a> CodeGen<'a> {
             ("inode", slots[6].clone(), LLType::I64),
             ("nlink", slots[7].clone(), LLType::I64),
         ];
-        self.build_result_struct("FileInfo", &fields, "true")
+        let ok_i1 = self.fresh_reg();
+        self.emit_line(&format!("{ok_i1} = xor i1 {failed}, true"));
+        self.build_result_struct("FileInfo", &fields, &ok_i1)
     }
 
     /// `fs.list_dir(path)` -> native string array of entry names, via
