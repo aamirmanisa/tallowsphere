@@ -578,6 +578,7 @@ struct QuicServer {
     listening: bool,
     protocol: String,
     tls: String,
+    fingerprint: String,
 }
 
 // ── QuicConnection ──
@@ -641,13 +642,20 @@ struct QuicStatus {
 // native: quinn Endpoint::server with self-signed rcgen cert
 native fn QuicTransfer.listen(addr: String = "0.0.0.0:6881") -> QuicServer
 
-/// Connect to a QUIC server
-// native: quinn Endpoint::client with insecure cert verification
-native fn QuicTransfer.connect(addr: String, server_name: String = "tallow-transfer") -> QuicConnection
+/// Connect to a QUIC server. `pin` is the peer's cert fingerprint
+/// (BLAKE3 of DER, hex) shared out of band; without it, webpki roots
+/// apply and self-signed peers are rejected. See docs/QUIC-TRUST.md.
+// native: quinn Endpoint::client; pinned or webpki cert verification
+native fn QuicTransfer.connect(addr: String, server_name: String = "tallow-transfer", pin: String = "") -> QuicConnection
 
-/// Send a file over QUIC (chunked, BLAKE3-verified)
+/// Send a file over QUIC (chunked, BLAKE3-verified). `pin` as in connect;
+/// TALLOW_QUIC_PIN supplies it when omitted.
 // native: open uni stream, send header + chunks, BLAKE3 hash
-native fn QuicTransfer.send_file(path: String, dest: String) -> TransferResult
+native fn QuicTransfer.send_file(path: String, dest: String, pin: String = "") -> TransferResult
+
+/// This process's QUIC cert fingerprint, to share with a sender.
+// native: BLAKE3 of the process identity cert DER, hex
+native fn QuicTransfer.fingerprint() -> String
 
 /// Receive a file over QUIC (BLAKE3-verified, atomic write)
 // native: accept uni stream, read header + data, verify BLAKE3

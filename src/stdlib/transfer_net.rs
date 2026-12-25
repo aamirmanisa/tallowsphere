@@ -24,22 +24,57 @@ use super::StdlibResult;
 
 // ── Self-Signed Certificate Generation (rcgen) ──
 
-/// Create a QUIC server config with a freshly-generated self-signed cert.
+/// The process's QUIC identity: one self-signed cert, generated once.
+/// Its fingerprint (BLAKE3 of the DER, hex) is what a sender pins —
+/// see docs/QUIC-TRUST.md.
+struct QuicIdentity {
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+    fingerprint: String,
+}
+
+fn quic_identity() -> Result<&'static QuicIdentity, String> {
+    static IDENTITY: std::sync::OnceLock<Result<QuicIdentity, String>> =
+        std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            let subject_alt_names =
+                vec!["localhost".to_string(), "tallow-transfer".to_string()];
+            let cert = rcgen::generate_simple_self_signed(subject_alt_names)
+                .map_err(|e| format!("cert gen failed: {e}"))?;
+            let cert_der = cert.cert.der().to_vec();
+            let fingerprint = blake3::hash(&cert_der).to_hex().to_string();
+            Ok(QuicIdentity {
+                cert_der,
+                key_der: cert.key_pair.serialize_der(),
+                fingerprint,
+            })
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+/// This process's QUIC cert fingerprint, for out-of-band sharing.
+pub fn quic_fingerprint() -> Result<String, String> {
+    Ok(quic_identity()?.fingerprint.clone())
+}
+
+/// Create a QUIC server config from the process identity cert.
 fn create_server_config() -> Result<quinn::ServerConfig, String> {
     // Ensure ring provider is installed
     let _ = crate::net::tls_provider::install();
 
-    let subject_alt_names = vec!["localhost".to_string(), "tallow-transfer".to_string()];
-    let cert = rcgen::generate_simple_self_signed(subject_alt_names)
-        .map_err(|e| format!("cert gen failed: {e}"))?;
-    let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
-    let key_der = rustls::pki_types::PrivateKeyDer::try_from(cert.key_pair.serialize_der())
+    let identity = quic_identity()?;
+    let cert_der = rustls::pki_types::CertificateDer::from(identity.cert_der.clone());
+    let key_der = rustls::pki_types::PrivateKeyDer::try_from(identity.key_der.clone())
         .map_err(|e| format!("key conversion failed: {e}"))?;
 
-    let server_crypto = rustls::ServerConfig::builder()
+    let mut server_crypto = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .map_err(|e| format!("rustls config failed: {e}"))?;
+    // QUIC requires ALPN; without it the handshake never completes.
+    server_crypto.alpn_protocols = vec![b"tallow-transfer".to_vec()];
 
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)
@@ -85,17 +120,117 @@ async fn connect_timeout(
     }
 }
 
+/// Verifier that accepts exactly one certificate: the one whose
+/// BLAKE3 fingerprint was pinned out of band. Handshake signatures are
+/// still verified with the crypto provider.
+#[derive(Debug)]
+struct PinnedVerifier {
+    fingerprint: String,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer,
+        _intermediates: &[rustls::pki_types::CertificateDer],
+        _server_name: &rustls::pki_types::ServerName,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let actual = blake3::hash(end_entity.as_ref()).to_hex().to_string();
+        if actual.eq_ignore_ascii_case(self.fingerprint.trim()) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::CryptoProvider::get_default()
+                .expect("crypto provider installed")
+                .signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::CryptoProvider::get_default()
+                .expect("crypto provider installed")
+                .signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::CryptoProvider::get_default()
+            .expect("crypto provider installed")
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// Pin from an explicit argument, else TALLOW_QUIC_PIN.
+fn pin_from(arg: Option<&str>) -> Option<String> {
+    arg.map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("TALLOW_QUIC_PIN").ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
 fn create_client_config() -> Result<quinn::ClientConfig, String> {
+    create_client_config_pinned(pin_from(None).as_deref())
+}
+
+fn create_client_config_pinned(pin: Option<&str>) -> Result<quinn::ClientConfig, String> {
     let _ = crate::net::tls_provider::install();
 
+    if let Some(fingerprint) = pin {
+        let mut crypto = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
+                fingerprint: fingerprint.to_string(),
+            }))
+            .with_no_client_auth();
+        crypto.alpn_protocols = vec![b"tallow-transfer".to_vec()];
+        let mut client_config = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
+                .map_err(|e| format!("quic client config failed: {e}"))?,
+        ));
+        let mut transport = quinn::TransportConfig::default();
+        transport.max_concurrent_uni_streams(100u32.into());
+        transport.max_idle_timeout(Some(
+            quinn::IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
+        ));
+        client_config.transport_config(Arc::new(transport));
+        return Ok(client_config);
+    }
+
     #[cfg(feature = "dangerous_skip_verify")]
-    let crypto = rustls::ClientConfig::builder()
+    let mut crypto = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
         .with_no_client_auth();
 
     #[cfg(not(feature = "dangerous_skip_verify"))]
-    let crypto = {
+    let mut crypto = {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         rustls::ClientConfig::builder()
@@ -103,6 +238,7 @@ fn create_client_config() -> Result<quinn::ClientConfig, String> {
             .with_no_client_auth()
     };
 
+    crypto.alpn_protocols = vec![b"tallow-transfer".to_vec()];
     let mut client_config = quinn::ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
             .map_err(|e| format!("quic client config failed: {e}"))?,
@@ -1542,6 +1678,7 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "quic_receive_file" => Some(quic_receive_file(&args)),
         "quic_send_bytes" => Some(quic_send_bytes(&args)),
         "quic_status" => Some(quic_status(&args)),
+        "quic_fingerprint" => Some(quic_fingerprint().map(Value::String)),
         // Phase 60: Code phrase, relay, resume
         "generate_code" => Some(generate_code(&args)),
         "code_to_port" => Some(code_to_port(&args)),
@@ -1746,6 +1883,10 @@ fn quic_listen(args: &[Value]) -> StdlibResult {
                 "tls".to_string(),
                 Value::String("TLS 1.3 (self-signed)".to_string()),
             ),
+            (
+                "fingerprint".to_string(),
+                Value::String(quic_fingerprint().unwrap_or_default()),
+            ),
         ],
     })
 }
@@ -1777,6 +1918,7 @@ async fn handle_quic_connection(conn: quinn::Connection) -> Result<(), String> {
 fn quic_connect(args: &[Value]) -> StdlibResult {
     let addr_str = get_str(args, 0).ok_or("quic_connect: address required")?;
     let server_name = get_str(args, 1).unwrap_or_else(|| "tallow-transfer".to_string());
+    let pin = pin_from(get_str(args, 2).as_deref());
 
     let addr: SocketAddr = addr_str
         .parse()
@@ -1785,7 +1927,7 @@ fn quic_connect(args: &[Value]) -> StdlibResult {
     let rt = tokio::runtime::Runtime::new().map_err(|e| format!("runtime: {e}"))?;
 
     let result = rt.block_on(async {
-        let client_config = create_client_config()?;
+        let client_config = create_client_config_pinned(pin.as_deref())?;
         let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap())
             .map_err(|e| format!("client endpoint: {e}"))?;
         endpoint.set_default_client_config(client_config);
@@ -1832,6 +1974,8 @@ fn quic_send_file(args: &[Value]) -> StdlibResult {
         Some(Value::Int(n)) if *n > 0 => Some(*n as u64),
         _ => None,
     };
+    // Optional cert fingerprint pin: arg 3 as a string, or TALLOW_QUIC_PIN.
+    let pin = pin_from(get_str(args, 2).as_deref());
 
     // Read file + compute BLAKE3 hash
     let data =
@@ -1850,7 +1994,7 @@ fn quic_send_file(args: &[Value]) -> StdlibResult {
         .unwrap_or_else(|| "unnamed".to_string());
 
     let send_result = rt.block_on(async {
-        let client_config = create_client_config()?;
+        let client_config = create_client_config_pinned(pin.as_deref())?;
         let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap())
             .map_err(|e| format!("client: {e}"))?;
         endpoint.set_default_client_config(client_config);
@@ -3302,6 +3446,8 @@ fn quic_send_file_streaming(args: &[Value]) -> StdlibResult {
         Some(Value::Int(n)) if *n > 0 => Some(*n as u64),
         _ => None,
     };
+    // Optional cert fingerprint pin: arg 3 as a string, or TALLOW_QUIC_PIN.
+    let pin = pin_from(get_str(args, 2).as_deref());
 
     let metadata = std::fs::metadata(&file_path).map_err(|e| format!("stat: {e}"))?;
     let file_size = metadata.len();
@@ -4667,6 +4813,16 @@ mod tests {
         assert_eq!(safe, "passwd");
         assert_eq!(out.join(&safe), out.join("passwd"));
         assert!(!out.join(&safe).to_string_lossy().contains(".."));
+    }
+
+    #[test]
+    fn test_quic_fingerprint_stable_and_pinned_config_builds() {
+        let fp1 = quic_fingerprint().expect("fingerprint");
+        let fp2 = quic_fingerprint().expect("fingerprint");
+        assert_eq!(fp1, fp2);
+        assert_eq!(fp1.len(), 64);
+        assert!(create_client_config_pinned(Some(&fp1)).is_ok());
+        assert!(create_server_config().is_ok());
     }
 
     #[test]
