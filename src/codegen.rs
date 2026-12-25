@@ -1269,6 +1269,7 @@ impl<'a> CodeGen<'a> {
             // against the older runtime spelling. Declaring it here means the
             // same source compiles on both planes instead of failing on one.
             ("modified_at", LLType::I64),
+            ("mode", LLType::I64),
         ]
         .into_iter()
         .enumerate()
