@@ -3062,6 +3062,11 @@ impl Interpreter {
                     "TextTransfer" => Ok(Value::Module("TextTransfer")),
                     // Phase 61: Multi-file, folder, compression, parallel, bandwidth, watch
                     "MultiTransfer" => Ok(Value::Module("MultiTransfer")),
+                    // Directory transfer protocol (TWD format): handlers exist
+                    // in call_dir_transfer_sentinel, but without these module
+                    // sentinels the names were undefined variables.
+                    "DirTransfer" => Ok(Value::Module("DirTransfer")),
+                    "DirArchive" => Ok(Value::Module("DirArchive")),
                     // Streaming, content-type, E2E encryption, broadcast, speed test
                     "TransferStream2" => {
                         Ok(Value::Module("TransferStream2"))
