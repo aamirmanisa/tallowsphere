@@ -3060,6 +3060,7 @@ impl Interpreter {
                     "ProxyConfig" => Ok(Value::Module("ProxyConfig")),
                     "QrCode" => Ok(Value::Module("QrCode")),
                     "Stun" => Ok(Value::Module("Stun")),
+                    "Mdns" => Ok(Value::Module("Mdns")),
                     "TextTransfer" => Ok(Value::Module("TextTransfer")),
                     // Phase 61: Multi-file, folder, compression, parallel, bandwidth, watch
                     "MultiTransfer" => Ok(Value::Module("MultiTransfer")),
@@ -10047,6 +10048,10 @@ impl Interpreter {
             | "QrCode.generate"
             | "Stun.discover"
             | "Stun.hole_punch"
+            | "Mdns.advertise"
+            | "Mdns.browse"
+            | "Mdns.peers"
+            | "Mdns.stop"
             | "TextTransfer.send" => {
                 return call_chat_sentinel(name, positional);
             }
@@ -30255,6 +30260,10 @@ fn call_chat_sentinel(name: &str, positional: Vec<Value>) -> Result<Value, Runti
         "QrCode.generate" => "generate_qr",
         "Stun.discover" => "stun_discover",
         "Stun.hole_punch" => "hole_punch",
+        "Mdns.advertise" => "mdns_advertise",
+        "Mdns.browse" => "mdns_browse",
+        "Mdns.peers" => "mdns_peers",
+        "Mdns.stop" => "mdns_stop",
         "TextTransfer.send" => "send_text",
         _ => {
             return Err(RuntimeError::Error(format!(

@@ -74,6 +74,11 @@ impl StunClient {
         Ok(Self { server: addr })
     }
 
+    /// The STUN server this client queries.
+    pub fn server(&self) -> SocketAddr {
+        self.server
+    }
+
     /// Discover public address using STUN, binding from a specific local port.
     ///
     /// This is critical for hole punching: the STUN-discovered mapped address
@@ -81,102 +86,123 @@ impl StunClient {
     /// from a different port, the NAT maps to a different external port and the
     /// candidate is useless.
     pub async fn discover_from_port(&self, local_port: u16) -> Result<StunResult> {
-        let bind_addr: SocketAddr = SocketAddr::new(
-            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-            local_port,
-        );
-        let socket = UdpSocket::bind(bind_addr).await.map_err(|e| {
-            NetworkError::NatTraversal(format!(
-                "Failed to bind UDP socket to port {}: {}",
-                local_port, e
-            ))
-        })?;
-
-        let local_addr = socket.local_addr().map_err(|e| {
-            NetworkError::NatTraversal(format!("Failed to get local address: {}", e))
-        })?;
-
-        // Build STUN Binding Request
-        let transaction_id: [u8; 12] = rand::random();
-        let request = build_binding_request(&transaction_id);
-
-        // Send request
-        socket.send_to(&request, self.server).await.map_err(|e| {
-            NetworkError::NatTraversal(format!("Failed to send STUN request: {}", e))
-        })?;
-
-        // Wait for response (3 second timeout)
-        let mut buf = [0u8; 576];
-        let (len, from) = timeout(Duration::from_secs(3), socket.recv_from(&mut buf))
+        self.discover_from_port_with_timeout(local_port, Duration::from_secs(3))
             .await
-            .map_err(|_| NetworkError::Timeout)?
-            .map_err(|e| {
-                NetworkError::NatTraversal(format!("Failed to receive STUN response: {}", e))
-            })?;
-
-        // L-54: Validate that the response came from the expected STUN server.
-        // Without this check, an attacker on the network could inject a forged
-        // STUN response with a spoofed mapped address, causing us to advertise
-        // an attacker-controlled address as our public endpoint.
-        if from.ip() != self.server.ip() {
-            return Err(NetworkError::NatTraversal(format!(
-                "STUN response from unexpected source {} (expected {})",
-                from, self.server
-            )));
-        }
-
-        // Parse response
-        let mapped_addr = parse_binding_response(&buf[..len], &transaction_id)?;
-
-        Ok(StunResult {
-            mapped_addr,
-            local_addr,
-        })
     }
 
-    /// Discover public address via STUN Binding Request
-    pub async fn discover_public_address(&self) -> Result<StunResult> {
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|e| NetworkError::NatTraversal(format!("Failed to bind UDP socket: {}", e)))?;
+    /// [`Self::discover_from_port`] with an explicit overall deadline.
+    pub async fn discover_from_port_with_timeout(
+        &self,
+        local_port: u16,
+        deadline: Duration,
+    ) -> Result<StunResult> {
+        self.discover(local_port, deadline).await
+    }
 
+    /// Discover public address via STUN Binding Request (3s deadline).
+    pub async fn discover_public_address(&self) -> Result<StunResult> {
+        self.discover_public_address_with_timeout(Duration::from_secs(3))
+            .await
+    }
+
+    /// [`Self::discover_public_address`] with an explicit overall deadline.
+    /// On expiry this returns [`NetworkError::Timeout`] — never a guessed
+    /// or local address dressed up as the public one.
+    pub async fn discover_public_address_with_timeout(
+        &self,
+        deadline: Duration,
+    ) -> Result<StunResult> {
+        self.discover(0, deadline).await
+    }
+
+    async fn discover(&self, local_port: u16, deadline: Duration) -> Result<StunResult> {
+        if deadline.is_zero() {
+            return Err(NetworkError::NatTraversal(
+                "STUN timeout must not be zero".to_string(),
+            ));
+        }
+        let bind_addr: SocketAddr = if self.server.is_ipv6() {
+            SocketAddr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), local_port)
+        } else {
+            SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), local_port)
+        };
+        let socket = UdpSocket::bind(bind_addr).await.map_err(|e| {
+            NetworkError::NatTraversal(format!(
+                "Failed to bind UDP socket to port {local_port}: {e}"
+            ))
+        })?;
+        // Connected UDP: the kernel picks the egress interface (so
+        // local_addr is the real LAN address, not 0.0.0.0) and filters
+        // inbound datagrams to this server (L-54: a forged response from
+        // another source cannot spoof our mapped address). The explicit
+        // source check below stays as belt-and-braces.
+        socket.connect(self.server).await.map_err(|e| {
+            NetworkError::NatTraversal(format!("Failed to connect UDP socket to {}: {e}", self.server))
+        })?;
         let local_addr = socket.local_addr().map_err(|e| {
-            NetworkError::NatTraversal(format!("Failed to get local address: {}", e))
+            NetworkError::NatTraversal(format!("Failed to get local address: {e}"))
         })?;
 
-        // Build STUN Binding Request
         let transaction_id: [u8; 12] = rand::random();
         let request = build_binding_request(&transaction_id);
 
-        // Send request
-        socket.send_to(&request, self.server).await.map_err(|e| {
-            NetworkError::NatTraversal(format!("Failed to send STUN request: {}", e))
-        })?;
-
-        // Wait for response (3 second timeout)
+        // RFC 5389 §7.2.1 retransmission: resend with doubling RTO until
+        // the overall deadline. A single send loses the whole discovery
+        // to one dropped datagram.
+        let started = tokio::time::Instant::now();
+        let mut rto = Duration::from_millis(500);
         let mut buf = [0u8; 576];
-        let (len, from) = timeout(Duration::from_secs(3), socket.recv_from(&mut buf))
-            .await
-            .map_err(|_| NetworkError::Timeout)?
-            .map_err(|e| {
-                NetworkError::NatTraversal(format!("Failed to receive STUN response: {}", e))
+        loop {
+            socket.send(&request).await.map_err(|e| {
+                NetworkError::NatTraversal(format!("Failed to send STUN request: {e}"))
             })?;
-
-        // L-54: Validate that the response came from the expected STUN server.
-        if from.ip() != self.server.ip() {
-            return Err(NetworkError::NatTraversal(format!(
-                "STUN response from unexpected source {} (expected {})",
-                from, self.server
-            )));
+            let wait = rto.min(deadline.saturating_sub(started.elapsed()));
+            if wait.is_zero() {
+                return Err(NetworkError::Timeout);
+            }
+            match timeout(wait, socket.recv_from(&mut buf)).await {
+                Ok(Ok((len, from))) => {
+                    if from.ip() != self.server.ip() {
+                        // Forged/foreign datagram: ignore and keep
+                        // waiting for the real response until deadline.
+                        if started.elapsed() >= deadline {
+                            return Err(NetworkError::Timeout);
+                        }
+                        continue;
+                    }
+                    match parse_binding_response(&buf[..len], &transaction_id) {
+                        Ok(mapped_addr) => {
+                            return Ok(StunResult {
+                                mapped_addr,
+                                local_addr,
+                            });
+                        }
+                        Err(_) if started.elapsed() < deadline => {
+                            // Malformed or mismatched-transaction packet
+                            // (e.g. a late reply to an earlier probe):
+                            // not our answer; keep waiting.
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(Err(e)) => {
+                    // Connected UDP surfaces ICMP port-unreachable here on
+                    // some platforms: the server is not listening. That is
+                    // a definitive answer, not a reason to keep retrying.
+                    return Err(NetworkError::NatTraversal(format!(
+                        "Failed to receive STUN response from {}: {e}",
+                        self.server
+                    )));
+                }
+                Err(_) => {
+                    if started.elapsed() >= deadline {
+                        return Err(NetworkError::Timeout);
+                    }
+                    rto = (rto * 2).min(Duration::from_secs(2));
+                }
+            }
         }
-
-        // Parse response
-        let mapped_addr = parse_binding_response(&buf[..len], &transaction_id)?;
-
-        Ok(StunResult {
-            mapped_addr,
-            local_addr,
-        })
     }
 }
 
@@ -392,5 +418,78 @@ mod tests {
         // Verify that the STUN server constants have the expected host:port format
         assert!(DEFAULT_STUN.contains(':'));
         assert!(ALT_STUN.contains(':'));
+    }
+
+    fn response(txn: &[u8; 12], attrs: &[u8]) -> Vec<u8> {
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&BINDING_RESPONSE.to_be_bytes());
+        resp.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
+        resp.extend_from_slice(&MAGIC_COOKIE.to_be_bytes());
+        resp.extend_from_slice(txn);
+        resp.extend_from_slice(attrs);
+        resp
+    }
+
+    #[test]
+    fn test_parse_plain_mapped_address_after_unknown_attr() {
+        let txn = [7u8; 12];
+        let mut attrs = Vec::new();
+        // Unknown attribute, 3-byte value + 1 padding byte (4-byte align).
+        attrs.extend_from_slice(&0x8022u16.to_be_bytes()); // SOFTWARE
+        attrs.extend_from_slice(&3u16.to_be_bytes());
+        attrs.extend_from_slice(b"abc\0");
+        // MAPPED-ADDRESS 203.0.113.9:54321
+        attrs.extend_from_slice(&ATTR_MAPPED_ADDRESS.to_be_bytes());
+        attrs.extend_from_slice(&8u16.to_be_bytes());
+        attrs.push(0);
+        attrs.push(0x01);
+        attrs.extend_from_slice(&54321u16.to_be_bytes());
+        attrs.extend_from_slice(&[203, 0, 113, 9]);
+        let result = parse_binding_response(&response(&txn, &attrs), &txn).unwrap();
+        assert_eq!(result.to_string(), "203.0.113.9:54321");
+    }
+
+    #[test]
+    fn test_parse_xor_mapped_ipv6() {
+        let txn = [0x11u8; 12];
+        let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let mut mask = [0u8; 16];
+        mask[..4].copy_from_slice(&MAGIC_COOKIE.to_be_bytes());
+        mask[4..].copy_from_slice(&txn);
+        let xaddr: Vec<u8> = ip
+            .octets()
+            .iter()
+            .zip(mask.iter())
+            .map(|(a, m)| a ^ m)
+            .collect();
+        let mut attrs = Vec::new();
+        attrs.extend_from_slice(&ATTR_XOR_MAPPED_ADDRESS.to_be_bytes());
+        attrs.extend_from_slice(&20u16.to_be_bytes());
+        attrs.push(0);
+        attrs.push(0x02);
+        attrs.extend_from_slice(&(3478u16 ^ 0x2112).to_be_bytes());
+        attrs.extend_from_slice(&xaddr);
+        let result = parse_binding_response(&response(&txn, &attrs), &txn).unwrap();
+        assert_eq!(result.ip(), std::net::IpAddr::V6(ip));
+        assert_eq!(result.port(), 3478);
+    }
+
+    #[test]
+    fn test_parse_rejects_wrong_transaction_and_truncation() {
+        let txn = [1u8; 12];
+        let resp = response(&txn, &[]);
+        assert!(parse_binding_response(&resp, &[2u8; 12]).is_err());
+        assert!(parse_binding_response(&resp[..10], &txn).is_err());
+        // Right transaction, no mapped address attribute at all.
+        assert!(parse_binding_response(&resp, &txn).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_discover_zero_timeout_is_error_not_fake_success() {
+        let client = StunClient::new("127.0.0.1:3478".parse().unwrap());
+        let result = client
+            .discover_public_address_with_timeout(Duration::ZERO)
+            .await;
+        assert!(result.is_err());
     }
 }

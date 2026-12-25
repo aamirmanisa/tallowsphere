@@ -2073,8 +2073,13 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "chat_history" => Some(chat_history(&args)),
         // Text send, STUN, hole punching
         "send_text" => Some(send_text(&args)),
-        "stun_discover" => Some(stun_discover(&args)),
+        "stun_discover" => Some(super::discovery_net::stun_discover(&args)),
         "hole_punch" => Some(hole_punch(&args)),
+        // mDNS advertise/browse (tallow-net mdns-sd)
+        "mdns_advertise" => Some(super::discovery_net::mdns_advertise(&args)),
+        "mdns_browse" => Some(super::discovery_net::mdns_browse(&args)),
+        "mdns_peers" => Some(super::discovery_net::mdns_peers(&args)),
+        "mdns_stop" => Some(super::discovery_net::mdns_stop(&args)),
         // Streaming, content-type, E2E encryption, broadcast, speed test
         "quic_send_streaming" => Some(quic_send_file_streaming(&args)),
         "detect_content_type" => Some(detect_content_type(&args)),
@@ -2114,6 +2119,7 @@ pub fn dispatch_method(object: &Value, method: &str, _args: Vec<Value>) -> Optio
             | "ProxyConfig"
             // STUN + text transfer struct types
             | "StunResult" | "HolePunchResult" | "TextTransfer"
+            | "MdnsPeer" | "MdnsAdvertisement"
             // Streaming, content-type, E2E encryption, broadcast, speed test
             | "StreamingTransferResult" | "ContentType" | "EncryptedPayload"
             | "BroadcastSendResult" | "BroadcastResult" | "SpeedTestResult"
@@ -3734,32 +3740,10 @@ fn send_text(args: &[Value]) -> StdlibResult {
     })
 }
 
-// ── STUN / Hole Punching (for relay-free P2P) ──
-
-/// Discover local/public IP via UDP socket binding (STUN-like).
-fn stun_discover(_args: &[Value]) -> StdlibResult {
-    let local_ip = {
-        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok();
-        socket
-            .and_then(|s| {
-                s.connect("8.8.8.8:80").ok()?;
-                s.local_addr().ok()
-            })
-            .map(|a| a.ip().to_string())
-            .unwrap_or_else(|| "127.0.0.1".to_string())
-    };
-
-    Ok(Value::Struct {
-        name: "StunResult".to_string(),
-        fields: vec![
-            ("local_ip".to_string(), Value::String(local_ip.clone())),
-            ("public_ip".to_string(), Value::String(local_ip)), // same on LAN
-            ("nat_type".to_string(), Value::String("unknown".to_string())),
-            ("port".to_string(), Value::Int(0)),
-            ("reachable".to_string(), Value::Bool(true)),
-        ],
-    })
-}
+// ── Hole Punching (for relay-free P2P) ──
+// STUN discovery lives in super::discovery_net (real RFC 5389 via
+// tallow-net); the local-IP-as-public-IP stub that used to sit here
+// is gone.
 
 /// Attempt UDP hole punch: send a packet to peer to open NAT pinhole.
 fn hole_punch(args: &[Value]) -> StdlibResult {
@@ -6665,23 +6649,15 @@ mod tests {
     }
 
     #[test]
-    fn test_stun_discover() {
-        let result = stun_discover(&[]);
-        assert!(result.is_ok(), "stun_discover failed: {:?}", result);
-        if let Ok(Value::Struct { name, fields }) = &result {
-            assert_eq!(name, "StunResult");
-            let local_ip = get_field(fields, "local_ip").unwrap();
-            assert!(!local_ip.is_empty(), "local_ip should not be empty");
-            // Should be a valid IP address
-            assert!(
-                local_ip.parse::<std::net::IpAddr>().is_ok(),
-                "local_ip should be a valid IP: {}", local_ip
-            );
-            assert_eq!(get_field(fields, "nat_type").as_deref(), Some("unknown"));
-            assert_eq!(get_field_bool(fields, "reachable"), Some(true));
-        } else {
-            panic!("expected StunResult struct");
-        }
+    fn test_stun_discover_unreachable_is_honest_error() {
+        // Real STUN now: an unreachable server is an error, never an Ok
+        // with public_ip filled in from the local address (the old stub).
+        // Field-shape coverage lives in discovery_net's builder test.
+        let result = crate::stdlib::discovery_net::stun_discover(&[
+            Value::Int(300),
+            Value::String("127.0.0.1:9".to_string()),
+        ]);
+        assert!(result.is_err(), "unreachable STUN must error: {:?}", result);
     }
 
     #[test]
@@ -6721,16 +6697,25 @@ mod tests {
 
     #[test]
     fn test_dispatch_routes_new_functions() {
-        // Verify all new dispatch routes are wired up
-        let funcs = [
-            "send_text",
-            "stun_discover",
-            "hole_punch",
-        ];
+        // Verify all new dispatch routes are wired up. stun_discover is
+        // routed with an unreachable explicit server: the no-arg form now
+        // does real network I/O to the default STUN servers.
+        let funcs = ["send_text", "hole_punch", "mdns_peers", "mdns_stop"];
         for f in &funcs {
             let result = dispatch(f, vec![]);
             assert!(result.is_some(), "dispatch('{}') should be routable", f);
         }
+        let stun = dispatch(
+            "stun_discover",
+            vec![Value::Int(200), Value::String("127.0.0.1:9".to_string())],
+        );
+        assert!(matches!(stun, Some(Err(_))), "stun route: {:?}", stun);
+        // Bad-arg mdns routes prove wiring without touching the network.
+        assert!(matches!(dispatch("mdns_advertise", vec![]), Some(Err(_))));
+        assert!(matches!(
+            dispatch("mdns_browse", vec![Value::Int(0)]),
+            Some(Err(_))
+        ));
     }
 
     #[test]
@@ -6745,21 +6730,6 @@ mod tests {
         let r3 = send_text(&[Value::String("different".to_string())]).unwrap();
         if let (Value::Struct { fields: f1, .. }, Value::Struct { fields: f3, .. }) = (&r1, &r3) {
             assert_ne!(get_field(f1, "hash"), get_field(f3, "hash"));
-        }
-    }
-
-    #[test]
-    fn test_stun_discover_fields_complete() {
-        let result = stun_discover(&[]).unwrap();
-        if let Value::Struct { fields, .. } = &result {
-            // Verify all 5 expected fields exist
-            let expected = ["local_ip", "public_ip", "nat_type", "port", "reachable"];
-            for key in &expected {
-                assert!(
-                    fields.iter().any(|(k, _)| k == key),
-                    "StunResult missing field: {}", key
-                );
-            }
         }
     }
 

@@ -453,7 +453,7 @@ fn extract_codes(text: &str) -> Vec<String> {
     out
 }
 
-/// 93 stdlib modules and 1,227 declarations, spec §6.
+/// 93 stdlib modules and 1,235 declarations, spec §6.
 ///
 /// Two checks: the counts the spec publishes, and that every module the counts
 /// are made of is actually routed by the runtime dispatcher. A module that is
@@ -527,7 +527,11 @@ fn stdlib_counts_and_routing() {
     // unchanged — a name is declared only with an executable or explicitly
     // refusing path behind it, and the count is a measurement, not a target.
     // 1227: 1226 + fs.chmod (PR #76, 295aada).
-    assert_eq!(fns, 1227, "stdlib function declarations");
+    // 1235: measured 1231 at the parent revision by this test's own rule
+    // (the 1227 above already lagged the tree by four), + Mdns.advertise/
+    // browse/peers/stop (transfer.tl), each backed by tallow-net mDNS;
+    // Stun.discover gained args, not a new name.
+    assert_eq!(fns, 1235, "stdlib function declarations");
 
     // Routing: every module answers the dispatcher. A bogus function name is
     // used so nothing executes — `None` for the unknown name and `Some` are both

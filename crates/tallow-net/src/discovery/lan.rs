@@ -11,6 +11,7 @@
 //! - `rc`: Room code hash prefix (8 hex chars = 4 bytes)
 //! - `ts`: Unix timestamp (stale detection)
 
+use crate::discovery::mdns::{decode_txt_properties, instance_name};
 use crate::discovery::DiscoveredPeer;
 use crate::error::NetworkError;
 use crate::Result;
@@ -80,17 +81,21 @@ impl LanAdvertiser {
             .as_secs();
         properties.insert("ts".to_string(), ts.to_string());
 
+        // Hostname must end in `.local.` or mdns-sd refuses to register,
+        // and enable_addr_auto is what publishes A/AAAA records for the
+        // service (without it browsers resolve a name with no address).
         let service = ServiceInfo::new(
             SERVICE_TYPE,
             &instance_name,
-            &format!("{}.", hostname),
+            &format!("{hostname}.local."),
             "",
             port,
             properties,
         )
         .map_err(|e| {
             NetworkError::DiscoveryError(format!("Failed to create service info: {}", e))
-        })?;
+        })?
+        .enable_addr_auto();
 
         let fullname = service.get_fullname().to_string();
 
@@ -168,16 +173,19 @@ pub async fn discover_sender(
                 if rc_match {
                     let addresses = info.get_addresses();
                     if let Some(addr) = prefer_ipv4(addresses) {
-                        let fingerprint = info
-                            .get_properties()
-                            .get_property_val_str("fp")
-                            .map(|s| s.to_string());
+                        let (fingerprint, capabilities) = decode_txt_properties(
+                            info.get_properties()
+                                .iter()
+                                .map(|p| (p.key(), p.val_str())),
+                        );
 
                         let peer = DiscoveredPeer {
                             id: info.get_fullname().to_string(),
                             addr: SocketAddr::new(addr, info.get_port()),
-                            name: info.get_hostname().to_string(),
+                            name: instance_name(info.get_fullname()),
+                            hostname: info.get_hostname().to_string(),
                             fingerprint,
+                            capabilities,
                         };
 
                         info!("Found matching sender: {} at {}", peer.name, peer.addr);
@@ -228,16 +236,19 @@ pub async fn discover_all_senders(timeout: Duration) -> Result<Vec<DiscoveredPee
 
                 let addresses = info.get_addresses();
                 if let Some(addr) = prefer_ipv4(addresses) {
-                    let fingerprint = info
-                        .get_properties()
-                        .get_property_val_str("fp")
-                        .map(|s| s.to_string());
+                    let (fingerprint, capabilities) = decode_txt_properties(
+                        info.get_properties()
+                            .iter()
+                            .map(|p| (p.key(), p.val_str())),
+                    );
 
                     let peer = DiscoveredPeer {
                         id: fullname.clone(),
                         addr: SocketAddr::new(addr, info.get_port()),
-                        name: info.get_hostname().to_string(),
+                        name: instance_name(&fullname),
+                        hostname: info.get_hostname().to_string(),
                         fingerprint,
+                        capabilities,
                     };
 
                     debug!("Discovered sender: {} at {}", peer.name, peer.addr);

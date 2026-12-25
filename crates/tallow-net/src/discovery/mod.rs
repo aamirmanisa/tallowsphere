@@ -6,4 +6,7 @@ pub mod mdns;
 
 pub use dns_sd::DnsServiceRecord;
 pub use lan::{discover_all_senders, discover_sender, LanAdvertiser};
-pub use mdns::{DiscoveredPeer, MdnsDiscovery};
+pub use mdns::{
+    decode_txt_properties, encode_txt_properties, DiscoveredPeer, MdnsDiscovery,
+    SERVICE_TYPE as MDNS_SERVICE_TYPE,
+};

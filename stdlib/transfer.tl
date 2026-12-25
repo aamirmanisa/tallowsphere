@@ -501,9 +501,57 @@ struct LanPeer {
     self_node: bool,
 }
 
-/// Discover peers on the local network
-// native: enumerate local interfaces, return peer list
+/// Discover peers on the local network (UDP broadcast probe)
+// native: broadcast TALLOW-DISCOVER, collect TALLOW-REPLY for the window
 native fn LanDiscovery.discover() -> []LanPeer
+
+// ── mDNS Discovery ──
+//
+// Real DNS-SD over multicast (_tallow._tcp.local.), backed by tallow-net.
+// Unlike LanDiscovery's broadcast probe, an advertisement stays published
+// until Mdns.stop(), and peers carry the fingerprint + capabilities from
+// the TXT records, so a receiver can pin identity before dialing.
+
+struct MdnsPeer {
+    name: String,
+    ip: String,
+    port: i64,
+    fingerprint: String,
+    capabilities: []String,
+    hostname: String,
+}
+
+struct MdnsAdvertisement {
+    name: String,
+    port: i64,
+    fingerprint: String,
+    capabilities: []String,
+    service_type: String,
+    active: bool,
+}
+
+/// Advertise this peer on the LAN until Mdns.stop().
+/// name is the instance name peers see (no '.'), fingerprint and
+/// capabilities go in the TXT records (fp / caps). Re-advertising under
+/// the same name replaces the announcement. Errors if the mDNS daemon
+/// cannot register — never a fake active advertisement.
+// native: mdns-sd register _tallow._tcp.local. with fp/caps TXT records
+native fn Mdns.advertise(name: String, port: i64, fingerprint: String = "", capabilities: []String = []) -> MdnsAdvertisement
+
+/// Browse for Tallow peers for timeout_ms and return every peer resolved
+/// by the end of the window. Browsing continues in the background, so
+/// Mdns.peers() later sees late arrivals. Empty means nobody answered.
+// native: mdns-sd browse _tallow._tcp.local., collect ServiceResolved
+native fn Mdns.browse(timeout_ms: i64 = 2000) -> []MdnsPeer
+
+/// Snapshot of peers resolved so far (empty if browse never started).
+// native: discovered_peers() snapshot
+native fn Mdns.peers() -> []MdnsPeer
+
+/// Unregister the advertisement and stop browsing.
+/// Returns true if a session was active.
+// native: mdns-sd unregister + daemon shutdown
+native fn Mdns.stop() -> bool
 
 // ── Copy with Metadata ──
 
@@ -1508,9 +1556,16 @@ struct HolePunchResult {
     protocol: String,
 }
 
-/// Discover local and public IP addresses (STUN-like UDP probing).
-// native: UDP socket bind + connect to 8.8.8.8:80 to find local IP
-native fn Stun.discover() -> StunResult
+/// Discover the public (NAT-mapped) address via a real RFC 5389 STUN
+/// binding request. Default servers are relay.sendtallow.com:3478 with
+/// relay-us.sendtallow.com:3478 as fallback; pass server ("host:port")
+/// to query a specific one. timeout_ms bounds each server attempt.
+/// nat_type is "none" (mapped == local), "cone" / "symmetric" (same /
+/// different mapping from both default servers, same local port), or
+/// "unknown" when only one server answered. If no server answers this
+/// errors — public_ip is never filled with the local address.
+// native: tallow-net StunClient binding request with retransmission
+native fn Stun.discover(timeout_ms: i64 = 3000, server: String = "") -> StunResult
 
 /// Attempt UDP hole punch to a peer (sends TALLOW-PUNCH packet).
 // native: UDP socket bind, send punch packet to peer
