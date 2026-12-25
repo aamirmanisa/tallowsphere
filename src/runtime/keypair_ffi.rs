@@ -54,13 +54,13 @@ pub unsafe extern "C" fn tallow_generate_keypair(algo: *const c_char) -> *mut Ke
     let (name, public, private) = match algo.as_str() {
         "ed25519" => {
             use ed25519_dalek::SigningKey;
-            let sk = SigningKey::generate(&mut rand_core_06::OsRng);
+            let sk = SigningKey::generate(&mut tallow_crypto::rng::csprng());
             let pk = sk.verifying_key();
             ("ed25519", hex(pk.as_bytes()), hex(&sk.to_bytes()))
         }
         "x25519" => {
             use x25519_dalek::{PublicKey, StaticSecret};
-            let secret = StaticSecret::random_from_rng(rand_core_06::OsRng);
+            let secret = StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
             let public = PublicKey::from(&secret);
             ("x25519", hex(public.as_bytes()), hex(&secret.to_bytes()))
         }

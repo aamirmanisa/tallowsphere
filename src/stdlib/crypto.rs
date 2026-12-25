@@ -691,7 +691,7 @@ fn crypto_generate_keypair(args: &[Value]) -> StdlibResult {
     match algo.as_str() {
         "ed25519" => {
             use ed25519_dalek::SigningKey;
-            let signing_key = SigningKey::generate(&mut rand_core_06::OsRng);
+            let signing_key = SigningKey::generate(&mut tallow_crypto::rng::csprng());
             let verifying_key = signing_key.verifying_key();
             Ok(Value::Struct {
                 name: "KeyPair".into(),
@@ -704,7 +704,7 @@ fn crypto_generate_keypair(args: &[Value]) -> StdlibResult {
         }
         "x25519" => {
             use x25519_dalek::{StaticSecret, PublicKey};
-            let secret = StaticSecret::random_from_rng(rand_core_06::OsRng);
+            let secret = StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
             let public = PublicKey::from(&secret);
             Ok(Value::Struct {
                 name: "KeyPair".into(),
@@ -1934,9 +1934,9 @@ fn crypto_key_exchange_hybrid(_args: &[Value]) -> StdlibResult {
     let ss_ml_bytes: Vec<u8> = ss_ml.into_iter().collect();
 
     // 2. X25519: ephemeral DH
-    let x_static_secret = x25519_dalek::StaticSecret::random_from_rng(rand_core_06::OsRng);
+    let x_static_secret = x25519_dalek::StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let x_static_public = PublicKey::from(&x_static_secret);
-    let x_ephemeral_secret = EphemeralSecret::random_from_rng(rand_core_06::OsRng);
+    let x_ephemeral_secret = EphemeralSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let x_ephemeral_public = PublicKey::from(&x_ephemeral_secret);
     let ss_x = x_ephemeral_secret.diffie_hellman(&x_static_public);
 
@@ -2774,7 +2774,7 @@ fn crypto_hpke_suite(_args: &[Value]) -> StdlibResult {
 
 fn crypto_hpke_generate_keypair(_args: &[Value]) -> StdlibResult {
     use x25519_dalek::{PublicKey, StaticSecret};
-    let sk = StaticSecret::random_from_rng(rand_core_06::OsRng);
+    let sk = StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let pk = PublicKey::from(&sk);
     Ok(Value::Struct {
         name: "HpkeKeypair".into(),
@@ -3677,7 +3677,7 @@ fn crypto_paseto_v4_public(args: &[Value]) -> StdlibResult {
         _ => return Err("crypto.paseto_v4_public expects (payload_json, secret_key_hex?, footer?)".into()),
     };
     let sk_hex = get_string_arg(args, 1).unwrap_or_else(|| {
-        let sk = SigningKey::generate(&mut rand_core_06::OsRng);
+        let sk = SigningKey::generate(&mut tallow_crypto::rng::csprng());
         hex_encode(sk.as_bytes())
     });
     let footer = get_string_arg(args, 2).unwrap_or_default();
@@ -4318,7 +4318,7 @@ fn crypto_threshold_dkg_experimental(args: &[Value]) -> StdlibResult {
     }
 
     // Generate a real Ed25519 keypair as the group key
-    let group_sk = SigningKey::generate(&mut rand_core_06::OsRng);
+    let group_sk = SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let group_pk = group_sk.verifying_key();
     let group_pk_hex = hex_encode(group_pk.as_bytes());
 
@@ -4886,7 +4886,7 @@ fn crypto_blind_sign_experimental(args: &[Value]) -> StdlibResult {
     };
 
     // Generate a random Ed25519 signer keypair
-    let signer_sk = SigningKey::generate(&mut rand_core_06::OsRng);
+    let signer_sk = SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let signer_pk = signer_sk.verifying_key();
 
     // Hash the message
@@ -5300,7 +5300,7 @@ fn crypto_noise_patterns(_args: &[Value]) -> StdlibResult {
 fn crypto_vrf_generate_keypair(_args: &[Value]) -> StdlibResult {
     use ed25519_dalek::SigningKey;
 
-    let sk = SigningKey::generate(&mut rand_core_06::OsRng);
+    let sk = SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let pk = sk.verifying_key();
 
     Ok(Value::Struct {
@@ -5644,7 +5644,7 @@ fn crypto_feldman_split(args: &[Value]) -> StdlibResult {
     let mut coeffs: Vec<Scalar> = Vec::with_capacity(threshold);
     coeffs.push(feldman_hash_to_scalar(secret.as_bytes()));
     for _ in 1..threshold {
-        coeffs.push(Scalar::random(&mut rand_core_06::OsRng));
+        coeffs.push(Scalar::random(&mut tallow_crypto::rng::csprng()));
     }
 
     // Feldman commitments C_j = a_j * G (group points, Ristretto-encoded 32 bytes).
@@ -6172,7 +6172,7 @@ fn crypto_double_ratchet_init(args: &[Value]) -> StdlibResult {
     let (send_chain_key, recv_chain_key) =
         dr_hkdf_derive(&chain_material, &root_key, "tallow-dr-chains-v1")?;
     // Generate X25519 keypair (real) — use rand_core_06::OsRng for x25519-dalek compat
-    let dh_secret = x25519_dalek::StaticSecret::random_from_rng(rand_core_06::OsRng);
+    let dh_secret = x25519_dalek::StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let dh_public = x25519_dalek::PublicKey::from(&dh_secret);
     Ok(Value::Struct {
         name: "DoubleRatchetSession".into(),
@@ -6363,7 +6363,7 @@ fn crypto_double_ratchet_ratchet(args: &[Value]) -> StdlibResult {
     let (new_root_key, new_recv_chain_key) =
         dr_hkdf_derive(shared.as_bytes(), &root_key, "tallow-dr-ratchet-v1")?;
     // Generate fresh DH keypair — use rand_core_06::OsRng for x25519-dalek compat
-    let new_dh_secret = x25519_dalek::StaticSecret::random_from_rng(rand_core_06::OsRng);
+    let new_dh_secret = x25519_dalek::StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let new_dh_public = x25519_dalek::PublicKey::from(&new_dh_secret);
     // Build new session
     let mut new_fields = session_fields;
@@ -8804,10 +8804,10 @@ fn hybrid_kem(args: &[Value]) -> StdlibResult {
 
     // X25519 component (classical)
     use x25519_dalek::{EphemeralSecret, PublicKey as X25519Public};
-    let x_secret = EphemeralSecret::random_from_rng(rand_core_06::OsRng);
+    let x_secret = EphemeralSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let x_public = X25519Public::from(&x_secret);
     // Simulate peer: generate a second keypair and do DH
-    let x_peer_secret = EphemeralSecret::random_from_rng(rand_core_06::OsRng);
+    let x_peer_secret = EphemeralSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let x_peer_public = X25519Public::from(&x_peer_secret);
     let x_shared = x_secret.diffie_hellman(&x_peer_public);
 

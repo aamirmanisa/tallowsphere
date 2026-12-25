@@ -263,7 +263,7 @@ impl SSHAgent {
 pub fn generate_ed25519_keypair() -> Result<SSHKeyData, String> {
     use ed25519_dalek::SigningKey;
 
-    let sk = SigningKey::generate(&mut rand_core_06::OsRng);
+    let sk = SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let pk = sk.verifying_key();
 
     let pk_bytes = pk.as_bytes();
@@ -298,7 +298,7 @@ pub fn generate_ed25519_keypair() -> Result<SSHKeyData, String> {
 pub fn generate_ed25519_key() -> Result<(Vec<u8>, Vec<u8>), String> {
     use ed25519_dalek::SigningKey;
 
-    let signing_key = SigningKey::generate(&mut rand_core_06::OsRng);
+    let signing_key = SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let secret = signing_key.to_bytes().to_vec();
     let public = signing_key.verifying_key().to_bytes().to_vec();
     Ok((secret, public))

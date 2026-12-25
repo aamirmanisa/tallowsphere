@@ -191,7 +191,7 @@ impl IdentityKeyPair {
     pub fn generate() -> Self {
         use ed25519_dalek::SigningKey;
 
-        let signing = SigningKey::generate(&mut rand_core_06::OsRng);
+        let signing = SigningKey::generate(&mut tallow_crypto::rng::csprng());
         let mut secret = signing.to_bytes();
         let secret_hex = hex_encode(&secret);
         secret.zeroize();

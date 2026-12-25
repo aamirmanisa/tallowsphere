@@ -6,7 +6,7 @@
 #
 # Excluded by policy: target/, .git/, fuzz/corpus/, fuzz/artifacts/, per-crate Cargo.lock,
 # and generated SBOM artifacts (*.cdx.json, *.sbom.json) — build outputs, not sources.
-e3be9c52aab5b8937dcb25ea272656c9f4ca7217dda441751c8eccc8ed4ad5bc  tallow-crypto/Cargo.toml
+5f0324e231f3b7e414933757c172f7b7897e192102956498ebc0ad5dfd42ca13  tallow-crypto/Cargo.toml
 505f7f0aa43a0dcca81bdc31b2cb0a16ab5dbbef08b0af34ec5fce67211efcd8  tallow-crypto/README.md
 fff66f251b7591eeefc92d1efbaa5291aacc7a7644727291d9f0a0d2e7a88353  tallow-crypto/benches/crypto_benchmarks.rs
 f6990104843631cc8e154e79163af7d35909846e0b9d2e7c92b652f9a3219eca  tallow-crypto/fuzz/.gitignore
@@ -45,20 +45,20 @@ bacbdfcc135392e297d7426786fb620a9b2a2b22f03eefe6c392eb26c638aca6  tallow-crypto/
 8705c6dc29eb29dced9439415da270a0e79cb1cfa81e866f69bdb50e2409b5e1  tallow-crypto/src/kem/mod.rs
 63759b36ea241742ead0b5117ff12f6eaf47206021d05412b5425b1df780d0d5  tallow-crypto/src/kem/negotiation.rs
 7cff0391148f9feb285989e73e93fcfd6d9869c1e058475aeea7a94475e9cb20  tallow-crypto/src/kem/provider.rs
-63bd28e476a4981777ab053c55ed139fb4973a719c89e1fd18f5b14eddb6943f  tallow-crypto/src/kem/x25519.rs
+3d3be70e3401008eb3b9ff5f1ff03bd02aacaa28f69ced2dcfc935e25f5df934  tallow-crypto/src/kem/x25519.rs
 b589bb2f2a7aa837a471ea1ea53e37bbd70e9e5a61d4fab303fb9ba2c26120e5  tallow-crypto/src/keys/ephemeral.rs
 b154fe817ca01caa818322deec4eb71ee111652465aa350bf20c00ee39b83bb4  tallow-crypto/src/keys/identity.rs
 46338ff68bd057e46ab2b217de38944db18d2151a3927effcda686d0799cf3d3  tallow-crypto/src/keys/mod.rs
 9d552301231983767e3221bb98eb58ba5675fdd48353cd19541b344d0f1ae58b  tallow-crypto/src/keys/prekeys.rs
 2170ed2be832f784030d17158475a006225b6e629f0fb3302bf52ebc8c65aef1  tallow-crypto/src/keys/rotation.rs
 789b110d615f43c8c0fa332114348ff8401aec2f8fb0d07c9b75f380325074ea  tallow-crypto/src/keys/storage.rs
-9870481f6fc3df19fb4d063d9a8d3f7aae420fc975d6286150b2f33990f7a176  tallow-crypto/src/lib.rs
+9b557251517af7a9788c5bf5c808dfb1bdc233b833d23a2a1b960a903e7837a1  tallow-crypto/src/lib.rs
 098ea45fd3f8110a22c98dbc8e29931ddd1cbf76b05365183c6814ebb4c9a33a  tallow-crypto/src/mem/constant_time.rs
 2ae90e7485cf206a25123796b641308d4817f2a43cadee73da687263a54c084d  tallow-crypto/src/mem/mod.rs
 f548b1d3b4d3ebc8b9a41ee872ad564888ac484022e62156792e8063b2faf551  tallow-crypto/src/mem/secure_buf.rs
 c2a599c170048a47ce1fdaaa3cb9b48af41f4c66ae436424f2dcbc43bac5c310  tallow-crypto/src/mem/wipe.rs
 b6ab0d83ec32a2c737e92e5c16602a052f1a0ac6e666fde28e86c42a339208d3  tallow-crypto/src/pake/adversarial.rs
-91295cbb4f2ae1ea8a83d7bf4b477321470f026a51fe88677b5c4fc20de2ce76  tallow-crypto/src/pake/cpace.rs
+36186ec64f79791aa056ebf28dbd8c36752844b4dd0195209e84525f19b0c9df  tallow-crypto/src/pake/cpace.rs
 ff80560e91553eaabf35d61526f7ff23fa335f79894f2a65dc75abd225d95a51  tallow-crypto/src/pake/cpace_draft_vectors.rs
 27e72bfd4dc3c6746229352d12a9cf046c283cba5fc3f200fe099226ea6c2a99  tallow-crypto/src/pake/mod.rs
 07deb3d118c37cb0c1edff1ab70d0efe624ee2c867cbf8fa2587541fa57a35ad  tallow-crypto/src/pake/sas.rs
@@ -68,8 +68,8 @@ c187e0a1a87e92b5cb031958b48a6c35325f5be27f0b34b4b14bcc02b103f4ad  tallow-crypto/
 0991e2ecd7a48e7694151151771862faeecd71836de9b958e24588781cb0e3c2  tallow-crypto/src/ratchet/mod.rs
 6a76c07f8104bcb30131995054a4df211d7b51b6b9924de4f8cc900abfcff01d  tallow-crypto/src/ratchet/sparse_pq.rs
 10a7b8db5804ab22776f8fb1c5fd208f298a6d6301131432b2b819641e1479c6  tallow-crypto/src/ratchet/triple.rs
-633a586b2c1cf565e99523cf4debc64d6c31f7debacfac1d0a1242f7550aca63  tallow-crypto/src/rng.rs
-ae5917017d9c9aed600bdf3b74188cc281488a825525f4a769eb4242c570ecf8  tallow-crypto/src/sig/ed25519.rs
+9d09bfa4bf9c2f7b7ace6dd65610fe56b9f6af8a849c7bb2f6ab302e2b9e5d1c  tallow-crypto/src/rng.rs
+6db699fa46ba6c69bc4700e2b5cf2c3b62752fa8df573e138411344bb8e845d5  tallow-crypto/src/sig/ed25519.rs
 0bb795cc7933188fa00dbe84a4f566e1a952f7f43f62a1690101d2a2bdd88114  tallow-crypto/src/sig/file_signing.rs
 33281382b5b93938bba65722ff21afcb8c950a7ed81e1cda805b634d4aa3e69f  tallow-crypto/src/sig/hybrid.rs
 e5fc6e4f69f6062fba67e25745e230b21a8c539f9fcd8b4dc89cfac54c004b04  tallow-crypto/src/sig/mldsa.rs

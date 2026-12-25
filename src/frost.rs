@@ -298,7 +298,7 @@ pub fn dkg(threshold: u16, num: u16) -> Result<Vec<KeyPackage>, String> {
     for _ in 0..num {
         let mut poly = Vec::with_capacity(threshold as usize);
         for _ in 0..threshold {
-            poly.push(Scalar::random(&mut rand_core_06::OsRng));
+            poly.push(Scalar::random(&mut tallow_crypto::rng::csprng()));
         }
         polynomials.push(poly);
     }

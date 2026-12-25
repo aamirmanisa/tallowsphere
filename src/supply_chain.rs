@@ -491,7 +491,7 @@ impl SupplyChainReport {
 /// and dev builds. They stay because a malformed key/payload in a self-test should
 /// report "signing unavailable" rather than take the audit down in the test profile.
 fn signing_roundtrip_works() -> bool {
-    let key = ed25519_dalek::SigningKey::generate(&mut rand_core_06::OsRng);
+    let key = ed25519_dalek::SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let probe = b"tallow-supply-chain-self-test";
     let sig = match std::panic::catch_unwind(|| {
         crate::signing::sign_package(probe, "probe", "0.0.0", &key)

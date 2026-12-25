@@ -14,6 +14,6 @@
 /// The OS CSPRNG, for APIs that require the rand_core 0.10 generation.
 // The dependency is declared as `getrandom04` because this crate's 0.2 pin owns the plain
 // `getrandom` name; the Rust path follows the manifest key.
-pub(crate) fn csprng() -> impl getrandom04::rand_core::CryptoRng {
+pub fn csprng() -> impl getrandom04::rand_core::CryptoRng {
     getrandom04::rand_core::UnwrapErr(getrandom04::SysRng)
 }

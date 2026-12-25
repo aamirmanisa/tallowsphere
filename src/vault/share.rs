@@ -122,7 +122,7 @@ pub fn encrypt_for_recipient(
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
 
     // --- sender keypair (ephemeral for each share) ---
-    let sender_secret = x25519_dalek::StaticSecret::random_from_rng(rand_core_06::OsRng);
+    let sender_secret = x25519_dalek::StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     let sender_x_public = x25519_dalek::PublicKey::from(&sender_secret);
 
     // --- recipient X25519 public key from hex ---
@@ -555,7 +555,7 @@ mod tests {
         let entry = VaultEntry::new_login("test", "user", "pw", vec!["https://site-35.example".into()]);
 
         // Generate a recipient X25519 keypair.
-        let recipient_secret = x25519_dalek::StaticSecret::random_from_rng(rand_core_06::OsRng);
+        let recipient_secret = x25519_dalek::StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
         let recipient_public = x25519_dalek::PublicKey::from(&recipient_secret);
 
         let shared = encrypt_for_recipient(&entry, &hex_encode(recipient_public.as_bytes()))

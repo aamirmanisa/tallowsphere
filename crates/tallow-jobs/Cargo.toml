@@ -6,7 +6,7 @@ license = "MIT"
 description = "Tallow jobs v1 — `.tl` recipe scheduler: priority queue, bounded retries, dead-letter, Ed25519-signed run receipts (local)"
 
 [dependencies]
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 sha2 = "0.10"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
