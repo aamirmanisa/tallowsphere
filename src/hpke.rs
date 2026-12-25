@@ -192,7 +192,7 @@ pub fn seal(
     aad: &[u8],
     pt: &[u8],
 ) -> (PublicKey, Vec<u8>) {
-    let sk_e = StaticSecret::random_from_rng(rand_core_06::OsRng);
+    let sk_e = StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
     seal_with_ephemeral(&sk_e, recipient_pk, info, aad, pt)
 }
 
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_tampered_ciphertext_or_aad_fails_closed() {
-        let sk = StaticSecret::random_from_rng(rand_core_06::OsRng);
+        let sk = StaticSecret::random_from_rng(&mut tallow_crypto::rng::csprng());
         let pk = PublicKey::from(&sk);
         let (enc, ct) = seal(&pk, b"info", b"aad", b"secret");
         let mut bad = ct.clone();

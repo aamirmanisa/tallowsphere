@@ -25,7 +25,7 @@ pub mod pake;
 pub mod ratchet;
 pub mod sig;
 pub mod symmetric;
-mod rng;
+pub mod rng;
 
 // Re-export commonly used types
 pub use error::{CryptoError, Result};

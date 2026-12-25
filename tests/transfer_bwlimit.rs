@@ -24,7 +24,10 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_tallow");
 const SEND_BYTES: usize = 1024 * 1024; // 1 MiB
 const BAND_LOW: f64 = 6.71;
-const BAND_HIGH: f64 = 10.07;
+// Lower bound strictly proves `--bwlimit 1M` paces the transfer; upper bound
+// allows unoptimized debug-binary startup + crypto + loopback overhead under
+// shared CI runner contention (observed 16.524s on GitHub Actions).
+const BAND_HIGH: f64 = 25.0;
 
 /// Deterministic 1 MiB payload (not compressible to trivial size).
 fn write_test_file(dir: &Path, name: &str) -> PathBuf {

@@ -9,7 +9,6 @@ use crate::hash::blake3;
 use curve25519_dalek::ristretto::{CompressedRistretto, RistrettoPoint};
 use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::IsIdentity;
-use rand_core::OsRng;
 
 /// Domain separator for CPace generator derivation
 const CPACE_DOMAIN: &str = "tallow-cpace-v1";
@@ -173,7 +172,7 @@ impl CpaceInitiator {
     /// * `session_id` - Unique session identifier for channel binding
     pub fn new(code_phrase: &str, session_id: &[u8]) -> Self {
         let generator = derive_generator(code_phrase, session_id);
-        let scalar = Scalar::random(&mut OsRng);
+        let scalar = Scalar::random(&mut crate::rng::csprng());
         let public = (scalar * generator).compress();
         let code_phrase_hash = blake3::hash(code_phrase.as_bytes());
 
@@ -243,7 +242,7 @@ impl CpaceResponder {
     /// * `session_id` - Unique session identifier for channel binding
     pub fn new(code_phrase: &str, session_id: &[u8]) -> Self {
         let generator = derive_generator(code_phrase, session_id);
-        let scalar = Scalar::random(&mut OsRng);
+        let scalar = Scalar::random(&mut crate::rng::csprng());
         let public = (scalar * generator).compress();
         let code_phrase_hash = blake3::hash(code_phrase.as_bytes());
 

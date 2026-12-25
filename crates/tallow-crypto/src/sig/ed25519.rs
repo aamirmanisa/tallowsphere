@@ -2,7 +2,6 @@
 
 use crate::error::{CryptoError, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -35,7 +34,7 @@ impl Drop for Ed25519Signer {
 impl Ed25519Signer {
     /// Generate a new Ed25519 keypair
     pub fn keygen() -> Self {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut crate::rng::csprng());
         let verifying_key = signing_key.verifying_key();
 
         Self {

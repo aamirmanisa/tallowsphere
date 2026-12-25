@@ -1,8 +1,8 @@
 {
   "format": "tallow-sbom-min/1",
   "generator": "scripts/sbom-gen.py",
-  "lockfileSha256": "19c794eace15aadb8b7ac7b1f0256c09161ef06f6517d42fa48c5883479aea0f",
-  "packageCount": 767,
+  "lockfileSha256": "e84c5bf9a3c58631ea4672b3195206e6ebc0e2cb735485b4d9f40b347072b4f3",
+  "packageCount": 770,
   "packages": [
     {"license":"0BSD OR MIT OR Apache-2.0","name":"adler2","source":"registry+https://github.com/rust-lang/crates.io-index","version":"2.0.1"},
     {"license":"MIT OR Apache-2.0","name":"aead","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.5.2"},
@@ -178,7 +178,9 @@
     {"license":"Apache-2.0 OR MIT","name":"ecdsa","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.16.9"},
     {"license":"Apache-2.0 OR MIT","name":"ecdsa","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.17.1"},
     {"license":"Apache-2.0 OR MIT","name":"ed25519","source":"registry+https://github.com/rust-lang/crates.io-index","version":"2.2.3"},
+    {"license":"Apache-2.0 OR MIT","name":"ed25519","source":"registry+https://github.com/rust-lang/crates.io-index","version":"3.0.0"},
     {"license":"BSD-3-Clause","name":"ed25519-dalek","source":"registry+https://github.com/rust-lang/crates.io-index","version":"2.2.0"},
+    {"license":"BSD-3-Clause","name":"ed25519-dalek","source":"registry+https://github.com/rust-lang/crates.io-index","version":"3.0.0"},
     {"license":"ISC","name":"ego-tree","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.10.0"},
     {"license":"MIT OR Apache-2.0","name":"either","source":"registry+https://github.com/rust-lang/crates.io-index","version":"1.19.0"},
     {"license":"Apache-2.0 OR MIT","name":"elliptic-curve","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.13.8"},
@@ -747,6 +749,7 @@
     {"license":"Apache-2.0","name":"wreq-util","source":"registry+https://github.com/rust-lang/crates.io-index","version":"3.0.0-rc.14"},
     {"license":"Unicode-3.0","name":"writeable","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.6.4"},
     {"license":"BSD-3-Clause","name":"x25519-dalek","source":"registry+https://github.com/rust-lang/crates.io-index","version":"2.0.1"},
+    {"license":"BSD-3-Clause","name":"x25519-dalek","source":"registry+https://github.com/rust-lang/crates.io-index","version":"3.0.0"},
     {"license":"MIT OR Apache-2.0","name":"xattr","source":"registry+https://github.com/rust-lang/crates.io-index","version":"1.6.1"},
     {"license":"MIT","name":"xml-rs","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.8.29"},
     {"license":"MIT","name":"xmltree","source":"registry+https://github.com/rust-lang/crates.io-index","version":"0.10.3"},

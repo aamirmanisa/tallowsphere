@@ -26,7 +26,7 @@ pub struct PackageSignature {
 
 /// Generate a random Ed25519 signing keypair.
 pub fn generate_keypair() -> (SigningKey, VerifyingKey) {
-    let signing_key = SigningKey::generate(&mut rand_core_06::OsRng);
+    let signing_key = SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let verifying_key = signing_key.verifying_key();
     (signing_key, verifying_key)
 }
@@ -289,7 +289,7 @@ pub fn sigstore_sign(artifact_bytes: &[u8], identity: &str) -> Result<SigstoreSi
     })?;
 
     // 1. Ephemeral Ed25519 keypair + SPKI + proof of possession.
-    let signing_key = ed25519_dalek::SigningKey::generate(&mut rand_core_06::OsRng);
+    let signing_key = ed25519_dalek::SigningKey::generate(&mut tallow_crypto::rng::csprng());
     let verifying_key = signing_key.verifying_key();
     let spki = ed25519_spki_der(&verifying_key);
     let proof = signing_key.sign(&spki);

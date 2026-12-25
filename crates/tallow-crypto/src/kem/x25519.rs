@@ -1,6 +1,5 @@
 //! X25519 key exchange
 
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
@@ -27,8 +26,7 @@ impl SharedSecret {
 }
 
 /// X25519 keypair
-#[derive(Clone, Zeroize, Serialize, Deserialize)]
-#[zeroize(drop)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct X25519KeyPair {
     #[serde(with = "secret_serde")]
     secret: StaticSecret,
@@ -36,10 +34,25 @@ pub struct X25519KeyPair {
     public: PublicKey,
 }
 
+impl Zeroize for X25519KeyPair {
+    fn zeroize(&mut self) {
+        // x25519-dalek 3.0 implements ZeroizeOnDrop/Drop on StaticSecret rather
+        // than Zeroize; replacing it runs Drop, which zeroizes the old bytes.
+        self.secret = StaticSecret::from([0u8; 32]);
+        self.public = PublicKey::from([0u8; 32]);
+    }
+}
+
+impl Drop for X25519KeyPair {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl X25519KeyPair {
     /// Generate a new X25519 keypair
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random_from_rng(&mut crate::rng::csprng());
         let public = PublicKey::from(&secret);
 
         Self { secret, public }

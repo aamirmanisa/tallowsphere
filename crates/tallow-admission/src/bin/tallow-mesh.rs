@@ -245,7 +245,13 @@ fn main() {
             if std::path::Path::new(&out).exists() {
                 die("refusing to overwrite an existing key file");
             }
-            let sk = SigningKey::generate(&mut rand::rngs::OsRng);
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+            let sk = SigningKey::from_bytes(&seed);
+            for b in &mut seed {
+                // SAFETY: `b` is a valid aligned mutable reference to stack bytes.
+                unsafe { std::ptr::write_volatile(b, 0) };
+            }
             let doc = json!({ "seed_hex": hex::encode(sk.to_bytes()) });
             std::fs::write(&out, format!("{doc}\n"))
                 .unwrap_or_else(|e| die(&format!("write {out}: {e}")));

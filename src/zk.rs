@@ -14,7 +14,7 @@
 //! present these proofs as side-channel hardened.
 
 use bulletproofs::{BulletproofGens, PedersenGens, RangeProof};
-use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek_4::scalar::Scalar;
 use merlin::Transcript;
 
 /// Domain separation for every transcript this module creates. Changing it
@@ -77,7 +77,7 @@ pub fn range_verify(proof_hex: &str, commitment_hex: &str, bits: u32) -> Result<
     }
     let proof = RangeProof::from_bytes(&proof_bytes)
         .map_err(|e| format!("proof is not a valid bulletproof: {e}"))?;
-    let commitment = curve25519_dalek::ristretto::CompressedRistretto::from_slice(&commitment_bytes)
+    let commitment = curve25519_dalek_4::ristretto::CompressedRistretto::from_slice(&commitment_bytes)
         .map_err(|_| "commitment is not 32 bytes".to_string())?;
     let pc = PedersenGens::default();
     let bp = BulletproofGens::new(bits as usize, 1);

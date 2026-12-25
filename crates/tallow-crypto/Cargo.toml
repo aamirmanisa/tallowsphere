@@ -21,11 +21,11 @@ fips204 = { version = "0.5.2", default-features = false, features = ["ml-dsa-87"
 fips205 = { version = "0.4", default-features = false, features = ["slh_dsa_sha2_256f", "default-rng"] }
 
 # Classical Key Exchange
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-curve25519-dalek = { version = "4", features = ["rand_core"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
+curve25519-dalek = { version = "5", features = ["rand_core", "zeroize"] }
 
 # Classical Signatures
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 
 # Symmetric Encryption.
 # AES-256-GCM bulk AEAD runs on RustCrypto's `aes-gcm` (item 6.4 reversed
