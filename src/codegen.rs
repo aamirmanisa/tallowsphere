@@ -685,6 +685,9 @@ fn method_result_kind(recv_kind: Option<&str>, method: &str) -> Option<String> {
         // kind is what routes `.len` to the decoded byte count and
         // `.base64()`/`.hex()` to the `Bytes` arms instead of the string table.
         ("fs", "read_bytes") => Some("Bytes".to_string()),
+        ("process", "spawn") => Some("Process".to_string()),
+        ("fs", "cdc_offsets") => Some("I64Array".to_string()),
+        ("process", "exec") | ("process", "run") => Some("Output".to_string()),
         // `rand.bytes(n)` returns the same hex TEXT the interpreter's
         // `rand_bytes` returns; the kind makes `.len` the decoded byte count and
         // routes `.base64()`/`.hex()` to the `Bytes` arms, exactly as `fs` does.
@@ -1282,6 +1285,47 @@ impl<'a> CodeGen<'a> {
         self.struct_layouts
             .entry("FileInfo".to_string())
             .or_insert(file_info);
+
+        // `process.spawn` -> Process (stdlib/process.tl)
+        let mut process = StructLayout {
+            fields: Vec::new(),
+            field_map: HashMap::new(),
+            field_kinds: HashMap::new(),
+            llvm_name: "%struct.Process".to_string(),
+        };
+        for (idx, (name, ty)) in [("pid", LLType::I64), ("running", LLType::I1)]
+            .into_iter()
+            .enumerate()
+        {
+            process.fields.push(name.to_string());
+            process.field_map.insert(name.to_string(), (idx, ty));
+        }
+        self.struct_layouts
+            .entry("Process".to_string())
+            .or_insert(process);
+
+        // `process.exec` / `child.wait()` -> Output (stdlib/process.tl)
+        let mut output = StructLayout {
+            fields: Vec::new(),
+            field_map: HashMap::new(),
+            field_kinds: HashMap::new(),
+            llvm_name: "%struct.Output".to_string(),
+        };
+        for (idx, (name, ty)) in [
+            ("stdout", LLType::I8Ptr),
+            ("stderr", LLType::I8Ptr),
+            ("exit_code", LLType::I64),
+            ("success", LLType::I1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            output.fields.push(name.to_string());
+            output.field_map.insert(name.to_string(), (idx, ty));
+        }
+        self.struct_layouts
+            .entry("Output".to_string())
+            .or_insert(output);
 
         // `FileCopy.copy_metadata` -> CopyResult (stdlib/transfer.tl:503)
         let mut copy_result = StructLayout {
@@ -2233,11 +2277,17 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i32 @tallow_process_exec(ptr, ptr, i64, ptr)\n");
         ir.push_str("declare void @tallow_no_match(i32, i32)\n");
         ir.push_str("declare i32 @tallow_process_execv(ptr, ptr, i64, ptr)\n");
+        ir.push_str("declare i64 @tallow_process_spawn(ptr, ptr, i64)\n");
+        ir.push_str("declare i64 @tallow_process_spawnv(ptr, ptr, i64)\n");
+        ir.push_str("declare i32 @tallow_process_wait(i64, ptr)\n");
+        ir.push_str("declare i32 @tallow_process_kill(i64)\n");
+        ir.push_str("declare i32 @tallow_process_is_running(i64)\n");
         ir.push_str("declare i32 @tallow_fs_append_file(ptr, ptr)\n");
         ir.push_str("declare i32 @tallow_fs_copy_range(ptr, ptr, i64, i64)\n");
         ir.push_str("declare i32 @tallow_fs_set_mtime(ptr, i64)\n");
         ir.push_str("declare i32 @tallow_fs_chmod(ptr, i64)\n");
         ir.push_str("declare i32 @tallow_fs_link(ptr, ptr)\n");
+        ir.push_str("declare ptr @tallow_fs_cdc_offsets(ptr, i64, i64, i64)\n");
         ir.push_str("declare i32 @tallow_fs_remove_dir_all(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_read_lines(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_list_dir(ptr)\n");
@@ -6357,12 +6407,10 @@ void tallow_async_runtime_shutdown(void) {
                         }
                     }
                 }
-                // `let data = fs.read_bytes(p)?` binds Bytes (see
-                // infer_kind Try arm); record it so hash_bytes/.len
-                // route to the Bytes arms.
-                if self.infer_kind(value).as_deref() == Some("Bytes") {
-                    self.browser_variables
-                        .insert(name.clone(), "Bytes".to_string());
+                // `let x = fs.read_bytes(p)?` / cdc_offsets binds its
+                // declared kind (Bytes / I64Array) via infer_kind.
+                if let Some(kind) = self.infer_kind(value) {
+                    self.apply_binding_kind(name, &kind);
                 }
 
                 // Track the element struct of an array binding: `xs[0].field`
@@ -8073,7 +8121,17 @@ void tallow_async_runtime_shutdown(void) {
                 }
 
                 // 3/4. .len — differentiate array vs string vs Bytes
-                if field == "len" && obj.ty == LLType::I8Ptr {
+                if field == "len"
+                    && (obj.ty == LLType::I8Ptr || self.expr_is_native_array(object))
+                {
+                    // Result payloads arrive as i64 pointer-as-int.
+                    let obj = if obj.ty == LLType::I64 {
+                        let p = self.fresh_reg();
+                        self.emit_line(&format!("{p} = inttoptr i64 {} to ptr", obj.reg));
+                        LLValue::new(p, LLType::I8Ptr)
+                    } else {
+                        obj
+                    };
                     // A map receiver: the payload is a length-prefixed composite
                     // whose slot 0 is the entry COUNT, so the array read below is
                     // the right one — the bug was that a map was never recognised
@@ -8646,7 +8704,11 @@ void tallow_async_runtime_shutdown(void) {
                     // place — a store that silently did not store.
                     let val = self.emit_expr(value)?;
                     let obj = self.emit_expr(object)?;
-                    let obj = if obj.ty == LLType::ResultPtr {
+                let obj = if obj.ty == LLType::I64 && self.expr_is_native_array(object) {
+                    let p = self.fresh_reg();
+                    self.emit_line(&format!("{p} = inttoptr i64 {} to ptr", obj.reg));
+                    LLValue::new(p, LLType::I8Ptr)
+                } else if obj.ty == LLType::ResultPtr {
                         self.unwrap_result_receiver(obj)
                     } else {
                         obj
@@ -9206,7 +9268,11 @@ void tallow_async_runtime_shutdown(void) {
                 // (interp.rs:3058: `page.query_selector_all("a")[0]` works
                 // interpreted). Without this a wrapped handle-array Result would
                 // be indexed as if the struct were the array.
-                let obj = if obj.ty == LLType::ResultPtr {
+                let obj = if obj.ty == LLType::I64 && self.expr_is_native_array(object) {
+                    let p = self.fresh_reg();
+                    self.emit_line(&format!("{p} = inttoptr i64 {} to ptr", obj.reg));
+                    LLValue::new(p, LLType::I8Ptr)
+                } else if obj.ty == LLType::ResultPtr {
                     self.unwrap_result_receiver(obj)
                 } else {
                     obj
@@ -11251,6 +11317,92 @@ void tallow_async_runtime_shutdown(void) {
             let result = self.fresh_reg();
             self.emit_line(&format!("{result} = call ptr {callee}(ptr {as_ptr})"));
             return Ok(LLValue::new(result, LLType::I8Ptr));
+        }
+
+        // Process handle methods (process.spawn native lowering).
+        if matches!(method, "wait" | "kill" | "is_running")
+            && matches!(
+                self.infer_kind(object).as_deref(),
+                Some("Process") | Some("ChildProcess")
+            )
+        {
+            let recv = self.emit_expr(object)?;
+            let layout = self
+                .struct_layouts
+                .get("Process")
+                .cloned()
+                .ok_or_else(|| "Process layout missing".to_string())?;
+            let (pid_idx, pid_ty) = layout
+                .field_map
+                .get("pid")
+                .cloned()
+                .ok_or_else(|| "Process.pid missing".to_string())?;
+            let gep = self.fresh_reg();
+            self.emit_line(&format!(
+                "{gep} = getelementptr inbounds {}, ptr {}, i32 0, i32 {pid_idx}",
+                layout.llvm_name, recv.reg
+            ));
+            let pid_raw = self.fresh_reg();
+            self.emit_line(&format!("{pid_raw} = load {}, ptr {gep}", pid_ty.to_ir()));
+            let pid = if pid_ty == LLType::I64 {
+                pid_raw
+            } else {
+                let ext = self.fresh_reg();
+                self.emit_line(&format!("{ext} = sext {} {pid_raw} to i64", pid_ty.to_ir()));
+                ext
+            };
+            match method {
+                "kill" => {
+                    let reg = self.fresh_reg();
+                    self.emit_line(&format!("{reg} = call i32 @tallow_process_kill(i64 {pid})"));
+                    let ok = self.fresh_reg();
+                    self.emit_line(&format!("{ok} = icmp eq i32 {reg}, 0"));
+                    return Ok(LLValue::new(ok, LLType::I1));
+                }
+                "is_running" => {
+                    let reg = self.fresh_reg();
+                    self.emit_line(&format!(
+                        "{reg} = call i32 @tallow_process_is_running(i64 {pid})"
+                    ));
+                    let running = self.fresh_reg();
+                    self.emit_line(&format!("{running} = icmp eq i32 {reg}, 1"));
+                    return Ok(LLValue::new(running, LLType::I1));
+                }
+                _ => {
+                    let out = self.fresh_reg();
+                    self.emit_line(&format!("{out} = call ptr @malloc(i64 32)"));
+                    let status = self.fresh_reg();
+                    self.emit_line(&format!(
+                        "{status} = call i32 @tallow_process_wait(i64 {pid}, ptr {out})"
+                    ));
+                    let mut load = |cg: &mut Self, offset: usize, ty: &LLType| {
+                        let gep = cg.fresh_reg();
+                        cg.emit_line(&format!(
+                            "{gep} = getelementptr inbounds i8, ptr {out}, i64 {offset}"
+                        ));
+                        let reg = cg.fresh_reg();
+                        cg.emit_line(&format!("{reg} = load {}, ptr {gep}", ty.to_ir()));
+                        LLValue::new(reg, ty.clone())
+                    };
+                    let stdout = load(self, 0, &LLType::I8Ptr);
+                    let stderr = load(self, 8, &LLType::I8Ptr);
+                    let exit64 = load(self, 16, &LLType::I64);
+                    let success32 = load(self, 24, &LLType::I32);
+                    let exit32 = self.fresh_reg();
+                    self.emit_line(&format!("{exit32} = trunc i64 {} to i32", exit64.reg));
+                    let success = self.fresh_reg();
+                    self.emit_line(&format!("{success} = icmp ne i32 {}, 0", success32.reg));
+                    return self.build_plain_struct(
+                        "Output",
+                        &[
+                            ("stdout", stdout.reg, LLType::I8Ptr),
+                            ("stderr", stderr.reg, LLType::I8Ptr),
+                            ("exit_code", exit64.reg.clone(), LLType::I64),
+                            ("success", success, LLType::I1),
+                        ],
+                    );
+                }
+            }
         }
 
         // Check for Browser.launch() static call
@@ -28268,8 +28420,128 @@ impl<'a> CodeGen<'a> {
                     &[
                         ("stdout", stdout.reg, LLType::I8Ptr),
                         ("stderr", stderr.reg, LLType::I8Ptr),
-                        ("exit_code", exit32, LLType::I32),
+                        ("exit_code", exit64.reg.clone(), LLType::I64),
                         ("success", success, LLType::I1),
+                    ],
+                )?))
+            }
+            "spawn" => {
+                // Native spawn (src/runtime/process_ffi.rs): same argv
+                // shapes as exec, returns the declared Process handle.
+                let cmd = self.emit_expr(&args[0].value)?;
+                let cmd_c = self.coerce_to_string(&cmd)?;
+                let pid = match args.get(1) {
+                    None => {
+                        let blob = self.intern_string("");
+                        let reg = self.fresh_reg();
+                        self.emit_line(&format!(
+                            "{reg} = call i64 @tallow_process_spawn(ptr {cmd_c}, ptr {blob}, i64 0)"
+                        ));
+                        reg
+                    }
+                    Some(arg) => match &arg.value.kind {
+                        ExprKind::Array(items)
+                            if items
+                                .iter()
+                                .all(|i| matches!(&i.kind, ExprKind::StringLit(_))) =>
+                        {
+                            let mut blob = String::new();
+                            for item in items {
+                                if let ExprKind::StringLit(s) = &item.kind {
+                                    blob.push_str(s);
+                                    blob.push('\0');
+                                }
+                            }
+                            let blob = self.intern_string(&blob);
+                            let n = items.len() as i64;
+                            let reg = self.fresh_reg();
+                            self.emit_line(&format!(
+                                "{reg} = call i64 @tallow_process_spawn(ptr {cmd_c}, ptr {blob}, i64 {n})"
+                            ));
+                            reg
+                        }
+                        ExprKind::Array(items) => {
+                            let n = items.len();
+                            let buf = self.fresh_reg();
+                            self.emit_line(&format!(
+                                "{buf} = call ptr @malloc(i64 {})",
+                                (n as i64) * 8
+                            ));
+                            for (i, item) in items.iter().enumerate() {
+                                let v = self.emit_expr(item)?;
+                                let sptr = self.coerce_to_string(&v)?;
+                                let slot = self.fresh_reg();
+                                self.emit_line(&format!(
+                                    "{slot} = getelementptr ptr, ptr {buf}, i64 {i}"
+                                ));
+                                self.emit_line(&format!("store ptr {sptr}, ptr {slot}"));
+                            }
+                            let reg = self.fresh_reg();
+                            self.emit_line(&format!(
+                                "{reg} = call i64 @tallow_process_spawnv(ptr {cmd_c}, ptr {buf}, i64 {n})"
+                            ));
+                            reg
+                        }
+                        _ => {
+                            let arr = self.emit_expr(&arg.value)?;
+                            let arr_c = self.coerce(&arr, &LLType::I8Ptr)?;
+                            let n64 = self.fresh_reg();
+                            self.emit_line(&format!("{n64} = load i64, ptr {arr_c}"));
+                            let sz = self.fresh_reg();
+                            self.emit_line(&format!("{sz} = mul i64 {n64}, 8"));
+                            let buf = self.fresh_reg();
+                            self.emit_line(&format!("{buf} = call ptr @malloc(i64 {sz})"));
+                            let idx = self.fresh_reg();
+                            self.emit_line(&format!("{idx} = alloca i64"));
+                            self.emit_line(&format!("store i64 0, ptr {idx}"));
+                            let cond = self.fresh_label("spawnargv.cond");
+                            let body = self.fresh_label("spawnargv.body");
+                            let done = self.fresh_label("spawnargv.done");
+                            self.emit_line(&format!("br label %{cond}"));
+                            self.body.push_str(&format!("{cond}:\n"));
+                            let i = self.fresh_reg();
+                            self.emit_line(&format!("{i} = load i64, ptr {idx}"));
+                            let cmp = self.fresh_reg();
+                            self.emit_line(&format!("{cmp} = icmp ult i64 {i}, {n64}"));
+                            self.emit_line(&format!("br i1 {cmp}, label %{body}, label %{done}"));
+                            self.body.push_str(&format!("{body}:\n"));
+                            let off = self.fresh_reg();
+                            self.emit_line(&format!("{off} = mul i64 {i}, 8"));
+                            let off2 = self.fresh_reg();
+                            self.emit_line(&format!("{off2} = add i64 {off}, 8"));
+                            let slotp = self.fresh_reg();
+                            self.emit_line(&format!(
+                                "{slotp} = getelementptr inbounds i8, ptr {arr_c}, i64 {off2}"
+                            ));
+                            let raw = self.fresh_reg();
+                            self.emit_line(&format!("{raw} = load i64, ptr {slotp}"));
+                            let el = self.fresh_reg();
+                            self.emit_line(&format!("{el} = inttoptr i64 {raw} to ptr"));
+                            let slot = self.fresh_reg();
+                            self.emit_line(&format!(
+                                "{slot} = getelementptr ptr, ptr {buf}, i64 {i}"
+                            ));
+                            self.emit_line(&format!("store ptr {el}, ptr {slot}"));
+                            let next = self.fresh_reg();
+                            self.emit_line(&format!("{next} = add i64 {i}, 1"));
+                            self.emit_line(&format!("store i64 {next}, ptr {idx}"));
+                            self.emit_line(&format!("br label %{cond}"));
+                            self.body.push_str(&format!("{done}:\n"));
+                            let reg = self.fresh_reg();
+                            self.emit_line(&format!(
+                                "{reg} = call i64 @tallow_process_spawnv(ptr {cmd_c}, ptr {buf}, i64 {n64})"
+                            ));
+                            reg
+                        }
+                    },
+                };
+                let pid32 = self.fresh_reg();
+                self.emit_line(&format!("{pid32} = trunc i64 {pid} to i32"));
+                Ok(Some(self.build_plain_struct(
+                    "Process",
+                    &[
+                        ("pid", pid, LLType::I64),
+                        ("running", "true".to_string(), LLType::I1),
                     ],
                 )?))
             }
@@ -29678,6 +29950,7 @@ impl<'a> CodeGen<'a> {
             "set_mtime" => Ok(Some(self.emit_fs_set_mtime(args)?)),
             "chmod" => Ok(Some(self.emit_fs_chmod(args)?)),
             "link" => Ok(Some(self.emit_fs_link(args)?)),
+            "cdc_offsets" => Ok(Some(self.emit_fs_cdc_offsets(args)?)),
             "remove_dir_all" => Ok(Some(self.emit_fs_remove_dir_all(args)?)),
             "read_lines" => Ok(Some(self.emit_fs_read_lines(args)?)),
             "list_dir" | "readdir" => Ok(Some(self.emit_fs_list_dir(args)?)),
@@ -30369,6 +30642,36 @@ impl<'a> CodeGen<'a> {
         self.body.push_str(&format!("{ok_b}:\n"));
         // Declared Result<Bytes>: wrap, or the caller ? reads the base64
         // text as a result struct and extracts garbage downstream.
+        self.wrap_ok_value(&LLValue::new(reg, LLType::I8Ptr))
+    }
+
+    /// `fs.cdc_offsets(path, min, avg, max)` -> Result<[]i64>.
+    fn emit_fs_cdc_offsets(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
+        if args.len() < 4 {
+            return Err("fs.cdc_offsets requires (path, min, avg, max)".into());
+        }
+        let path_val = self.emit_expr(&args[0].value)?;
+        let path = self.coerce_to_string(&path_val)?;
+        let mut nums = Vec::new();
+        for arg in &args[1..4] {
+            let v = self.emit_expr(&arg.value)?;
+            nums.push(self.coerce_to_i64(&v)?);
+        }
+        let reg = self.fresh_reg();
+        self.emit_line(&format!(
+            "{reg} = call ptr @tallow_fs_cdc_offsets(ptr {path}, i64 {}, i64 {}, i64 {})",
+            nums[0], nums[1], nums[2]
+        ));
+        let is_null = self.fresh_reg();
+        self.emit_line(&format!("{is_null} = icmp eq ptr {reg}, null"));
+        let ok_b = self.fresh_label("cdcoffsetsok");
+        let fail_b = self.fresh_label("cdcoffsetsfail");
+        self.emit_line(&format!("br i1 {is_null}, label %{fail_b}, label %{ok_b}"));
+        self.body.push_str(&format!("{fail_b}:\n"));
+        let err_reg = self.fresh_reg();
+        self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
+        self.emit_fatal_exit1("fs.cdc_offsets: ", &err_reg);
+        self.body.push_str(&format!("{ok_b}:\n"));
         self.wrap_ok_value(&LLValue::new(reg, LLType::I8Ptr))
     }
 

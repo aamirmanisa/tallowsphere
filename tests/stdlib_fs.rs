@@ -347,3 +347,40 @@ fn test_fs_stat_missing_is_err_not_abort() {
     }"#;
     assert_eq!(run_output(source), vec!["err"]);
 }
+
+#[test]
+fn test_fs_cdc_offsets_insert_stability() {
+    let dir = test_dir("cdc");
+    let a = dir.join("a.bin");
+    let b = dir.join("b.bin");
+    // Deterministic pseudo-random 512 KiB.
+    let mut data = Vec::with_capacity(512 * 1024);
+    let mut x = 0x1234_5678_9abc_def0u64;
+    while data.len() < 512 * 1024 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        data.extend_from_slice(&x.to_le_bytes());
+    }
+    std::fs::write(&a, &data).unwrap();
+    let mut shifted = b"INSERTED".to_vec();
+    shifted.extend_from_slice(&data);
+    std::fs::write(&b, &shifted).unwrap();
+    let a_str = a.to_string_lossy().replace('\\', "/");
+    let b_str = b.to_string_lossy().replace('\\', "/");
+    let source = format!(
+        r#"fn main() {{
+            let oa = fs.cdc_offsets("{a_str}", 4096, 16384, 65536)?
+            let ob = fs.cdc_offsets("{b_str}", 4096, 16384, 65536)?
+            print(oa.len.to_string())
+            print(ob.len.to_string())
+            print(oa[oa.len - 1].to_string())
+        }}"#
+    );
+    let output = run_output(&source);
+    let na: i64 = output[0].parse().unwrap();
+    let nb: i64 = output[1].parse().unwrap();
+    assert!(na > 8 && (na - nb).abs() <= 2, "chunk counts {na} vs {nb}");
+    assert_eq!(output[2], (512 * 1024).to_string());
+    cleanup(&dir);
+}
