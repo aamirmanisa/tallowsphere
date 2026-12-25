@@ -80,6 +80,7 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "append_file" => Some(do_append_file(args)),
         "copy_range" => Some(do_copy_range(args)),
         "set_mtime" => Some(do_set_mtime(args)),
+        "chmod" => Some(do_chmod(args)),
         "remove_dir_all" => Some(do_remove_dir_all(args)),
         "read_lines" => Some(do_read_lines(args)),
 
@@ -359,6 +360,32 @@ fn do_set_mtime(args: Vec<Value>) -> StdlibResult {
     let times = std::fs::FileTimes::new().set_modified(t);
     f.set_times(times)
         .map_err(|e| format!("fs.set_mtime: cannot set mtime on '{path}': {e}"))?;
+    Ok(Value::Nil)
+}
+
+/// `fs.chmod(path, mode)` — set a file's permission bits (Unix mode, e.g.
+/// 0o600 = 384). Copy tools that write bytes through `write_bytes` or
+/// `copy_range` cannot otherwise restore the source's mode: there was no
+/// primitive for it, so a verified copy could silently widen permissions.
+fn do_chmod(args: Vec<Value>) -> StdlibResult {
+    let (path, mode) = match (args.first(), args.get(1)) {
+        (Some(Value::String(p)), Some(Value::Int(m))) => (p.clone(), *m),
+        _ => return Err("fs.chmod: expected (path, mode)".into()),
+    };
+    if !(0..=0o7777).contains(&mode) {
+        return Err(format!("fs.chmod: mode {mode} out of range 0..=0o7777"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode as u32))
+            .map_err(|e| format!("fs.chmod: cannot chmod '{path}': {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = &path;
+        return Err("fs.chmod: not supported on this platform".into());
+    }
     Ok(Value::Nil)
 }
 

@@ -2233,6 +2233,7 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i32 @tallow_fs_append_file(ptr, ptr)\n");
         ir.push_str("declare i32 @tallow_fs_copy_range(ptr, ptr, i64, i64)\n");
         ir.push_str("declare i32 @tallow_fs_set_mtime(ptr, i64)\n");
+        ir.push_str("declare i32 @tallow_fs_chmod(ptr, i64)\n");
         ir.push_str("declare i32 @tallow_fs_remove_dir_all(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_read_lines(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_list_dir(ptr)\n");
@@ -29661,6 +29662,7 @@ impl<'a> CodeGen<'a> {
             "append_file" => Ok(Some(self.emit_fs_append_file(args)?)),
             "copy_range" => Ok(Some(self.emit_fs_copy_range(args)?)),
             "set_mtime" => Ok(Some(self.emit_fs_set_mtime(args)?)),
+            "chmod" => Ok(Some(self.emit_fs_chmod(args)?)),
             "remove_dir_all" => Ok(Some(self.emit_fs_remove_dir_all(args)?)),
             "read_lines" => Ok(Some(self.emit_fs_read_lines(args)?)),
             "list_dir" | "readdir" => Ok(Some(self.emit_fs_list_dir(args)?)),
@@ -30120,6 +30122,22 @@ impl<'a> CodeGen<'a> {
             "{rc} = call i32 @tallow_fs_set_mtime(ptr {path}, i64 {secs})"
         ));
         Ok(self.emit_fs_check_rc(&rc, "fs.set_mtime: "))
+    }
+
+    /// `fs.chmod(path, mode)` -> Nil, via `tallow_fs_chmod`.
+    fn emit_fs_chmod(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
+        if args.len() < 2 {
+            return Err("fs.chmod requires (path, mode)".into());
+        }
+        let path_val = self.emit_expr(&args[0].value)?;
+        let path = self.coerce_to_string(&path_val)?;
+        let mode_val = self.emit_expr(&args[1].value)?;
+        let mode = self.coerce_to_i64(&mode_val)?;
+        let rc = self.fresh_reg();
+        self.emit_line(&format!(
+            "{rc} = call i32 @tallow_fs_chmod(ptr {path}, i64 {mode})"
+        ));
+        Ok(self.emit_fs_check_rc(&rc, "fs.chmod: "))
     }
 
     /// `fs.copy_range(src, dst, offset, len)` -> Nil, via `tallow_fs_copy_range`.
