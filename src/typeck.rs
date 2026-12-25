@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::error::Diagnostics;
+use crate::error::{Diagnostic, Diagnostics};
 use crate::lexer::Span;
 
 // ── Type Representation ──────────────────────────────────────────────────────
@@ -4736,25 +4736,35 @@ impl<'a> TypeChecker<'a> {
             // Logical: both sides must be bool
             BinOp::And | BinOp::Or => {
                 if self.is_concrete_type(left) && *left != Type::Bool {
-                    self.diags.warning(
-                        "W0110",
-                        format!(
-                            "left operand of logical `{}` should be bool, got {}",
-                            self.binop_str(op),
-                            self.type_display(left)
+                    self.diags.push(
+                        Diagnostic::warning(
+                            "W0110",
+                            format!(
+                                "left operand of logical `{}` should be bool, got {}",
+                                self.binop_str(op),
+                                self.type_display(left)
+                            ),
+                            span,
+                        )
+                        .with_help(
+                            "logical `and`/`or` require boolean operands; compare explicitly (e.g. `x != 0`, `s != \"\"`) or convert with a predicate",
                         ),
-                        span,
                     );
                 }
                 if self.is_concrete_type(right) && *right != Type::Bool {
-                    self.diags.warning(
-                        "W0110",
-                        format!(
-                            "right operand of logical `{}` should be bool, got {}",
-                            self.binop_str(op),
-                            self.type_display(right)
+                    self.diags.push(
+                        Diagnostic::warning(
+                            "W0110",
+                            format!(
+                                "right operand of logical `{}` should be bool, got {}",
+                                self.binop_str(op),
+                                self.type_display(right)
+                            ),
+                            span,
+                        )
+                        .with_help(
+                            "logical `and`/`or` require boolean operands; compare explicitly (e.g. `x != 0`, `s != \"\"`) or convert with a predicate",
                         ),
-                        span,
                     );
                 }
             }
@@ -5071,13 +5081,16 @@ impl<'a> TypeChecker<'a> {
             return;
         }
         let missing_str: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-        self.diags.warning(
-            "W0120",
-            format!(
-                "match on `{what}` is not exhaustive -- missing variant(s): {}. Add a `_` catchall or handle all variants",
-                missing_str.join(", ")
-            ),
-            span,
+        self.diags.push(
+            Diagnostic::warning(
+                "W0120",
+                format!(
+                    "match on `{what}` is not exhaustive -- missing variant(s): {}",
+                    missing_str.join(", ")
+                ),
+                span,
+            )
+            .with_help("add match arms for the missing variant(s) or a `_` catchall arm"),
         );
     }
 
@@ -5096,10 +5109,13 @@ impl<'a> TypeChecker<'a> {
         if !looks_like_variants {
             return;
         }
-        self.diags.warning(
-            "W0121",
-            "match exhaustiveness cannot be checked: the scrutinee's type is unknown, so no variant list can be produced -- annotate the scrutinee's type or add a `_` arm",
-            span,
+        self.diags.push(
+            Diagnostic::warning(
+                "W0121",
+                "match exhaustiveness cannot be checked: the scrutinee's type is unknown, so no variant list can be produced",
+                span,
+            )
+            .with_help("annotate the scrutinee's type or add a `_` catchall arm"),
         );
     }
 
@@ -5140,25 +5156,31 @@ impl<'a> TypeChecker<'a> {
             }
             Pattern::Wildcard => {}
             Pattern::Literal(_) | Pattern::Variant { .. } => {
-                self.diags.error(
-                    "E0152",
-                    "a binding position takes a name, `_`, `(pattern, ...)` or `[pattern, ...]` \
-                     — a literal or variant pattern tests a value instead of binding it",
-                    span,
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0152",
+                        "a binding position takes a name, `_`, `(pattern, ...)` or `[pattern, ...]` \
+                         — a literal or variant pattern tests a value instead of binding it",
+                        span,
+                    )
+                    .with_help("use a `match` expression to test literals or enum variants, or bind a plain name / `_` here"),
                 );
             }
             Pattern::Tuple(elems) => match ty {
                 Type::Tuple(ts) => {
                     if ts.len() != elems.len() {
-                        self.diags.error(
-                            "E0152",
-                            format!(
-                                "destructuring mismatch: a {}-element tuple pattern cannot bind a \
-                                 {}-element tuple",
-                                elems.len(),
-                                ts.len()
-                            ),
-                            span,
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0152",
+                                format!(
+                                    "destructuring mismatch: a {}-element tuple pattern cannot bind a \
+                                     {}-element tuple",
+                                    elems.len(),
+                                    ts.len()
+                                ),
+                                span,
+                            )
+                            .with_help("match the number of elements in the tuple pattern (use `_` for unused slots)"),
                         );
                         for p in elems {
                             self.check_binding_pattern(p, &Type::Unknown, span, mutable, locals);
@@ -5182,28 +5204,34 @@ impl<'a> TypeChecker<'a> {
                 }
                 other => {
                     let what = self.type_display(other);
-                    self.diags.error(
-                        "E0152",
-                        format!(
-                            "destructuring mismatch: {what} is not a sequence, so a tuple pattern \
-                             cannot bind it"
-                        ),
-                        span,
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0152",
+                            format!(
+                                "destructuring mismatch: {what} is not a sequence, so a tuple pattern \
+                                 cannot bind it"
+                            ),
+                            span,
+                        )
+                        .with_help("bind the value to a single name or destructure a tuple/array expression"),
                     );
                 }
             },
             Pattern::Array { elems, rest } => match ty {
                 Type::Tuple(ts) => {
                     if ts.len() < elems.len() {
-                        self.diags.error(
-                            "E0152",
-                            format!(
-                                "destructuring mismatch: a pattern with {} fixed element(s) cannot \
-                                 bind a {}-element tuple",
-                                elems.len(),
-                                ts.len()
-                            ),
-                            span,
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0152",
+                                format!(
+                                    "destructuring mismatch: a pattern with {} fixed element(s) cannot \
+                                     bind a {}-element tuple",
+                                    elems.len(),
+                                    ts.len()
+                                ),
+                                span,
+                            )
+                            .with_help("remove extra fixed elements or match the tuple arity"),
                         );
                         for p in elems {
                             self.check_binding_pattern(p, &Type::Unknown, span, mutable, locals);
@@ -5253,13 +5281,16 @@ impl<'a> TypeChecker<'a> {
                 }
                 other => {
                     let what = self.type_display(other);
-                    self.diags.error(
-                        "E0152",
-                        format!(
-                            "destructuring mismatch: {what} is not a sequence, so an array pattern \
-                             cannot bind it"
-                        ),
-                        span,
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0152",
+                            format!(
+                                "destructuring mismatch: {what} is not a sequence, so an array pattern \
+                                 cannot bind it"
+                            ),
+                            span,
+                        )
+                        .with_help("bind the value to a single name or destructure an array/tuple expression"),
                     );
                 }
             },
@@ -5278,27 +5309,33 @@ impl<'a> TypeChecker<'a> {
         let n = items.len();
         match pattern {
             Pattern::Tuple(elems) if elems.len() != n => {
-                self.diags.error(
-                    "E0152",
-                    format!(
-                        "destructuring mismatch: a {}-element tuple pattern cannot bind a \
-                         {}-element sequence",
-                        elems.len(),
-                        n
-                    ),
-                    value.span,
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0152",
+                        format!(
+                            "destructuring mismatch: a {}-element tuple pattern cannot bind a \
+                             {}-element sequence",
+                            elems.len(),
+                            n
+                        ),
+                        value.span,
+                    )
+                    .with_help("match the pattern length to the sequence length or use an array pattern with a rest binding"),
                 );
             }
             Pattern::Array { elems, .. } if elems.len() > n => {
-                self.diags.error(
-                    "E0152",
-                    format!(
-                        "destructuring mismatch: a pattern with {} fixed element(s) cannot bind a \
-                         {}-element sequence",
-                        elems.len(),
-                        n
-                    ),
-                    value.span,
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0152",
+                        format!(
+                            "destructuring mismatch: a pattern with {} fixed element(s) cannot bind a \
+                             {}-element sequence",
+                            elems.len(),
+                            n
+                        ),
+                        value.span,
+                    )
+                    .with_help("remove extra fixed elements so the pattern has at most as many elements as the sequence"),
                 );
             }
             _ => {}

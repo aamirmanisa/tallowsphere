@@ -201,6 +201,146 @@ pub extern "C" fn tallow_math_lcm(a: i64, b: i64, out: *mut i64) -> i32 {
     write_i64_result(lcm_i64(a, b), out)
 }
 
+/// Allocate a native tallow array buffer `[count: i64][elem0: i64]…`.
+fn native_array(items: Vec<i64>) -> *mut std::ffi::c_void {
+    let mut slots: Vec<i64> = Vec::with_capacity(items.len() + 1);
+    slots.push(items.len() as i64);
+    slots.extend(items);
+    let boxed: Box<[i64]> = slots.into_boxed_slice();
+    Box::into_raw(boxed) as *mut std::ffi::c_void
+}
+
+/// `env.args()` -> native array of the program arguments (`argv[1..]`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_env_args() -> *mut std::ffi::c_void {
+    let slots: Vec<i64> = std::env::args()
+        .skip(1)
+        .map(|a| string_to_cstr(&a) as i64)
+        .collect();
+    native_array(slots)
+}
+
+/// `env.exe_path()` -> path of the running executable, or null on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_env_exe_path() -> *mut c_char {
+    match std::env::current_exe() {
+        Ok(p) => string_to_cstr(&p.to_string_lossy()),
+        Err(e) => {
+            set_last_error(e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Value tags written into a native map's trailing tags array.
+const TAG_INT: i64 = 0;
+const TAG_STR: i64 = 1;
+const TAG_FLOAT: i64 = 2;
+const TAG_BOOL: i64 = 3;
+const TAG_NIL: i64 = 4;
+const TAG_MAP: i64 = 5;
+const TAG_ARRAY: i64 = 6;
+
+/// Element-kind codes for native arrays (`[count][e0]…`).
+const ELEM_INT: i32 = 0;
+const ELEM_STR: i32 = 1;
+const ELEM_FLOAT: i32 = 2;
+const ELEM_BOOL: i32 = 3;
+
+fn display_to_cstring(s: String) -> *mut c_char {
+    let clean = if s.contains('\0') {
+        s.replace('\0', "")
+    } else {
+        s
+    };
+    CString::new(clean)
+        .map(|c| c.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+unsafe fn read_word(buf: *const i64, idx: usize) -> i64 {
+    unsafe { *buf.add(idx) }
+}
+
+unsafe fn read_cstr(payload: i64) -> String {
+    if payload == 0 {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(payload as *const c_char) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+unsafe fn render_tagged(tag: i64, payload: i64, keys_are_strings: i32) -> String {
+    match tag {
+        TAG_INT => payload.to_string(),
+        TAG_STR => format!("\"{}\"", unsafe { read_cstr(payload) }),
+        TAG_FLOAT => format!("{}", f64::from_bits(payload as u64)),
+        TAG_BOOL => if payload != 0 { "true" } else { "false" }.to_string(),
+        TAG_NIL => "nil".to_string(),
+        TAG_MAP => unsafe { render_map(payload as *const i64, keys_are_strings) },
+        TAG_ARRAY => unsafe { render_array(payload as *const i64, ELEM_INT) },
+        _ => format!("<tag:{tag}>"),
+    }
+}
+
+unsafe fn render_map(buf: *const i64, keys_are_strings: i32) -> String {
+    if buf.is_null() {
+        return "nil".to_string();
+    }
+    let count = unsafe { read_word(buf, 0) }.max(0) as usize;
+    let mut parts: Vec<String> = Vec::with_capacity(count);
+    for i in 0..count {
+        let k = unsafe { read_word(buf, 1 + 2 * i) };
+        let v = unsafe { read_word(buf, 2 + 2 * i) };
+        let tag = unsafe { read_word(buf, 1 + 2 * count + i) };
+        let key = if keys_are_strings != 0 {
+            format!("\"{}\"", unsafe { read_cstr(k) })
+        } else {
+            k.to_string()
+        };
+        let val = unsafe { render_tagged(tag, v, keys_are_strings) };
+        parts.push(format!("{key}: {val}"));
+    }
+    format!("{{{}}}", parts.join(", "))
+}
+
+unsafe fn render_array(buf: *const i64, elem_kind: i32) -> String {
+    if buf.is_null() {
+        return "nil".to_string();
+    }
+    let count = unsafe { read_word(buf, 0) }.max(0) as usize;
+    let mut parts: Vec<String> = Vec::with_capacity(count);
+    for i in 0..count {
+        let e = unsafe { read_word(buf, 1 + i) };
+        parts.push(match elem_kind {
+            ELEM_STR => format!("\"{}\"", unsafe { read_cstr(e) }),
+            ELEM_FLOAT => format!("{}", f64::from_bits(e as u64)),
+            ELEM_BOOL => if e != 0 { "true" } else { "false" }.to_string(),
+            _ => e.to_string(),
+        });
+    }
+    format!("[{}]", parts.join(", "))
+}
+
+/// `print(<map>)` -> the interpreter's `{…}` text.
+///
+/// # Safety
+/// `buf` must be null or a valid native tagged map buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_display_map(buf: *const i64, keys_are_strings: i32) -> *mut c_char {
+    display_to_cstring(unsafe { render_map(buf, keys_are_strings) })
+}
+
+/// `print(<array>)` -> the interpreter's `[…]` text.
+///
+/// # Safety
+/// `buf` must be null or a valid native array buffer matching `elem_kind`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_display_array(buf: *const i64, elem_kind: i32) -> *mut c_char {
+    display_to_cstring(unsafe { render_array(buf, elem_kind) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +368,28 @@ mod tests {
         assert_eq!(out, 36);
         assert_eq!(tallow_math_gcd(i64::MIN, 0, &mut out), 1);
         assert!(!tallow_last_error().is_null());
+    }
+
+    #[test]
+    fn env_args_and_exe_path_work() {
+        let arr = tallow_env_args();
+        assert!(!arr.is_null());
+        let exe = tallow_env_exe_path();
+        assert!(!exe.is_null());
+        unsafe { tallow_free_string(exe) };
+    }
+
+    #[test]
+    fn display_array_and_map_render() {
+        let arr_buf = [3_i64, 1, 2, 3];
+        let s = unsafe { tallow_display_array(arr_buf.as_ptr(), ELEM_INT) };
+        assert_eq!(unsafe { cstr_to_str(s) }, Some("[1, 2, 3]"));
+        unsafe { tallow_free_string(s) };
+
+        let k = CString::new("a").unwrap();
+        let map_buf = [1_i64, k.as_ptr() as i64, 7, TAG_INT];
+        let m = unsafe { tallow_display_map(map_buf.as_ptr(), 1) };
+        assert_eq!(unsafe { cstr_to_str(m) }, Some("{\"a\": 7}"));
+        unsafe { tallow_free_string(m) };
     }
 }
