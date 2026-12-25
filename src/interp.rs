@@ -9967,7 +9967,8 @@ impl Interpreter {
             | "QuicTransfer.send_file"
             | "QuicTransfer.receive"
             | "QuicTransfer.send_bytes"
-            | "QuicTransfer.status" => {
+            | "QuicTransfer.status"
+            | "QuicTransfer.fingerprint" => {
                 return call_quic_transfer_sentinel(name, positional);
             }
             // ── End Phase 59 sentinels ──
@@ -30109,6 +30110,7 @@ fn call_quic_transfer_sentinel(name: &str, positional: Vec<Value>) -> Result<Val
         "QuicTransfer.connect" => "quic_connect",
         "QuicTransfer.send_file" => "quic_send_file",
         "QuicTransfer.receive" => "quic_receive_file",
+        "QuicTransfer.fingerprint" => "quic_fingerprint",
         "QuicTransfer.send_bytes" => "quic_send_bytes",
         "QuicTransfer.status" => "quic_status",
         _ => {
