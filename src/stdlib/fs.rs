@@ -38,7 +38,29 @@ static WATCHERS: LazyLock<Mutex<HashMap<u64, WatcherEntry>>> =
 /// Functions already implemented inline in interp.rs (exists, is_file, is_dir,
 /// read, write, append, copy, mkdir, delete/remove, list_dir/readdir) return
 /// None to fall through. Only truly unimplemented functions return not_yet().
+/// Functions declared `-> Result<...>` in stdlib/fs.tl. Their errors
+/// must arrive as `Err` values a caller can match, not runtime errors
+/// that abort the program (a source vanishing mid-copy killed the run).
+const RESULT_FNS: &[&str] = &[
+    "read_bytes", "write_file", "write_bytes", "append_file", "copy_range",
+    "set_mtime", "chmod", "link", "create_file", "delete_file", "remove_dir",
+    "remove_dir_all", "rename", "file_size", "stat", "read_lines",
+    "temp_file", "temp_dir",
+];
+
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
+    let result = dispatch_inner(function, args)?;
+    if RESULT_FNS.contains(&function) {
+        Some(Ok(match result {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::String(e))),
+        }))
+    } else {
+        Some(result)
+    }
+}
+
+fn dispatch_inner(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
         // Implemented inline in interp.rs — fall through
         "exists" | "is_file" | "is_dir" | "read" | "write" | "append" | "copy" | "mkdir"
