@@ -181,9 +181,10 @@ pub unsafe extern "C" fn tallow_filecopy_copy_metadata(
     bytes
 }
 
-/// `fs.stat(path)` -> fills `out[0..5] = [size, is_file, is_dir, modified, created]`
-/// (epoch seconds; `created` falls back to `modified`, as the interpreter does)
-/// and returns 0, or -1 with `tallow_last_error` set.
+/// `fs.stat(path)` -> fills `out[0..8] = [size, is_file, is_dir, modified, created, mode, ino, nlink]`
+/// (epoch seconds; `created` falls back to `modified`, as the interpreter does;
+/// `mode`/`ino`/`nlink` default to `0`/`0`/`1` on non-Unix) and returns 0, or
+/// -1 with `tallow_last_error` set.
 ///
 /// Slots rather than a struct pointer: the layout of `%struct.FileInfo` is the
 /// code generator's business, so it allocates and fills the struct itself from
@@ -198,6 +199,10 @@ pub unsafe extern "C" fn tallow_filecopy_copy_metadata(
 /// not be written by anyone else, for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tallow_fs_stat(path: *const c_char, out: *mut i64) -> i32 {
+    if out.is_null() {
+        set_last_error("null output buffer passed to tallow_fs_stat".to_string());
+        return -1;
+    }
     let Some(path) = (unsafe { cstr_to_str(path) }) else {
         set_last_error("expected string path argument".to_string());
         return -1;

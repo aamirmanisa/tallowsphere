@@ -104,48 +104,21 @@ impl<'a> MpcPass<'a> {
             let mut parties: Option<i128> = None;
             let mut threshold: Option<i128> = None;
 
+            // Validate positional args with the same rules as named args.
+            let mut parties_span = ann.span;
+            let mut threshold_span = ann.span;
             for arg in &ann.args {
                 match arg.name.as_str() {
                     "parties" => {
                         if let ExprKind::IntLit(n) = &arg.value.kind {
                             parties = Some(*n);
-                            if *n < 2 {
-                                self.diags.error(
-                                    "E1800",
-                                    format!(
-                                        "@mpc annotation on '{}' requires parties >= 2, got {}",
-                                        f.name, n
-                                    ),
-                                    arg.value.span,
-                                );
-                            }
+                            parties_span = arg.value.span;
                         }
                     }
                     "threshold" => {
                         if let ExprKind::IntLit(n) = &arg.value.kind {
                             threshold = Some(*n);
-                            if *n < 1 {
-                                self.diags.error(
-                                    "E1800",
-                                    format!(
-                                        "@mpc annotation on '{}' requires threshold >= 1, got {}",
-                                        f.name, n
-                                    ),
-                                    arg.value.span,
-                                );
-                            }
-                            // W1800: threshold == 1 offers no security
-                            if *n == 1 {
-                                self.diags.warning(
-                                    "W1800",
-                                    format!(
-                                        "@mpc annotation on '{}' has threshold: 1 \
-                                         -- this offers no security benefit (any single party can reconstruct)",
-                                        f.name
-                                    ),
-                                    arg.value.span,
-                                );
-                            }
+                            threshold_span = arg.value.span;
                         }
                     }
                     "protocol" => {
@@ -182,12 +155,49 @@ impl<'a> MpcPass<'a> {
                         if let ExprKind::IntLit(n) = &arg.value.kind {
                             if parties.is_none() {
                                 parties = Some(*n);
+                                parties_span = arg.value.span;
                             } else if threshold.is_none() {
                                 threshold = Some(*n);
+                                threshold_span = arg.value.span;
                             }
                         }
                     }
                     _ => {}
+                }
+            }
+
+            if let Some(p) = parties {
+                if p < 2 {
+                    self.diags.error(
+                        "E1800",
+                        format!(
+                            "@mpc annotation on '{}' requires parties >= 2, got {}",
+                            f.name, p
+                        ),
+                        parties_span,
+                    );
+                }
+            }
+            if let Some(t) = threshold {
+                if t < 1 {
+                    self.diags.error(
+                        "E1800",
+                        format!(
+                            "@mpc annotation on '{}' requires threshold >= 1, got {}",
+                            f.name, t
+                        ),
+                        threshold_span,
+                    );
+                } else if t == 1 {
+                    self.diags.warning(
+                        "W1800",
+                        format!(
+                            "@mpc annotation on '{}' has threshold: 1 \
+                             -- this offers no security benefit (any single party can reconstruct)",
+                            f.name
+                        ),
+                        threshold_span,
+                    );
                 }
             }
 
@@ -224,7 +234,9 @@ impl<'a> MpcPass<'a> {
             StmtKind::Expr { expr } => {
                 self.walk_expr_purity(expr, fn_name);
             }
-            StmtKind::Return(Some(expr)) => {
+            StmtKind::Return(Some(expr))
+            | StmtKind::Bail(expr)
+            | StmtKind::Break { value: Some(expr), .. } => {
                 self.walk_expr_purity(expr, fn_name);
             }
             StmtKind::While { condition, body, .. } => {
@@ -233,8 +245,19 @@ impl<'a> MpcPass<'a> {
                     self.check_stmt_purity(s, fn_name);
                 }
             }
+            StmtKind::WhileLet { expr, body, .. } => {
+                self.walk_expr_purity(expr, fn_name);
+                for s in &body.stmts {
+                    self.check_stmt_purity(s, fn_name);
+                }
+            }
             StmtKind::For { iter, body, .. } => {
                 self.walk_expr_purity(iter, fn_name);
+                for s in &body.stmts {
+                    self.check_stmt_purity(s, fn_name);
+                }
+            }
+            StmtKind::Loop { body, .. } | StmtKind::Defer { body } => {
                 for s in &body.stmts {
                     self.check_stmt_purity(s, fn_name);
                 }

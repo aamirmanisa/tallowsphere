@@ -132,6 +132,20 @@ impl<'a> PecPass<'a> {
                     self.check_stmt(s);
                 }
             }
+            StmtKind::WhileLet { expr, body, .. } => {
+                self.check_expr(expr);
+                for s in &body.stmts {
+                    self.check_stmt(s);
+                }
+            }
+            StmtKind::Loop { body, .. } | StmtKind::Defer { body } => {
+                for s in &body.stmts {
+                    self.check_stmt(s);
+                }
+            }
+            StmtKind::Bail(expr) | StmtKind::Break { value: Some(expr), .. } => {
+                self.check_expr(expr);
+            }
             _ => {}
         }
     }

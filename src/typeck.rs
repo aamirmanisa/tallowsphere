@@ -2780,7 +2780,7 @@ impl<'a> TypeChecker<'a> {
         let Some(idx) = self.break_target(label) else {
             let msg = match label {
                 Some(l) => format!(
-                    "`break '{l}` targets a label that is not in scope here -- no enclosing `loop`, `for` or `while` is labeled '{l}"
+                    "`break '{l}` targets a label that is not in scope here -- no enclosing `loop`, `for` or `while` is labeled '{l}'"
                 ),
                 None => "`break` outside of a loop".to_string(),
             };
@@ -2835,7 +2835,7 @@ impl<'a> TypeChecker<'a> {
         if self.break_target(label).is_none() {
             let msg = match label {
                 Some(l) => format!(
-                    "`continue '{l}` targets a label that is not in scope here -- no enclosing `loop`, `for` or `while` is labeled '{l}"
+                    "`continue '{l}` targets a label that is not in scope here -- no enclosing `loop`, `for` or `while` is labeled '{l}'"
                 ),
                 None => "`continue` outside of a loop".to_string(),
             };
@@ -5411,8 +5411,7 @@ impl<'a> TypeChecker<'a> {
             None => self.diags.error(
                 "E0625",
                 format!(
-                    "no method `{method}` on `Array` — the interpreter implements no array \
-                     method with that name (the registry is `src/array_methods.rs`)"
+                    "no method `{method}` on `Array` — no array method with that name is implemented"
                 ),
                 span,
             ),

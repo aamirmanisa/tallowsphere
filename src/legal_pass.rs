@@ -309,11 +309,15 @@ impl<'a> LegalPass<'a> {
 
         // ── Rule 7: Functions returning private types need personal_data ─
         if returns_private && info.personal_data != Some(true) {
+            let declared = match info.personal_data {
+                Some(false) => "declares personal_data: false",
+                _ => "does not declare personal_data: true",
+            };
             self.diags.push(
                 Diagnostic::error(
                     "E0106",
                     format!(
-                        "function `{}` returns privacy-sensitive types but @legal declares personal_data: false",
+                        "function `{}` returns privacy-sensitive types but @legal {declared}",
                         f.name
                     ),
                     info.span,

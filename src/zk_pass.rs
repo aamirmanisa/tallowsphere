@@ -178,8 +178,33 @@ impl<'a> ZkPass<'a> {
             StmtKind::Expr { expr } => {
                 self.walk_expr_purity(expr, fn_name, zk_fns);
             }
-            StmtKind::Return(Some(expr)) => {
+            StmtKind::Return(Some(expr))
+            | StmtKind::Bail(expr)
+            | StmtKind::Break { value: Some(expr), .. } => {
                 self.walk_expr_purity(expr, fn_name, zk_fns);
+            }
+            StmtKind::For { iter, body, .. } => {
+                self.walk_expr_purity(iter, fn_name, zk_fns);
+                for s in &body.stmts {
+                    self.check_stmt_purity(s, fn_name, zk_fns);
+                }
+            }
+            StmtKind::While { condition, body, .. } => {
+                self.walk_expr_purity(condition, fn_name, zk_fns);
+                for s in &body.stmts {
+                    self.check_stmt_purity(s, fn_name, zk_fns);
+                }
+            }
+            StmtKind::WhileLet { expr, body, .. } => {
+                self.walk_expr_purity(expr, fn_name, zk_fns);
+                for s in &body.stmts {
+                    self.check_stmt_purity(s, fn_name, zk_fns);
+                }
+            }
+            StmtKind::Loop { body, .. } | StmtKind::Defer { body } => {
+                for s in &body.stmts {
+                    self.check_stmt_purity(s, fn_name, zk_fns);
+                }
             }
             // Assignments are handled via Expr { expr } containing ExprKind::Assign
             _ => {}
