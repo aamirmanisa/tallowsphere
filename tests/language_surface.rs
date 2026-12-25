@@ -526,8 +526,8 @@ fn stdlib_counts_and_routing() {
     // when it was written and drifted as names were declared; the gate's rule is
     // unchanged — a name is declared only with an executable or explicitly
     // refusing path behind it, and the count is a measurement, not a target.
-    // 1226: synced with Tallow-Language spec/generated.json (93 modules, 1226 fns).
-    assert_eq!(fns, 1226, "stdlib function declarations");
+    // 1227: 1226 + fs.chmod (PR #76, 295aada).
+    assert_eq!(fns, 1227, "stdlib function declarations");
 
     // Routing: every module answers the dispatcher. A bogus function name is
     // used so nothing executes — `None` for the unknown name and `Some` are both
