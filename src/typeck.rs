@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::error::Diagnostics;
+use crate::error::{Diagnostic, Diagnostics};
 use crate::lexer::Span;
 
 // ── Type Representation ──────────────────────────────────────────────────────
@@ -4454,12 +4454,13 @@ impl<'a> TypeChecker<'a> {
                 if let ExprKind::Ident(name) = &target.kind {
                     if let Some(var_info) = locals.get(name) {
                         if !var_info.mutable {
-                            self.diags.error(
-                                "E0105",
-                                format!(
-                                    "cannot assign to immutable variable `{name}` -- use `var` instead of `let`"
-                                ),
-                                expr.span,
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0105",
+                                    format!("cannot assign to immutable variable `{name}`"),
+                                    expr.span,
+                                )
+                                .with_help(format!("declare `{name}` with `var` instead of `let`")),
                             );
                         }
                     }
@@ -4492,21 +4493,39 @@ impl<'a> TypeChecker<'a> {
                             Some((_, declared)) => {
                                 self.check_capability_slot(declared, &field.value, locals, "store");
                             }
-                            None => self.diags.error(
-                                "E0106",
-                                format!("struct `{name}` has no field `{}`", field.name),
-                                field.span,
-                            ),
+                            None => {
+                                let avail = sinfo_fields
+                                    .iter()
+                                    .map(|(f, _)| f.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let help = if avail.is_empty() {
+                                    format!("struct `{name}` declares no fields")
+                                } else {
+                                    format!("available fields on `{name}`: {avail}")
+                                };
+                                self.diags.push(
+                                    crate::error::Diagnostic::error(
+                                        "E0106",
+                                        format!("struct `{name}` has no field `{}`", field.name),
+                                        field.span,
+                                    )
+                                    .with_help(help),
+                                );
+                            }
                         }
                     }
                 } else {
                     // P1: an undeclared struct name used to typecheck silently —
                     // the interpreter then built a Map while native codegen
                     // produced a null pointer (silent divergence). Fail loud.
-                    self.diags.error(
-                        "E0115",
-                        format!("unknown struct `{name}` in struct literal"),
-                        expr.span,
+                    self.diags.push(
+                        crate::error::Diagnostic::error(
+                            "E0115",
+                            format!("unknown struct `{name}` in struct literal"),
+                            expr.span,
+                        )
+                        .with_help(format!("declare `struct {name} {{ ... }}` or import it before constructing it")),
                     );
                 }
             }
@@ -4519,16 +4538,22 @@ impl<'a> TypeChecker<'a> {
                         // Check privacy: interpolating a secret type is forbidden
                         let part_ty = self.infer_expr_type(e, locals);
                         if part_ty.is_secret() {
-                            self.diags.error(
-                                "E0202",
-                                "cannot interpolate secret type into string -- secret values must never appear in strings",
-                                e.span,
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0202",
+                                    "cannot interpolate secret type into string -- secret values must never appear in strings",
+                                    e.span,
+                                )
+                                .with_help("remove the secret value from the format string; log a non-sensitive identifier instead"),
                             );
                         } else if part_ty.is_private() {
-                            self.diags.error(
-                                "E0203",
-                                "cannot interpolate private type into string without .redact() or .hash()",
-                                e.span,
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0203",
+                                    "cannot interpolate private type into string",
+                                    e.span,
+                                )
+                                .with_help("call `.redact()` or `.hash()` before interpolating a `private` value"),
                             );
                         }
                     }
@@ -4645,35 +4670,59 @@ impl<'a> TypeChecker<'a> {
                     // Only error if we have concrete types that are clearly wrong
                     if self.is_concrete_type(left) && self.is_concrete_type(right) {
                         if !left_num && !right_num {
-                            self.diags.error(
-                                "E0110",
-                                format!(
-                                    "binary `{}` requires numeric operands, got {} and {}",
-                                    self.binop_str(op),
-                                    self.type_display(left),
-                                    self.type_display(right),
-                                ),
-                                span,
+                            let help = if self.type_display(left) == "String" || self.type_display(right) == "String" {
+                                "for string concatenation, use interpolation such as `\"{a}{b}\"`"
+                            } else {
+                                "convert both operands to `int` or `float` before applying this operator"
+                            };
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0110",
+                                    format!(
+                                        "binary `{}` requires numeric operands, got {} and {}",
+                                        self.binop_str(op),
+                                        self.type_display(left),
+                                        self.type_display(right),
+                                    ),
+                                    span,
+                                )
+                                .with_help(help),
                             );
                         } else if !left_num {
-                            self.diags.error(
-                                "E0110",
-                                format!(
-                                    "left operand of `{}` must be numeric, got {}",
-                                    self.binop_str(op),
-                                    self.type_display(left),
-                                ),
-                                span,
+                            let help = if self.type_display(left) == "String" {
+                                "for string concatenation, use interpolation such as `\"{a}{b}\"`"
+                            } else {
+                                "convert the left operand to `int` or `float`"
+                            };
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0110",
+                                    format!(
+                                        "left operand of `{}` must be numeric, got {}",
+                                        self.binop_str(op),
+                                        self.type_display(left),
+                                    ),
+                                    span,
+                                )
+                                .with_help(help),
                             );
                         } else {
-                            self.diags.error(
-                                "E0110",
-                                format!(
-                                    "right operand of `{}` must be numeric, got {}",
-                                    self.binop_str(op),
-                                    self.type_display(right),
-                                ),
-                                span,
+                            let help = if self.type_display(right) == "String" {
+                                "for string concatenation, use interpolation such as `\"{a}{b}\"`"
+                            } else {
+                                "convert the right operand to `int` or `float`"
+                            };
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0110",
+                                    format!(
+                                        "right operand of `{}` must be numeric, got {}",
+                                        self.binop_str(op),
+                                        self.type_display(right),
+                                    ),
+                                    span,
+                                )
+                                .with_help(help),
                             );
                         }
                     }
@@ -4687,25 +4736,35 @@ impl<'a> TypeChecker<'a> {
             // Logical: both sides must be bool
             BinOp::And | BinOp::Or => {
                 if self.is_concrete_type(left) && *left != Type::Bool {
-                    self.diags.warning(
-                        "W0110",
-                        format!(
-                            "left operand of logical `{}` should be bool, got {}",
-                            self.binop_str(op),
-                            self.type_display(left)
+                    self.diags.push(
+                        Diagnostic::warning(
+                            "W0110",
+                            format!(
+                                "left operand of logical `{}` should be bool, got {}",
+                                self.binop_str(op),
+                                self.type_display(left)
+                            ),
+                            span,
+                        )
+                        .with_help(
+                            "logical `and`/`or` require boolean operands; compare explicitly (e.g. `x != 0`, `s != \"\"`) or convert with a predicate",
                         ),
-                        span,
                     );
                 }
                 if self.is_concrete_type(right) && *right != Type::Bool {
-                    self.diags.warning(
-                        "W0110",
-                        format!(
-                            "right operand of logical `{}` should be bool, got {}",
-                            self.binop_str(op),
-                            self.type_display(right)
+                    self.diags.push(
+                        Diagnostic::warning(
+                            "W0110",
+                            format!(
+                                "right operand of logical `{}` should be bool, got {}",
+                                self.binop_str(op),
+                                self.type_display(right)
+                            ),
+                            span,
+                        )
+                        .with_help(
+                            "logical `and`/`or` require boolean operands; compare explicitly (e.g. `x != 0`, `s != \"\"`) or convert with a predicate",
                         ),
-                        span,
                     );
                 }
             }
@@ -5022,13 +5081,16 @@ impl<'a> TypeChecker<'a> {
             return;
         }
         let missing_str: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-        self.diags.warning(
-            "W0120",
-            format!(
-                "match on `{what}` is not exhaustive -- missing variant(s): {}. Add a `_` catchall or handle all variants",
-                missing_str.join(", ")
-            ),
-            span,
+        self.diags.push(
+            Diagnostic::warning(
+                "W0120",
+                format!(
+                    "match on `{what}` is not exhaustive -- missing variant(s): {}",
+                    missing_str.join(", ")
+                ),
+                span,
+            )
+            .with_help("add match arms for the missing variant(s) or a `_` catchall arm"),
         );
     }
 
@@ -5047,10 +5109,13 @@ impl<'a> TypeChecker<'a> {
         if !looks_like_variants {
             return;
         }
-        self.diags.warning(
-            "W0121",
-            "match exhaustiveness cannot be checked: the scrutinee's type is unknown, so no variant list can be produced -- annotate the scrutinee's type or add a `_` arm",
-            span,
+        self.diags.push(
+            Diagnostic::warning(
+                "W0121",
+                "match exhaustiveness cannot be checked: the scrutinee's type is unknown, so no variant list can be produced",
+                span,
+            )
+            .with_help("annotate the scrutinee's type or add a `_` catchall arm"),
         );
     }
 
@@ -5091,25 +5156,31 @@ impl<'a> TypeChecker<'a> {
             }
             Pattern::Wildcard => {}
             Pattern::Literal(_) | Pattern::Variant { .. } => {
-                self.diags.error(
-                    "E0152",
-                    "a binding position takes a name, `_`, `(pattern, ...)` or `[pattern, ...]` \
-                     — a literal or variant pattern tests a value instead of binding it",
-                    span,
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0152",
+                        "a binding position takes a name, `_`, `(pattern, ...)` or `[pattern, ...]` \
+                         — a literal or variant pattern tests a value instead of binding it",
+                        span,
+                    )
+                    .with_help("use a `match` expression to test literals or enum variants, or bind a plain name / `_` here"),
                 );
             }
             Pattern::Tuple(elems) => match ty {
                 Type::Tuple(ts) => {
                     if ts.len() != elems.len() {
-                        self.diags.error(
-                            "E0152",
-                            format!(
-                                "destructuring mismatch: a {}-element tuple pattern cannot bind a \
-                                 {}-element tuple",
-                                elems.len(),
-                                ts.len()
-                            ),
-                            span,
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0152",
+                                format!(
+                                    "destructuring mismatch: a {}-element tuple pattern cannot bind a \
+                                     {}-element tuple",
+                                    elems.len(),
+                                    ts.len()
+                                ),
+                                span,
+                            )
+                            .with_help("match the number of elements in the tuple pattern (use `_` for unused slots)"),
                         );
                         for p in elems {
                             self.check_binding_pattern(p, &Type::Unknown, span, mutable, locals);
@@ -5133,28 +5204,34 @@ impl<'a> TypeChecker<'a> {
                 }
                 other => {
                     let what = self.type_display(other);
-                    self.diags.error(
-                        "E0152",
-                        format!(
-                            "destructuring mismatch: {what} is not a sequence, so a tuple pattern \
-                             cannot bind it"
-                        ),
-                        span,
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0152",
+                            format!(
+                                "destructuring mismatch: {what} is not a sequence, so a tuple pattern \
+                                 cannot bind it"
+                            ),
+                            span,
+                        )
+                        .with_help("bind the value to a single name or destructure a tuple/array expression"),
                     );
                 }
             },
             Pattern::Array { elems, rest } => match ty {
                 Type::Tuple(ts) => {
                     if ts.len() < elems.len() {
-                        self.diags.error(
-                            "E0152",
-                            format!(
-                                "destructuring mismatch: a pattern with {} fixed element(s) cannot \
-                                 bind a {}-element tuple",
-                                elems.len(),
-                                ts.len()
-                            ),
-                            span,
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0152",
+                                format!(
+                                    "destructuring mismatch: a pattern with {} fixed element(s) cannot \
+                                     bind a {}-element tuple",
+                                    elems.len(),
+                                    ts.len()
+                                ),
+                                span,
+                            )
+                            .with_help("remove extra fixed elements or match the tuple arity"),
                         );
                         for p in elems {
                             self.check_binding_pattern(p, &Type::Unknown, span, mutable, locals);
@@ -5204,13 +5281,16 @@ impl<'a> TypeChecker<'a> {
                 }
                 other => {
                     let what = self.type_display(other);
-                    self.diags.error(
-                        "E0152",
-                        format!(
-                            "destructuring mismatch: {what} is not a sequence, so an array pattern \
-                             cannot bind it"
-                        ),
-                        span,
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0152",
+                            format!(
+                                "destructuring mismatch: {what} is not a sequence, so an array pattern \
+                                 cannot bind it"
+                            ),
+                            span,
+                        )
+                        .with_help("bind the value to a single name or destructure an array/tuple expression"),
                     );
                 }
             },
@@ -5229,27 +5309,33 @@ impl<'a> TypeChecker<'a> {
         let n = items.len();
         match pattern {
             Pattern::Tuple(elems) if elems.len() != n => {
-                self.diags.error(
-                    "E0152",
-                    format!(
-                        "destructuring mismatch: a {}-element tuple pattern cannot bind a \
-                         {}-element sequence",
-                        elems.len(),
-                        n
-                    ),
-                    value.span,
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0152",
+                        format!(
+                            "destructuring mismatch: a {}-element tuple pattern cannot bind a \
+                             {}-element sequence",
+                            elems.len(),
+                            n
+                        ),
+                        value.span,
+                    )
+                    .with_help("match the pattern length to the sequence length or use an array pattern with a rest binding"),
                 );
             }
             Pattern::Array { elems, .. } if elems.len() > n => {
-                self.diags.error(
-                    "E0152",
-                    format!(
-                        "destructuring mismatch: a pattern with {} fixed element(s) cannot bind a \
-                         {}-element sequence",
-                        elems.len(),
-                        n
-                    ),
-                    value.span,
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0152",
+                        format!(
+                            "destructuring mismatch: a pattern with {} fixed element(s) cannot bind a \
+                             {}-element sequence",
+                            elems.len(),
+                            n
+                        ),
+                        value.span,
+                    )
+                    .with_help("remove extra fixed elements so the pattern has at most as many elements as the sequence"),
                 );
             }
             _ => {}

@@ -137,6 +137,11 @@ enum Command {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+    /// Explain a compiler diagnostic code (e.g. `tallow explain E0152`)
+    Explain {
+        /// Diagnostic code to explain (e.g. E0152, W0110)
+        code: String,
+    },
     /// Mesh execution plane: `worker --connect <addr> --node <name> --key <hex32>
     /// --server-key <hex32> --run-id <id>` joins a coordinator and runs tasks.
     Mesh {
@@ -2913,6 +2918,16 @@ fn real_main() -> anyhow::Result<()> {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "tallow", &mut std::io::stdout());
             return Ok(());
+        }
+        Command::Explain { code } => {
+            if let Some(entry) = tallow::error_explain::lookup(&code) {
+                print!("{}", tallow::error_explain::format_explanation(entry));
+                return Ok(());
+            }
+            let codes = tallow::error_explain::all_codes().join(", ");
+            return Err(anyhow::anyhow!(
+                "no built-in explanation for `{code}`. Available codes: {codes}"
+            ));
         }
         Command::Llm { args } => {
             run_llm_cmd(&args).map_err(anyhow::Error::msg)?;

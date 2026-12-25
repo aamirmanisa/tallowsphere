@@ -74,16 +74,20 @@ impl<'a> CircumventionPass<'a> {
             }
         }
         for (surface, kind, span) in hits {
-            self.diags.warning(
-                W_CIRCUMVENTION,
-                format!(
-                    "`{surface}` is a {} feature. {CIRCUMVENTION_LEGAL_WARNING} It is refused at \
-                     run time unless you opt in: set {CIRCUMVENTION_ENV}=1, run with \
+            self.diags.push(
+                crate::error::Diagnostic::warning(
+                    W_CIRCUMVENTION,
+                    format!(
+                        "`{surface}` is a {} feature. {CIRCUMVENTION_LEGAL_WARNING}",
+                        kind.label()
+                    ),
+                    span,
+                )
+                .with_help(format!(
+                    "refused at run time unless you opt in: set {CIRCUMVENTION_ENV}=1, run with \
                      `tallow run --allow-circumvention`, or call \
-                     legal.allow_circumvention(\"{CIRCUMVENTION_ACK_PHRASE}\") first.",
-                    kind.label()
-                ),
-                span,
+                     legal.allow_circumvention(\"{CIRCUMVENTION_ACK_PHRASE}\") first"
+                )),
             );
         }
         self.diags

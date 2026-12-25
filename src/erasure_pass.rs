@@ -146,26 +146,32 @@ impl<'a> ErasurePass<'a> {
 
         // E0505: erasable stored externally without purge path
         if has_io_sink && !has_purge {
-            self.diags.push(Diagnostic::error(
-                "E0505",
-                format!(
-                    "function `{}` stores @erasable data to external sink without purge path — add a purge/delete handler",
-                    f.name
-                ),
-                f.span,
-            ));
+            self.diags.push(
+                Diagnostic::error(
+                    "E0505",
+                    format!(
+                        "function `{}` stores @erasable data to external sink without purge path",
+                        f.name
+                    ),
+                    f.span,
+                )
+                .with_help("add a purge/delete handler for the sink so erasure requests (GDPR Art. 17) can remove stored records"),
+            );
         }
 
         // W0502: serialization warning
         if has_serialization {
-            self.diags.push(Diagnostic::warning(
-                "W0502",
-                format!(
-                    "function `{}` serializes @erasable data — ensure external recipients can fulfill erasure requests",
-                    f.name
-                ),
-                f.span,
-            ));
+            self.diags.push(
+                Diagnostic::warning(
+                    "W0502",
+                    format!(
+                        "function `{}` serializes @erasable data",
+                        f.name
+                    ),
+                    f.span,
+                )
+                .with_help("ensure downstream recipients can propagate and honor erasure requests"),
+            );
         }
     }
 

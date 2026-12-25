@@ -64,6 +64,7 @@ pub mod enrollment;
 pub mod ephemeral;
 pub mod erasure_pass;
 pub mod error;
+pub mod error_explain;
 pub mod error_recovery;
 pub mod fabrication_risk;
 pub mod fault_injection;

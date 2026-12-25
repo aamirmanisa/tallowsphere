@@ -33181,6 +33181,10 @@ const RT_CORE_SYMBOLS: &[&str] = &[
     "tallow_str_parse_i64",
     "tallow_math_gcd",
     "tallow_math_lcm",
+    "tallow_env_args",
+    "tallow_env_exe_path",
+    "tallow_display_map",
+    "tallow_display_array",
 ];
 
 /// Returns `true` if `ir` references any runtime symbol outside `tallow-rt-core`.

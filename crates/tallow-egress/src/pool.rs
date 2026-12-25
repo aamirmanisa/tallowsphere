@@ -152,6 +152,64 @@ thread_local! {
     static REQUEST_TIMEOUT: Cell<Option<Duration>> = Cell::new(None);
 }
 
+/// Return the configured User-Agent (`TALLOW_USER_AGENT` override or crate default).
+fn user_agent() -> String {
+    std::env::var("TALLOW_USER_AGENT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| USER_AGENT.to_string())
+}
+
+/// True when any Tallow or standard proxy env var is set and non-empty.
+fn has_any_proxy_env() -> bool {
+    [
+        "TALLOW_TOR_PROXY",
+        "TALLOW_PROXY",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .into_iter()
+    .any(|key| {
+        std::env::var(key)
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+    })
+}
+
+/// True when `TALLOW_ALLOW_DIRECT` explicitly opts into direct clearnet egress.
+fn allow_direct_egress() -> bool {
+    std::env::var("TALLOW_ALLOW_DIRECT")
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+}
+
+/// True for loopback URLs (`localhost`, `127.0.0.1`, `::1`).
+fn is_loopback_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .unwrap_or(url);
+    let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+    // Strip optional userinfo (`user:pass@host`)
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(after_bracket) = host_port.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
 /// Read `TALLOW_TOR_PROXY` (or `TALLOW_PROXY`) if set and non-empty.
 ///
 /// Rewrites `socks5://` to `socks5h://` so DNS resolution stays on the proxy.
@@ -213,6 +271,12 @@ impl Fetcher for HttpRangeFetcher {
         let want = end - start;
         let last = end - 1;
         let url = &self.url;
+        if !is_loopback_url(url) && !has_any_proxy_env() && !allow_direct_egress() {
+            return Err(FetchError::Transport(format!(
+                "refusing direct non-loopback egress to {url}: set TALLOW_TOR_PROXY/TALLOW_PROXY \
+                 (or HTTP_PROXY/HTTPS_PROXY/ALL_PROXY), or explicitly opt in with TALLOW_ALLOW_DIRECT=1"
+            )));
+        }
         let client = client()?;
         let timeout = REQUEST_TIMEOUT
             .with(|slot| slot.get())
@@ -228,7 +292,7 @@ impl Fetcher for HttpRangeFetcher {
             // Some origins answer an empty User-Agent with 403 (measured against
             // ipv4.download.thinkbroadband.com, 2026-11-03), so identify ourselves
             // rather than inheriting reqwest's bare default.
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::USER_AGENT, user_agent())
             .timeout(timeout)
             .send()
             .map_err(|err| {
@@ -833,5 +897,36 @@ mod tests {
         let err = build_client(Some("://not-a-valid-proxy-url"))
             .expect_err("invalid proxy URL must fail");
         assert!(matches!(err, FetchError::Transport(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn loopback_detection_handles_ipv4_ipv6_localhost_and_userinfo() {
+        assert!(is_loopback_url("http://127.0.0.1:8080/file"));
+        assert!(is_loopback_url("http://localhost/file"));
+        assert!(is_loopback_url("https://LOCALHOST:8443/file"));
+        assert!(is_loopback_url("http://[::1]:9000/file"));
+        assert!(!is_loopback_url("https://example.com/file"));
+        assert!(!is_loopback_url("http://127.0.0.1@evil.com/file"));
+        assert!(!is_loopback_url("http://localhost.evil.com/file"));
+    }
+
+    #[test]
+    fn non_loopback_egress_fails_closed_without_proxy_or_opt_in() {
+        if has_any_proxy_env() || allow_direct_egress() {
+            return;
+        }
+        let fetcher = HttpRangeFetcher::new("https://example.com/payload.bin");
+        let err = fetcher
+            .fetch_range(0, 16)
+            .expect_err("direct non-loopback egress must be refused");
+        match err {
+            FetchError::Transport(msg) => {
+                assert!(
+                    msg.contains("refusing direct non-loopback egress"),
+                    "unexpected error message: {msg}"
+                );
+            }
+            other => panic!("expected Transport error, got {other:?}"),
+        }
     }
 }
