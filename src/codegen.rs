@@ -30196,7 +30196,7 @@ impl<'a> CodeGen<'a> {
         let path = self.coerce_to_string(&path_val)?;
 
         let buf = self.fresh_reg();
-        self.emit_line(&format!("{buf} = alloca [5 x i64]"));
+        self.emit_line(&format!("{buf} = alloca [6 x i64]"));
         let rc = self.fresh_reg();
         self.emit_line(&format!(
             "{rc} = call i32 @tallow_fs_stat(ptr {path}, ptr {buf})"
@@ -30212,9 +30212,9 @@ impl<'a> CodeGen<'a> {
         self.emit_fatal_exit1("fs.stat: ", &err_reg);
         self.body.push_str(&format!("{ok_b}:\n"));
 
-        // Load the five integer slots.
+        // Load the six integer slots.
         let mut slots: Vec<String> = Vec::new();
-        for i in 0..5 {
+        for i in 0..6 {
             let slot_ptr = self.fresh_reg();
             self.emit_line(&format!(
                 "{slot_ptr} = getelementptr i64, ptr {buf}, i64 {i}"
@@ -30236,6 +30236,7 @@ impl<'a> CodeGen<'a> {
             ("modified", slots[3].clone(), LLType::I64),
             ("created", slots[4].clone(), LLType::I64),
             ("modified_at", slots[3].clone(), LLType::I64),
+            ("mode", slots[5].clone(), LLType::I64),
         ];
         self.build_result_struct("FileInfo", &fields, "true")
     }

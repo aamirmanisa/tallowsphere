@@ -100,6 +100,7 @@ struct FileInfo {
     is_dir:   bool,
     modified: u64,      // unix timestamp
     created:  u64,
+    mode:     i64,      // permission bits (0o7777 mask); 0 without Unix modes
 }
 
 /// Get file metadata

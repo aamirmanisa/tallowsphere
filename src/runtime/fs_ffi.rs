@@ -224,6 +224,15 @@ pub unsafe extern "C" fn tallow_fs_stat(path: *const c_char, out: *mut i64) -> i
                 *out.add(2) = i64::from(md.is_dir());
                 *out.add(3) = modified;
                 *out.add(4) = created;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    *out.add(5) = i64::from(md.permissions().mode() & 0o7777);
+                }
+                #[cfg(not(unix))]
+                {
+                    *out.add(5) = 0;
+                }
             }
             0
         }
