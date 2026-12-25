@@ -134,8 +134,33 @@ impl<'a> HwSafetyPass<'a> {
             StmtKind::Expr { expr } => {
                 self.scan_expr(expr, has_unsafe, has_alloc, fn_name, fn_span);
             }
-            StmtKind::Return(Some(expr)) => {
+            StmtKind::Return(Some(expr))
+            | StmtKind::Bail(expr)
+            | StmtKind::Break { value: Some(expr), .. } => {
                 self.scan_expr(expr, has_unsafe, has_alloc, fn_name, fn_span);
+            }
+            StmtKind::For { iter, body, .. } => {
+                self.scan_expr(iter, has_unsafe, has_alloc, fn_name, fn_span);
+                for s in &body.stmts {
+                    self.scan_stmt(s, has_unsafe, has_alloc, fn_name, fn_span);
+                }
+            }
+            StmtKind::While { condition, body, .. } => {
+                self.scan_expr(condition, has_unsafe, has_alloc, fn_name, fn_span);
+                for s in &body.stmts {
+                    self.scan_stmt(s, has_unsafe, has_alloc, fn_name, fn_span);
+                }
+            }
+            StmtKind::WhileLet { expr, body, .. } => {
+                self.scan_expr(expr, has_unsafe, has_alloc, fn_name, fn_span);
+                for s in &body.stmts {
+                    self.scan_stmt(s, has_unsafe, has_alloc, fn_name, fn_span);
+                }
+            }
+            StmtKind::Loop { body, .. } | StmtKind::Defer { body } => {
+                for s in &body.stmts {
+                    self.scan_stmt(s, has_unsafe, has_alloc, fn_name, fn_span);
+                }
             }
             _ => {}
         }
@@ -202,8 +227,13 @@ impl<'a> HwSafetyPass<'a> {
 
     /// Check for capability type qualifier violations across all functions.
     fn check_capability_usage(&mut self, f: &FnDecl) {
-        // Collect variables declared with capability type
+        // Collect capability-typed parameters and local bindings.
         let mut cap_vars = HashSet::new();
+        for param in &f.params {
+            if self.is_capability_type(&param.ty) {
+                cap_vars.insert(param.name.clone());
+            }
+        }
 
         for stmt in &f.body.stmts {
             self.collect_capability_vars(stmt, &mut cap_vars);
@@ -246,14 +276,41 @@ impl<'a> HwSafetyPass<'a> {
         fn_name: &str,
     ) {
         match &stmt.kind {
-            StmtKind::Let { value, .. } | StmtKind::Var { value, .. } => {
+            StmtKind::Let { value, .. }
+            | StmtKind::Var { value, .. }
+            | StmtKind::LetDestructure { value, .. } => {
                 self.check_expr_capability(value, cap_vars, fn_name);
             }
             StmtKind::Expr { expr } => {
                 self.check_expr_capability(expr, cap_vars, fn_name);
             }
-            StmtKind::Return(Some(expr)) => {
+            StmtKind::Return(Some(expr))
+            | StmtKind::Bail(expr)
+            | StmtKind::Break { value: Some(expr), .. } => {
                 self.check_expr_capability(expr, cap_vars, fn_name);
+            }
+            StmtKind::For { iter, body, .. } => {
+                self.check_expr_capability(iter, cap_vars, fn_name);
+                for s in &body.stmts {
+                    self.check_capability_violations(s, cap_vars, fn_name);
+                }
+            }
+            StmtKind::While { condition, body, .. } => {
+                self.check_expr_capability(condition, cap_vars, fn_name);
+                for s in &body.stmts {
+                    self.check_capability_violations(s, cap_vars, fn_name);
+                }
+            }
+            StmtKind::WhileLet { expr, body, .. } => {
+                self.check_expr_capability(expr, cap_vars, fn_name);
+                for s in &body.stmts {
+                    self.check_capability_violations(s, cap_vars, fn_name);
+                }
+            }
+            StmtKind::Loop { body, .. } | StmtKind::Defer { body } => {
+                for s in &body.stmts {
+                    self.check_capability_violations(s, cap_vars, fn_name);
+                }
             }
             _ => {}
         }

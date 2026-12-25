@@ -172,8 +172,33 @@ impl<'a> EnclavePass<'a> {
             StmtKind::Expr { expr } => {
                 self.walk_expr_enclave(expr, fn_name, enclave_fns);
             }
-            StmtKind::Return(Some(expr)) => {
+            StmtKind::Return(Some(expr))
+            | StmtKind::Bail(expr)
+            | StmtKind::Break { value: Some(expr), .. } => {
                 self.walk_expr_enclave(expr, fn_name, enclave_fns);
+            }
+            StmtKind::For { iter, body, .. } => {
+                self.walk_expr_enclave(iter, fn_name, enclave_fns);
+                for s in &body.stmts {
+                    self.check_stmt_enclave(s, fn_name, enclave_fns);
+                }
+            }
+            StmtKind::While { condition, body, .. } => {
+                self.walk_expr_enclave(condition, fn_name, enclave_fns);
+                for s in &body.stmts {
+                    self.check_stmt_enclave(s, fn_name, enclave_fns);
+                }
+            }
+            StmtKind::WhileLet { expr, body, .. } => {
+                self.walk_expr_enclave(expr, fn_name, enclave_fns);
+                for s in &body.stmts {
+                    self.check_stmt_enclave(s, fn_name, enclave_fns);
+                }
+            }
+            StmtKind::Loop { body, .. } | StmtKind::Defer { body } => {
+                for s in &body.stmts {
+                    self.check_stmt_enclave(s, fn_name, enclave_fns);
+                }
             }
             _ => {}
         }

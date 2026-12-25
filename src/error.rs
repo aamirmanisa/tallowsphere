@@ -91,6 +91,11 @@ impl Diagnostic {
 
         if let Some(ref help) = self.help {
             out.push_str(&format!("\n   = help: {help}"));
+        } else if let Some(entry) = crate::error_explain::lookup(self.code) {
+            out.push_str(&format!(
+                "\n   = help: {}\n   = note: run `tallow explain {}` for more details",
+                entry.example_fix, entry.code
+            ));
         }
 
         out

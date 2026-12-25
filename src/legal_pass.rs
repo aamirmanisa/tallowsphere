@@ -164,8 +164,14 @@ impl<'a> LegalPass<'a> {
     /// Run the legal pass. Returns diagnostics and browser audit entries.
     pub fn check(mut self) -> (Diagnostics, Vec<BrowserAuditEntry>) {
         for item in &self.program.items {
-            if let Item::Fn(f) = item {
-                self.check_function(f);
+            match item {
+                Item::Fn(f) => self.check_function(f),
+                Item::Impl(imp) => {
+                    for m in &imp.methods {
+                        self.check_function(m);
+                    }
+                }
+                _ => {}
             }
         }
         (self.diags, self.browser_audit_entries)
@@ -309,11 +315,15 @@ impl<'a> LegalPass<'a> {
 
         // ── Rule 7: Functions returning private types need personal_data ─
         if returns_private && info.personal_data != Some(true) {
+            let declared = match info.personal_data {
+                Some(false) => "declares personal_data: false",
+                _ => "does not declare personal_data: true",
+            };
             self.diags.push(
                 Diagnostic::error(
                     "E0106",
                     format!(
-                        "function `{}` returns privacy-sensitive types but @legal declares personal_data: false",
+                        "function `{}` returns privacy-sensitive types but @legal {declared}",
                         f.name
                     ),
                     info.span,
