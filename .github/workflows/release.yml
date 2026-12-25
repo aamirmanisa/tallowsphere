@@ -461,7 +461,12 @@ jobs:
           TL
           case "${{ matrix.target }}" in
             *-windows-*)
-              exe=$(ls dist/*.zip); mkdir -p unpack && (cd unpack && unzip -q "../$exe")
+              exe=$(ls dist/*.zip); mkdir -p unpack
+              if command -v unzip >/dev/null 2>&1; then
+                (cd unpack && unzip -q "../$exe")
+              else
+                pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$exe' -DestinationPath 'unpack' -Force"
+              fi
               ./unpack/tallow.exe --version
               ./unpack/tallow.exe run --require-native smoke.tl | tr -d '\r' | grep -qx 7 ;;
             *)
