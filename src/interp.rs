@@ -3050,6 +3050,7 @@ impl Interpreter {
                     "Lz4" => Ok(Value::Module("Lz4")),
                     // Phase 59: QuicTransfer QUIC network transfer
                     "QuicTransfer" => Ok(Value::Module("QuicTransfer")),
+                    "QuicSession" => Ok(Value::Module("QuicSession")),
                     // Phase 60: Code phrase pairing + relay server
                     "TransferCode" => Ok(Value::Module("TransferCode")),
                     "Relay" => Ok(Value::Module("Relay")),
@@ -9969,7 +9970,21 @@ impl Interpreter {
             | "QuicTransfer.receive"
             | "QuicTransfer.send_bytes"
             | "QuicTransfer.status"
-            | "QuicTransfer.fingerprint" => {
+            | "QuicTransfer.fingerprint"
+            | "QuicSession.connect"
+            | "QuicSession.listen"
+            | "QuicSession.accept"
+            | "QuicSession.open_uni"
+            | "QuicSession.open_bi"
+            | "QuicSession.accept_uni"
+            | "QuicSession.accept_bi"
+            | "QuicSession.write"
+            | "QuicSession.read"
+            | "QuicSession.finish"
+            | "QuicSession.stats"
+            | "QuicSession.close"
+            | "QuicSession.close_listener"
+            | "QuicSession.fingerprint" => {
                 return call_quic_transfer_sentinel(name, positional);
             }
             // ── End Phase 59 sentinels ──
@@ -30125,6 +30140,20 @@ fn call_quic_transfer_sentinel(name: &str, positional: Vec<Value>) -> Result<Val
         "QuicTransfer.fingerprint" => "quic_fingerprint",
         "QuicTransfer.send_bytes" => "quic_send_bytes",
         "QuicTransfer.status" => "quic_status",
+        "QuicSession.connect" => "quic_session_connect",
+        "QuicSession.listen" => "quic_session_listen",
+        "QuicSession.accept" => "quic_session_accept",
+        "QuicSession.open_uni" => "quic_session_open_uni",
+        "QuicSession.open_bi" => "quic_session_open_bi",
+        "QuicSession.accept_uni" => "quic_session_accept_uni",
+        "QuicSession.accept_bi" => "quic_session_accept_bi",
+        "QuicSession.write" => "quic_session_write",
+        "QuicSession.read" => "quic_session_read",
+        "QuicSession.finish" => "quic_session_finish",
+        "QuicSession.stats" => "quic_session_stats",
+        "QuicSession.close" => "quic_session_close",
+        "QuicSession.close_listener" => "quic_session_close_listener",
+        "QuicSession.fingerprint" => "quic_fingerprint",
         _ => {
             return Err(RuntimeError::Error(format!(
                 "unknown QuicTransfer method: {name}"
