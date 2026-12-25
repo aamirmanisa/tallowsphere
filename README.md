@@ -36,7 +36,7 @@
 
 ## See it in 10 seconds
 
-```tallow
+```tallow skip:opens a live browser and makes a network request
 @legal(basis: .research, purpose: "price monitoring")
 fn fetch_title(url: String) -> Result<String> {
     let page = browser.open(url)

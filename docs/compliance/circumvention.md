@@ -39,7 +39,7 @@ TALLOW_ALLOW_CIRCUMVENTION=1 tallow run scraper.tl
 tallow run --allow-circumvention scraper.tl
 ```
 
-```tallow
+```tallow skip:invokes live turnstile solver and requires circumvention opt-in
 fn main() {
     legal.allow_circumvention("I accept responsibility")   // exact phrase required
     let r = turnstile.solve_turnstile("https://example.org/")
