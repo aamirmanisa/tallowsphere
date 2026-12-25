@@ -45,7 +45,7 @@ const RESULT_FNS: &[&str] = &[
     "read_bytes", "write_file", "write_bytes", "append_file", "copy_range",
     "set_mtime", "chmod", "link", "create_file", "delete_file", "remove_dir",
     "remove_dir_all", "rename", "file_size", "stat", "read_lines",
-    "temp_file", "temp_dir",
+    "temp_file", "temp_dir", "cdc_offsets",
 ];
 
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
@@ -111,6 +111,7 @@ fn dispatch_inner(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         // runtime — the convention `compress` already uses — so these are the
         // binary-safe counterparts of read_file/write_file. Implemented 2026-10-12.
         "read_bytes" => Some(do_read_bytes(args)),
+        "cdc_offsets" => Some(do_cdc_offsets(args)),
         "write_bytes" => Some(do_write_bytes(args)),
 
         _ => None,
@@ -923,4 +924,66 @@ mod tests {
         let err = do_delete_file(vec![Value::String(f.to_string_lossy().to_string())]).unwrap_err();
         assert!(err.to_string().contains("fs.delete_file"), "missing-file error must name the function: {err}");
     }
+}
+
+/// Content-defined chunk boundaries (gear hash, FastCDC-style normalized
+/// chunking): offsets where chunks end, last offset = file length.
+/// Boundaries depend on content, so inserting bytes shifts only nearby
+/// chunks — the property fixed-size chunking lacks for delta transfer.
+pub fn cdc_offsets(data: &[u8], min: usize, avg: usize, max: usize) -> Vec<usize> {
+    // Gear table: splitmix64 of index, fixed across versions/platforms.
+    let mut gear = [0u64; 256];
+    for (i, g) in gear.iter_mut().enumerate() {
+        let mut z = (i as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        *g = z ^ (z >> 31);
+    }
+    let bits = avg.max(2).ilog2();
+    let mask_hard = (1u64 << bits) - 1;
+    let mask_easy = (1u64 << bits.saturating_sub(2)) - 1;
+    let mut offsets = Vec::new();
+    let mut start = 0usize;
+    while start < data.len() {
+        let remaining = data.len() - start;
+        if remaining <= min {
+            offsets.push(data.len());
+            break;
+        }
+        let limit = remaining.min(max);
+        let mut hash = 0u64;
+        let mut cut = limit;
+        for i in min..limit {
+            hash = (hash << 1).wrapping_add(gear[data[start + i] as usize]);
+            let mask = if i < avg { mask_hard } else { mask_easy };
+            if hash & mask == 0 {
+                cut = i + 1;
+                break;
+            }
+        }
+        offsets.push(start + cut);
+        start += cut;
+    }
+    offsets
+}
+
+fn do_cdc_offsets(args: Vec<Value>) -> StdlibResult {
+    let path = match args.first() {
+        Some(Value::String(s)) => s.clone(),
+        _ => return Err("fs.cdc_offsets: expected (path, min, avg, max)".into()),
+    };
+    let num = |i: usize, default: i128| match args.get(i) {
+        Some(Value::Int(n)) => *n,
+        _ => default,
+    };
+    let min = num(1, 64 * 1024).max(1) as usize;
+    let avg = num(2, 256 * 1024).max(min as i128) as usize;
+    let max = num(3, 1024 * 1024).max(avg as i128) as usize;
+    let data = std::fs::read(&path).map_err(|e| format!("fs.cdc_offsets: {e}"))?;
+    Ok(Value::Array(
+        cdc_offsets(&data, min, avg, max)
+            .into_iter()
+            .map(|o| Value::Int(o as i128))
+            .collect(),
+    ))
 }

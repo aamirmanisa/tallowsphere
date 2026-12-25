@@ -114,6 +114,12 @@ struct FileInfo {
 // native: returns file metadata
 native fn stat(path: String) -> Result<FileInfo>
 
+/// Content-defined chunk boundaries (gear hash): offsets where chunks
+/// end, last = file length. Insertions shift only nearby chunks, unlike
+/// fixed-size chunking. Defaults when omitted-ish: pass explicit sizes.
+// native: cdc_offsets(path, min, avg, max)
+native fn cdc_offsets(path: String, min: i64, avg: i64, max: i64) -> Result<[]i64>
+
 /// Read file line by line (lazy iterator)
 // native: reads file, splits by newline
 native fn read_lines(path: String) -> Result<[]String>

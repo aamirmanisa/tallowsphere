@@ -812,3 +812,39 @@ mod tests {
         assert_eq!(unsafe { tallow_bytes_len(std::ptr::null()) }, -1);
     }
 }
+
+/// `fs.cdc_offsets(path, min, avg, max)` -> native i64 array
+/// `[count, offset...]`, or null with `tallow_last_error` set.
+/// Shares the interpreter's chunker so boundaries cannot drift.
+///
+/// # Safety
+/// Same contract as `tallow_fs_set_mtime`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_fs_cdc_offsets(
+    path: *const c_char,
+    min: i64,
+    avg: i64,
+    max: i64,
+) -> *mut i64 {
+    let Some(p) = (unsafe { cstr_to_str(path) }) else {
+        set_last_error("cdc_offsets: null path".to_string());
+        return std::ptr::null_mut();
+    };
+    let data = match std::fs::read(p) {
+        Ok(d) => d,
+        Err(e) => {
+            set_last_error(format!("cdc_offsets: {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    let min = (min.max(1)) as usize;
+    let avg = (avg.max(min as i64)) as usize;
+    let max = (max.max(avg as i64)) as usize;
+    let offsets = crate::stdlib::fs::cdc_offsets(&data, min, avg, max);
+    let mut buf = Vec::with_capacity(offsets.len() + 1);
+    buf.push(offsets.len() as i64);
+    buf.extend(offsets.iter().map(|o| *o as i64));
+    let ptr = buf.as_mut_ptr();
+    std::mem::forget(buf);
+    ptr
+}

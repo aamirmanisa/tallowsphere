@@ -242,3 +242,144 @@ mod tests {
         assert!(!out.stderr.is_null());
     }
 }
+
+// ── spawn / wait / kill ─────────────────────────────────────────────
+// Same registry shape as the interpreter (stdlib/process.rs): children
+// keyed by pid, piped stdout/stderr, wait_with_output on wait.
+
+use std::collections::HashMap;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+static NATIVE_CHILDREN: std::sync::LazyLock<Mutex<HashMap<u32, Child>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn spawn_child(cmd: &str, args: &[String]) -> i64 {
+    match Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => {
+            let pid = child.id();
+            NATIVE_CHILDREN.lock().unwrap().insert(pid, child);
+            i64::from(pid)
+        }
+        Err(_) => -1,
+    }
+}
+
+/// `process.spawn(cmd, argv-blob, argc)` -> pid, or -1 on failure.
+///
+/// # Safety
+/// Same contract as `tallow_process_exec`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_process_spawn(
+    cmd: *const c_char,
+    argv: *const c_char,
+    argc: i64,
+) -> i64 {
+    if cmd.is_null() {
+        return -1;
+    }
+    let cmd = unsafe { CStr::from_ptr(cmd) }.to_string_lossy().into_owned();
+    let mut args = Vec::new();
+    let mut p = argv;
+    for _ in 0..argc.max(0) {
+        if p.is_null() {
+            break;
+        }
+        let s = unsafe { CStr::from_ptr(p) };
+        args.push(s.to_string_lossy().into_owned());
+        p = unsafe { p.add(s.to_bytes_with_nul().len()) };
+    }
+    spawn_child(&cmd, &args)
+}
+
+/// `process.spawn` with a runtime argv pointer array -> pid, or -1.
+///
+/// # Safety
+/// Same contract as `tallow_process_execv`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_process_spawnv(
+    cmd: *const c_char,
+    argv: *const *const c_char,
+    argc: i64,
+) -> i64 {
+    if cmd.is_null() {
+        return -1;
+    }
+    let cmd = unsafe { CStr::from_ptr(cmd) }.to_string_lossy().into_owned();
+    let mut args = Vec::new();
+    for i in 0..argc.max(0) {
+        let p = unsafe { *argv.add(i as usize) };
+        if p.is_null() {
+            break;
+        }
+        args.push(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+    }
+    spawn_child(&cmd, &args)
+}
+
+/// `child.wait()` -> fills `out` like exec; 0 ok, -1 unknown pid.
+///
+/// # Safety
+/// `out` must be writable for one `ProcessOutputRaw`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_process_wait(pid: i64, out: *mut ProcessOutputRaw) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let child = NATIVE_CHILDREN.lock().unwrap().remove(&(pid as u32));
+    match child {
+        Some(child) => match child.wait_with_output() {
+            Ok(output) => {
+                let stdout = CString::new(String::from_utf8_lossy(&output.stdout).into_owned())
+                    .unwrap_or_default();
+                let stderr = CString::new(String::from_utf8_lossy(&output.stderr).into_owned())
+                    .unwrap_or_default();
+                unsafe {
+                    *out = ProcessOutputRaw {
+                        stdout: stdout.into_raw(),
+                        stderr: stderr.into_raw(),
+                        exit_code: i64::from(output.status.code().unwrap_or(-1)),
+                        success: i32::from(output.status.success()),
+                        ok: 0,
+                    };
+                }
+                0
+            }
+            Err(_) => -1,
+        },
+        None => -1,
+    }
+}
+
+/// `child.kill()` -> 0 ok, -1 unknown pid / failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_process_kill(pid: i64) -> i32 {
+    let mut map = NATIVE_CHILDREN.lock().unwrap();
+    match map.get_mut(&(pid as u32)) {
+        Some(child) => i32::from(child.kill().is_err()) * -1,
+        None => -1,
+    }
+}
+
+/// `child.is_running()` -> 1 running, 0 exited (reaped), -1 unknown.
+#[unsafe(no_mangle)]
+pub extern "C" fn tallow_process_is_running(pid: i64) -> i32 {
+    let mut map = NATIVE_CHILDREN.lock().unwrap();
+    match map.get_mut(&(pid as u32)) {
+        Some(child) => match child.try_wait() {
+            Ok(None) => 1,
+            Ok(Some(_)) => {
+                map.remove(&(pid as u32));
+                0
+            }
+            Err(_) => -1,
+        },
+        None => -1,
+    }
+}
