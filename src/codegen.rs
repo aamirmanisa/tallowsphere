@@ -6357,6 +6357,13 @@ void tallow_async_runtime_shutdown(void) {
                         }
                     }
                 }
+                // `let data = fs.read_bytes(p)?` binds Bytes (see
+                // infer_kind Try arm); record it so hash_bytes/.len
+                // route to the Bytes arms.
+                if self.infer_kind(value).as_deref() == Some("Bytes") {
+                    self.browser_variables
+                        .insert(name.clone(), "Bytes".to_string());
+                }
 
                 // Track the element struct of an array binding: `xs[0].field`
                 // has an Index receiver, so the Ident-only lookup below cannot
@@ -13183,6 +13190,9 @@ void tallow_async_runtime_shutdown(void) {
                     _ => None,
                 }
             }
+            // `fs.read_bytes(p)?` is Bytes: ? unwraps the Result, the
+            // payload kind is the inner call kind.
+            ExprKind::Try(inner) | ExprKind::Await(inner) => self.infer_kind(inner),
             _ => None,
         }
     }
