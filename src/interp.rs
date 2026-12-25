@@ -9901,6 +9901,7 @@ impl Interpreter {
             // ══════════════════════════════════════════════════════════════════
             "Transfer.hash"
             | "Transfer.hash_prefix"
+            | "Transfer.hash_range"
             | "Transfer.chunk"
             | "Transfer.tree_hash"
             | "Transfer.manifest"
@@ -29656,6 +29657,17 @@ fn call_transfer_sentinel(name: &str, positional: Vec<Value>) -> Result<Value, R
                 Some(Err(e)) => Err(RuntimeError::Error(e)),
                 None => Err(RuntimeError::Error(
                     "Transfer.hash_prefix: dispatch failed".into(),
+                )),
+            }
+        }
+        // ── Transfer.hash_range(path, offset, len) ──
+        "Transfer.hash_range" => {
+            let result = crate::stdlib::transfer::dispatch("hash_range", positional);
+            match result {
+                Some(Ok(v)) => Ok(v),
+                Some(Err(e)) => Err(RuntimeError::Error(e)),
+                None => Err(RuntimeError::Error(
+                    "Transfer.hash_range: dispatch failed".into(),
                 )),
             }
         }

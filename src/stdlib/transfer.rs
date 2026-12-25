@@ -38,6 +38,7 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "verify_chunk" => Some(verify_chunk(&args)),
         "file_hash" => Some(file_hash(&args)),
         "hash_prefix" => Some(file_hash_prefix(&args)),
+        "hash_range" => Some(file_hash_range(&args)),
         "tree_hash" => Some(tree_hash(&args)),
         "delta_scan" => Some(delta_scan(&args)),
         "delta_diff" => Some(delta_diff(&args)),
@@ -337,6 +338,45 @@ fn file_hash_prefix(args: &[Value]) -> StdlibResult {
         if n == 0 {
             return Err(format!(
                 "transfer.hash_prefix: '{path}' is shorter than {len} bytes"
+            ));
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(Value::String(hasher.finalize().to_hex().to_string()))
+}
+
+/// `transfer.hash_range(path, offset, len)` — BLAKE3 of a byte range.
+fn file_hash_range(args: &[Value]) -> StdlibResult {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = match get_string_arg(args, 0) {
+        Some(p) => p,
+        None => return Err("transfer.hash_range: requires path argument".into()),
+    };
+    let offset = match get_int_arg(args, 1) {
+        Some(l) if l >= 0 => l as u64,
+        _ => return Err("transfer.hash_range: requires non-negative offset".into()),
+    };
+    let len = match get_int_arg(args, 2) {
+        Some(l) if l >= 0 => l as u64,
+        _ => return Err("transfer.hash_range: requires non-negative length".into()),
+    };
+    let mut file = std::fs::File::open(&path)
+        .map_err(|e| format!("transfer.hash_range: cannot open '{path}': {e}"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("transfer.hash_range: cannot seek '{path}': {e}"))?;
+    let mut reader = std::io::BufReader::with_capacity(65536, file);
+    let mut hasher = blake3::Hasher::new();
+    let mut remaining = len;
+    let mut buf = [0u8; 65536];
+    while remaining > 0 {
+        let want = std::cmp::min(remaining, buf.len() as u64) as usize;
+        let n = reader
+            .read(&mut buf[..want])
+            .map_err(|e| format!("transfer.hash_range: read error on '{path}': {e}"))?;
+        if n == 0 {
+            return Err(format!(
+                "transfer.hash_range: '{path}' ends before offset {offset} + {len}"
             ));
         }
         hasher.update(&buf[..n]);
