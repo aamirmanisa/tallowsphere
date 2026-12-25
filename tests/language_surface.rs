@@ -147,6 +147,8 @@ const ERROR_CODES: &[&str] = &[
     // when the enclosing function returns `Result<T>`. Emitted by
     // `TypeChecker::check_bail_return_slot` (`src/typeck.rs`).
     "E0126",
+    // E0127: unknown type name (COE-3, emitted by src/typeck.rs).
+    "E0127",
     "E0141",
     "E0142",
     "E0143",
@@ -294,6 +296,8 @@ const ERROR_CODES: &[&str] = &[
     "E5002",
     "E5003",
     "E5004",
+    // E5005: missing or expired waiver expires_ms (fingerprint_policy_pass / opsec_gates).
+    "E5005",
     "E5100",
     "E5101",
     "E5102",
@@ -356,9 +360,9 @@ fn kinds(src: &str) -> Vec<TokenKind> {
 fn published_counts_match_the_tables() {
     assert_eq!(KEYWORDS.len(), 36, "keyword table size");
     assert_eq!(OPERATORS.len(), 51, "operator table size");
-    assert_eq!(ERROR_CODES.len(), 206, "error catalogue size");
+    assert_eq!(ERROR_CODES.len(), 208, "error catalogue size");
     let dup: BTreeSet<&str> = ERROR_CODES.iter().copied().collect();
-    assert_eq!(dup.len(), 206, "duplicate code in the catalogue");
+    assert_eq!(dup.len(), 208, "duplicate code in the catalogue");
 }
 
 #[test]
@@ -421,7 +425,8 @@ fn error_catalogue_equals_what_the_engine_emits() {
     // 206: E0126 joined in 8d41b4c, and the stealth family moved from
     // E0400..E0404 to E0160..E0164 so its codes stop colliding with typeck's
     // trait diagnostics. The count is a measurement of what src/ emits.
-    assert_eq!(found.len(), 206, "engine emits {} distinct codes", found.len());
+    // 208: E0127 (unknown type name) and E5005 (missing/expired waiver) joined.
+    assert_eq!(found.len(), 208, "engine emits {} distinct codes", found.len());
 }
 
 /// `"E1234"` string literals only — a code is emitted by passing the literal to
@@ -489,7 +494,8 @@ fn stdlib_counts_and_routing() {
     // 86, not 85: stdlib/mesh.tl is new (the execution plane's published
     // surface). It is not a rename of src/stdlib/mesh.rs — that module documents
     // the simulated topology plane and has no manifest of its own.
-    assert_eq!(modules.len(), 92, "stdlib module files: {modules:?}");
+    // 93: synced with Tallow-Language spec/generated.json (93 modules, 1226 fns).
+    assert_eq!(modules.len(), 93, "stdlib module files: {modules:?}");
     // 1124, not 1118: timeseries.tl declared six `method … on TimeSeries` lines,
     // a form this counter never saw; they are now an impl block, which the
     // counter reads. The surface did not grow — the old figure under-counted.
@@ -520,7 +526,8 @@ fn stdlib_counts_and_routing() {
     // when it was written and drifted as names were declared; the gate's rule is
     // unchanged — a name is declared only with an executable or explicitly
     // refusing path behind it, and the count is a measurement, not a target.
-    assert_eq!(fns, 1230, "stdlib function declarations");
+    // 1226: synced with Tallow-Language spec/generated.json (93 modules, 1226 fns).
+    assert_eq!(fns, 1226, "stdlib function declarations");
 
     // Routing: every module answers the dispatcher. A bogus function name is
     // used so nothing executes — `None` for the unknown name and `Some` are both

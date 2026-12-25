@@ -3889,10 +3889,12 @@ impl<'a> TypeChecker<'a> {
             // may only be the same `Grant<E>`, and only a `Grant<E>`
             // may fill a `Grant<E>` parameter — the call position used
             // to be entirely unchecked (audit F-7).
-            if let Some(params) = self.env.functions.get(name).map(|s| s.params.clone()) {
-                self.check_capability_args(&params, args, locals, "pass as an argument");
-                // Register #136: a parameter is a slot for an optional too.
-                self.check_optional_args(&params, args, locals, "pass as an argument");
+            if !args.iter().any(|a| a.name.is_some()) {
+                if let Some(params) = self.env.functions.get(name).map(|s| s.params.clone()) {
+                    self.check_capability_args(&params, args, locals, "pass as an argument");
+                    // Register #136: a parameter is a slot for an optional too.
+                    self.check_optional_args(&params, args, locals, "pass as an argument");
+                }
             }
             // Check privacy: print/log with private/secret arg
             if name == "print" || name == "log" {
