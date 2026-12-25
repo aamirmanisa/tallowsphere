@@ -110,6 +110,7 @@ fn kem_labeled_expand(prk: &[u8], label: &[u8], info: &[u8], len: usize) -> Vec<
 }
 
 /// The key schedule of §5.1 for base mode (empty PSK, empty psk_id).
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 struct Context {
     key: [u8; NK],
     base_nonce: [u8; NN],
@@ -205,10 +206,13 @@ pub fn open(
     ct: &[u8],
 ) -> Result<Vec<u8>, String> {
     let dh = recipient_sk.diffie_hellman(enc);
+    if dh.as_bytes().iter().fold(0u8, |acc, b| acc | *b) == 0 {
+        return Err("hpke: refusing low-order ephemeral public key (all-zero DH output)".into());
+    }
     let mut kem_ctx = enc.as_bytes().to_vec();
     kem_ctx.extend_from_slice(PublicKey::from(recipient_sk).as_bytes());
-    let shared = extract_and_expand(dh.as_bytes(), &kem_ctx);
-    let ctx = key_schedule(&shared, info);
+    let shared = zeroize::Zeroizing::new(extract_and_expand(dh.as_bytes(), &kem_ctx));
+    let ctx = key_schedule(shared.as_ref(), info);
     aead_open(&ctx, 0, aad, ct)
 }
 
@@ -232,16 +236,16 @@ pub fn public_key_from_hex(hex_str: &str) -> Result<PublicKey, String> {
 }
 
 pub fn secret_key_from_hex(hex_str: &str) -> Result<StaticSecret, String> {
-    let bytes = unhex(hex_str)?;
+    let bytes = zeroize::Zeroizing::new(unhex(hex_str)?);
     if bytes.len() != 32 {
         return Err(format!(
             "hpke: secret key must be 32 bytes, got {}",
             bytes.len()
         ));
     }
-    let mut arr = [0u8; 32];
+    let mut arr = zeroize::Zeroizing::new([0u8; 32]);
     arr.copy_from_slice(&bytes);
-    Ok(StaticSecret::from(arr))
+    Ok(StaticSecret::from(*arr))
 }
 
 pub fn hex(bytes: &[u8]) -> String {

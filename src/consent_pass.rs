@@ -169,13 +169,14 @@ impl<'a> ConsentPass<'a> {
                 }
                 // Check if object is a Consent-typed parameter
                 if self.is_consent_typed_ident(object, f) {
-                    self.diags.push(Diagnostic::error(
-                        "E0502",
-                        format!(
-                            "direct access to Consent value via .{method}() — use .with_consent {{}} to access inner data",
-                        ),
-                        expr.span,
-                    ));
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0502",
+                            format!("direct access to Consent value via .{method}()"),
+                            expr.span,
+                        )
+                        .with_help("unwrap inside `.with_consent { ... }` before calling methods on the inner value"),
+                    );
                 }
                 self.check_expr_consent(object, f);
                 for a in args {
@@ -185,13 +186,14 @@ impl<'a> ConsentPass<'a> {
             // Field access on a consent-typed param is a violation
             ExprKind::FieldAccess { object, field } => {
                 if self.is_consent_typed_ident(object, f) {
-                    self.diags.push(Diagnostic::error(
-                        "E0502",
-                        format!(
-                            "direct field access .{field} on Consent value — use .with_consent {{}} to access inner data",
-                        ),
-                        expr.span,
-                    ));
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0502",
+                            format!("direct field access .{field} on Consent value"),
+                            expr.span,
+                        )
+                        .with_help("unwrap inside `.with_consent { ... }` before accessing inner fields"),
+                    );
                 }
                 self.check_expr_consent(object, f);
             }
@@ -203,13 +205,16 @@ impl<'a> ConsentPass<'a> {
                         // Check if callee function expects Consent type
                         if let ExprKind::Ident(fn_name) = &callee.kind {
                             if !self.fn_accepts_consent(fn_name) {
-                                self.diags.push(Diagnostic::error(
-                                    "E0502",
-                                    format!(
-                                        "passing Consent value to function `{fn_name}` which does not accept Consent<T> — use .with_consent {{}} to unwrap first",
-                                    ),
-                                    a.value.span,
-                                ));
+                                self.diags.push(
+                                    Diagnostic::error(
+                                        "E0502",
+                                        format!(
+                                            "passing Consent value to function `{fn_name}` which does not accept Consent<T>"
+                                        ),
+                                        a.value.span,
+                                    )
+                                    .with_help("unwrap inside `.with_consent { ... }` first, or accept `Consent<T>` in the callee"),
+                                );
                             }
                         }
                     }

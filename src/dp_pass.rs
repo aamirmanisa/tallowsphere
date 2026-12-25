@@ -157,14 +157,20 @@ impl<'a> DPBudgetPass<'a> {
         // Check for add_noise usage
         let uses_add_noise = self.body_uses_add_noise(&f.body);
         if uses_add_noise && !has_epsilon {
-            self.diags.push(Diagnostic::error(
-                "E0500",
-                format!(
-                    "function `{}` uses `add_noise` but has no @epsilon annotation",
+            self.diags.push(
+                Diagnostic::error(
+                    "E0500",
+                    format!(
+                        "function `{}` uses `add_noise` but has no @epsilon annotation",
+                        f.name
+                    ),
+                    f.span,
+                )
+                .with_help(format!(
+                    "annotate `{}` with `@epsilon(0.1)` (or another finite positive privacy budget)",
                     f.name
-                ),
-                f.span,
-            ));
+                )),
+            );
         }
 
         // Check call graph for budget composition and purpose violations
@@ -181,14 +187,17 @@ impl<'a> DPBudgetPass<'a> {
             if let Some(caller_p) = caller_purpose {
                 if let Some(callee_p) = purpose_map.get(callee_name.as_str()) {
                     if caller_p != callee_p {
-                        self.diags.push(Diagnostic::error(
-                            "E0506",
-                            format!(
-                                "purpose mismatch: `{}` has @purpose(\"{}\") but calls `{}` with @purpose(\"{}\")",
-                                f.name, caller_p, callee_name, callee_p
-                            ),
-                            f.span,
-                        ));
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0506",
+                                format!(
+                                    "purpose mismatch: `{}` has @purpose(\"{}\") but calls `{}` with @purpose(\"{}\")",
+                                    f.name, caller_p, callee_name, callee_p
+                                ),
+                                f.span,
+                            )
+                            .with_help("align `@purpose(...)` annotations or isolate distinct purposes into separate entry points"),
+                        );
                     }
                 }
             }
@@ -200,14 +209,17 @@ impl<'a> DPBudgetPass<'a> {
             .copied()
             .unwrap_or(self.budget_threshold);
         if cumulative_epsilon > budget_threshold && has_epsilon {
-            self.diags.push(Diagnostic::warning(
-                "W0500",
-                format!(
-                    "cumulative epsilon {cumulative_epsilon:.2} exceeds budget threshold {budget_threshold:.2} in function `{}`",
-                    f.name
-                ),
-                f.span,
-            ));
+            self.diags.push(
+                Diagnostic::warning(
+                    "W0500",
+                    format!(
+                        "cumulative epsilon {cumulative_epsilon:.2} exceeds budget threshold {budget_threshold:.2} in function `{}`",
+                        f.name
+                    ),
+                    f.span,
+                )
+                .with_help("reduce per-call `@epsilon(...)` values or raise `@budget(...)` explicitly after privacy review"),
+            );
         }
     }
 

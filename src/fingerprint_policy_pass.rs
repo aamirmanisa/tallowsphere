@@ -702,8 +702,14 @@ impl<'a> FingerprintPolicyPass<'a> {
                     }
                 }
             }
-            // Without a declaration there is nothing to gate against; one
-            // program-level diagnostic is enough (never a per-site flood).
+            // Without a declaration, we still cannot silently allow grey-zone
+            // features (E5104) under the default monitored network mode just
+            // because E5100 was waived.
+            for use_site in &features {
+                if use_site.kind.is_grey_zone() && !self.waiver_suppresses("E5104", &use_site.fn_name) {
+                    self.report_monitored(use_site);
+                }
+            }
             return self.diags;
         }
 
