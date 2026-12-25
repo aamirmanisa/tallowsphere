@@ -1270,6 +1270,8 @@ impl<'a> CodeGen<'a> {
             // same source compiles on both planes instead of failing on one.
             ("modified_at", LLType::I64),
             ("mode", LLType::I64),
+            ("inode", LLType::I64),
+            ("nlink", LLType::I64),
         ]
         .into_iter()
         .enumerate()
@@ -2235,6 +2237,7 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i32 @tallow_fs_copy_range(ptr, ptr, i64, i64)\n");
         ir.push_str("declare i32 @tallow_fs_set_mtime(ptr, i64)\n");
         ir.push_str("declare i32 @tallow_fs_chmod(ptr, i64)\n");
+        ir.push_str("declare i32 @tallow_fs_link(ptr, ptr)\n");
         ir.push_str("declare i32 @tallow_fs_remove_dir_all(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_read_lines(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_list_dir(ptr)\n");
@@ -29664,6 +29667,7 @@ impl<'a> CodeGen<'a> {
             "copy_range" => Ok(Some(self.emit_fs_copy_range(args)?)),
             "set_mtime" => Ok(Some(self.emit_fs_set_mtime(args)?)),
             "chmod" => Ok(Some(self.emit_fs_chmod(args)?)),
+            "link" => Ok(Some(self.emit_fs_link(args)?)),
             "remove_dir_all" => Ok(Some(self.emit_fs_remove_dir_all(args)?)),
             "read_lines" => Ok(Some(self.emit_fs_read_lines(args)?)),
             "list_dir" | "readdir" => Ok(Some(self.emit_fs_list_dir(args)?)),
@@ -30141,6 +30145,22 @@ impl<'a> CodeGen<'a> {
         Ok(self.emit_fs_check_rc(&rc, "fs.chmod: "))
     }
 
+    /// `fs.link(src, dst)` -> Nil, via `tallow_fs_link`.
+    fn emit_fs_link(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
+        if args.len() < 2 {
+            return Err("fs.link requires (src, dst)".into());
+        }
+        let src_val = self.emit_expr(&args[0].value)?;
+        let src = self.coerce_to_string(&src_val)?;
+        let dst_val = self.emit_expr(&args[1].value)?;
+        let dst = self.coerce_to_string(&dst_val)?;
+        let rc = self.fresh_reg();
+        self.emit_line(&format!(
+            "{rc} = call i32 @tallow_fs_link(ptr {src}, ptr {dst})"
+        ));
+        Ok(self.emit_fs_check_rc(&rc, "fs.link: "))
+    }
+
     /// `fs.copy_range(src, dst, offset, len)` -> Nil, via `tallow_fs_copy_range`.
     ///
     /// Appends `len` bytes of `src` from `offset` to `dst`. The runtime fails on
@@ -30197,7 +30217,7 @@ impl<'a> CodeGen<'a> {
         let path = self.coerce_to_string(&path_val)?;
 
         let buf = self.fresh_reg();
-        self.emit_line(&format!("{buf} = alloca [6 x i64]"));
+        self.emit_line(&format!("{buf} = alloca [8 x i64]"));
         let rc = self.fresh_reg();
         self.emit_line(&format!(
             "{rc} = call i32 @tallow_fs_stat(ptr {path}, ptr {buf})"
@@ -30215,7 +30235,7 @@ impl<'a> CodeGen<'a> {
 
         // Load the six integer slots.
         let mut slots: Vec<String> = Vec::new();
-        for i in 0..6 {
+        for i in 0..8 {
             let slot_ptr = self.fresh_reg();
             self.emit_line(&format!(
                 "{slot_ptr} = getelementptr i64, ptr {buf}, i64 {i}"
@@ -30238,6 +30258,8 @@ impl<'a> CodeGen<'a> {
             ("created", slots[4].clone(), LLType::I64),
             ("modified_at", slots[3].clone(), LLType::I64),
             ("mode", slots[5].clone(), LLType::I64),
+            ("inode", slots[6].clone(), LLType::I64),
+            ("nlink", slots[7].clone(), LLType::I64),
         ];
         self.build_result_struct("FileInfo", &fields, "true")
     }

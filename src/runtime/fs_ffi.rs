@@ -228,10 +228,15 @@ pub unsafe extern "C" fn tallow_fs_stat(path: *const c_char, out: *mut i64) -> i
                 {
                     use std::os::unix::fs::PermissionsExt;
                     *out.add(5) = i64::from(md.permissions().mode() & 0o7777);
+                    use std::os::unix::fs::MetadataExt;
+                    *out.add(6) = md.ino() as i64;
+                    *out.add(7) = md.nlink() as i64;
                 }
                 #[cfg(not(unix))]
                 {
                     *out.add(5) = 0;
+                    *out.add(6) = 0;
+                    *out.add(7) = 1;
                 }
             }
             0
@@ -471,6 +476,27 @@ pub unsafe extern "C" fn tallow_fs_set_mtime(path: *const c_char, secs: i64) -> 
         Ok(()) => 0,
         Err(e) => {
             set_last_error(format!("set_mtime: cannot set mtime on '{p}': {e}"));
+            -1
+        }
+    }
+}
+
+/// `fs.link(src, dst)` — create a hard link; 0 on success, -1 with
+/// `tallow_last_error` set.
+///
+/// # Safety
+///
+/// Same contract as `tallow_fs_set_mtime`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_fs_link(src: *const c_char, dst: *const c_char) -> i32 {
+    let (Some(s), Some(d)) = (unsafe { cstr_to_str(src) }, unsafe { cstr_to_str(dst) }) else {
+        set_last_error("link: null path".to_string());
+        return -1;
+    };
+    match std::fs::hard_link(s, d) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_last_error(format!("link: cannot link {s} -> {d}: {e}"));
             -1
         }
     }
