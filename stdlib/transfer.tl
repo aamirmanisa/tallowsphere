@@ -656,7 +656,9 @@ native fn QuicTransfer.connect(addr: String, server_name: String = "tallow-trans
 // native: open uni stream, send header + chunks, BLAKE3 hash
 native fn QuicTransfer.send_file(path: String, dest: String, pin: String = "") -> TransferResult
 
-/// This process's QUIC cert fingerprint, to share with a sender.
+/// This device's persistent QUIC identity fingerprint, to share
+/// with a peer for pinning. Stable across runs: cert+key persist in
+/// $TALLOW_IDENTITY_DIR or ~/.tallow/identity.
 // native: BLAKE3 of the process identity cert DER, hex
 native fn QuicTransfer.fingerprint() -> String
 
@@ -675,6 +677,130 @@ native fn QuicTransfer.status() -> QuicStatus
 /// Resume an interrupted file send from a byte offset
 // native: QUIC send with resume header (total_size + offset + hash)
 native fn QuicTransfer.send_resume(path: String, dest: String, offset: i64 = 0) -> TransferResult
+
+// ══════════════════════════════════════════════════════════════════
+// QuicSession — long-lived QUIC sessions (interpreter-only)
+//
+// Persistent device identity (cert+key in $TALLOW_IDENTITY_DIR or
+// ~/.tallow/identity, minted once) makes the fingerprint stable
+// across runs. Sessions pin mutually: connect() verifies the
+// server fingerprint and presents the device cert; listen() with
+// a client_pin only completes handshakes for that fingerprint.
+// BBR congestion by default ("cubic" to opt out), 16 MiB stream /
+// 64 MiB connection windows, 100 bidi + 100 uni streams.
+// Handles are structs carrying an i64 id; every call also accepts
+// the bare id. No native lowering, like the rest of this surface.
+// ══════════════════════════════════════════════════════════════════
+
+struct QuicSession {
+    id: i64,
+    peer_fingerprint: String,
+    remote_address: String,
+    congestion: String,
+    connected: bool,
+}
+
+struct QuicListener {
+    id: i64,
+    address: String,
+    port: i64,
+    fingerprint: String,
+    client_pin_required: bool,
+    congestion: String,
+}
+
+struct QuicSessionStream {
+    id: i64,
+    session_id: i64,
+    kind: String,
+    can_send: bool,
+    can_recv: bool,
+}
+
+struct QuicSessionStats {
+    rtt_ms: f64,
+    min_rtt_ms: f64,
+    cwnd: i64,
+    // -1: quinn does not expose bytes in flight.
+    bytes_in_flight: i64,
+    pacing_rate_bps: i64,
+    ssthresh: i64,
+    lost_packets: i64,
+    lost_bytes: i64,
+    sent_packets: i64,
+    congestion_events: i64,
+    current_mtu: i64,
+    udp_tx_bytes: i64,
+    udp_rx_bytes: i64,
+    udp_tx_datagrams: i64,
+    udp_rx_datagrams: i64,
+}
+
+/// Connect a session to addr ("ip:port"). `pin` is the peer's
+/// device fingerprint (or TALLOW_QUIC_PIN); without it webpki
+/// roots apply and self-signed peers are rejected. `congestion`
+/// is "bbr" (default) or "cubic".
+// native: quinn client, pinned server + device client cert
+native fn QuicSession.connect(addr: String, pin: String = "", congestion: String = "bbr") -> QuicSession
+
+/// Listen for sessions. With `client_pin`, only that device
+/// fingerprint may connect (mutual pinning); without it a client
+/// cert is still requested so peer_fingerprint is known.
+// native: quinn server endpoint held in the session registry
+native fn QuicSession.listen(addr: String = "0.0.0.0:6881", client_pin: String = "", congestion: String = "bbr") -> QuicListener
+
+/// Accept one session on a listener. Timeout in seconds;
+/// 0 waits forever.
+// native: endpoint.accept with deadline
+native fn QuicSession.accept(listener: QuicListener, timeout: i64 = 30) -> QuicSession
+
+/// Open a unidirectional (send-only) stream on a session.
+// native: Connection::open_uni
+native fn QuicSession.open_uni(session: QuicSession) -> QuicSessionStream
+
+/// Open a bidirectional stream on a session.
+// native: Connection::open_bi
+native fn QuicSession.open_bi(session: QuicSession) -> QuicSessionStream
+
+/// Accept a peer-opened unidirectional (receive-only) stream.
+// native: Connection::accept_uni with deadline
+native fn QuicSession.accept_uni(session: QuicSession, timeout: i64 = 30) -> QuicSessionStream
+
+/// Accept a peer-opened bidirectional stream.
+// native: Connection::accept_bi with deadline
+native fn QuicSession.accept_bi(session: QuicSession, timeout: i64 = 30) -> QuicSessionStream
+
+/// Write all of `data` to a stream; returns bytes written.
+/// A String is also accepted at runtime.
+// native: SendStream::write_all under flow control
+native fn QuicSession.write(stream: QuicSessionStream, data: Bytes) -> i64
+
+/// Read up to `max` bytes from a stream (one read); empty Bytes
+/// at EOF. Blocks until data or EOF.
+// native: RecvStream::read
+native fn QuicSession.read(stream: QuicSessionStream, max: i64 = 65536) -> Bytes
+
+/// Half-close a stream's send side (FIN); a bi stream's receive
+/// side stays readable.
+// native: SendStream::finish
+native fn QuicSession.finish(stream: QuicSessionStream) -> bool
+
+/// Live connection statistics (RTT, cwnd, loss, UDP counters).
+// native: Connection::stats + congestion metrics
+native fn QuicSession.stats(session: QuicSession) -> QuicSessionStats
+
+/// Close a session and drop its streams.
+// native: Connection::close + registry removal
+native fn QuicSession.close(session: QuicSession) -> bool
+
+/// Close a listener (accepted sessions keep their connections).
+// native: Endpoint::close + registry removal
+native fn QuicSession.close_listener(listener: QuicListener) -> bool
+
+/// This device's persistent identity fingerprint, to share with
+/// a peer for pinning. Same value as QuicTransfer.fingerprint().
+// native: BLAKE3 of the persisted device cert DER, hex
+native fn QuicSession.fingerprint() -> String
 
 // ══════════════════════════════════════════════════════════════════
 // Phase 60: Code Phrase Pairing, Relay Server, Resume

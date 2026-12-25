@@ -9,11 +9,19 @@
 //! Phase 61: Multi-file send, folder send, compression during transfer,
 //! parallel streams config, bandwidth limiting, and watch mode.
 //!
-//! Self-signed certificates are generated at runtime via rcgen.
-//! Client-side server-cert verification is HARDENED BY DEFAULT (W5
-//! decision D, 2026-09-27): webpki-root CA verification is required.
+//! Self-signed certificates are generated via rcgen. The device
+//! identity is PERSISTENT: cert+key live on disk (see
+//! `identity_dir`), generated once, so the fingerprint a peer pins
+//! is stable across runs. Client-side server-cert verification is
+//! HARDENED BY DEFAULT (W5 decision D, 2026-09-27): webpki-root CA
+//! verification is required unless a fingerprint pin is supplied.
 //! `dangerous_skip_verify` (non-default) opts out for dev/LAN
-//! self-signed peers; peer pinning/TOFU remains the close-out arc.
+//! self-signed peers.
+//!
+//! QuicSession (bottom of this file) is the long-lived session API:
+//! mutual fingerprint pinning, BBR by default, a handle registry
+//! over one shared tokio runtime. Interpreter-only, like the rest
+//! of the transfer surface; no native lowering.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -24,34 +32,180 @@ use super::StdlibResult;
 
 // ── Self-Signed Certificate Generation (rcgen) ──
 
-/// The process's QUIC identity: one self-signed cert, generated once.
-/// Its fingerprint (BLAKE3 of the DER, hex) is what a sender pins —
-/// see docs/QUIC-TRUST.md.
+/// The device QUIC identity: one self-signed cert, generated once
+/// and persisted on disk so its fingerprint (BLAKE3 of the DER,
+/// hex) — what a peer pins, see docs/QUIC-TRUST.md — is stable
+/// across runs and processes.
+#[derive(Clone)]
 struct QuicIdentity {
     cert_der: Vec<u8>,
     key_der: Vec<u8>,
     fingerprint: String,
 }
 
+impl QuicIdentity {
+    fn from_der(cert_der: Vec<u8>, key_der: Vec<u8>) -> Self {
+        let fingerprint = blake3::hash(&cert_der).to_hex().to_string();
+        Self {
+            cert_der,
+            key_der,
+            fingerprint,
+        }
+    }
+
+    fn cert(&self) -> rustls::pki_types::CertificateDer<'static> {
+        rustls::pki_types::CertificateDer::from(self.cert_der.clone())
+    }
+
+    fn key(&self) -> Result<rustls::pki_types::PrivateKeyDer<'static>, String> {
+        rustls::pki_types::PrivateKeyDer::try_from(self.key_der.clone())
+            .map_err(|e| format!("key conversion failed: {e}"))
+    }
+}
+
+const IDENTITY_CERT_FILE: &str = "device-cert.der";
+const IDENTITY_KEY_FILE: &str = "device-key.der";
+
+/// Where the persistent identity lives: `$TALLOW_IDENTITY_DIR`, else
+/// `$HOME/.tallow/identity`.
+fn identity_dir() -> Result<std::path::PathBuf, String> {
+    if let Ok(dir) = std::env::var("TALLOW_IDENTITY_DIR") {
+        if !dir.trim().is_empty() {
+            return Ok(std::path::PathBuf::from(dir));
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or("QUIC identity: HOME is not set; set TALLOW_IDENTITY_DIR")?;
+    Ok(std::path::PathBuf::from(home)
+        .join(".tallow")
+        .join("identity"))
+}
+
 fn quic_identity() -> Result<&'static QuicIdentity, String> {
     static IDENTITY: std::sync::OnceLock<Result<QuicIdentity, String>> =
         std::sync::OnceLock::new();
     IDENTITY
-        .get_or_init(|| {
-            let subject_alt_names =
-                vec!["localhost".to_string(), "tallow-transfer".to_string()];
-            let cert = rcgen::generate_simple_self_signed(subject_alt_names)
-                .map_err(|e| format!("cert gen failed: {e}"))?;
-            let cert_der = cert.cert.der().to_vec();
-            let fingerprint = blake3::hash(&cert_der).to_hex().to_string();
-            Ok(QuicIdentity {
-                cert_der,
-                key_der: cert.key_pair.serialize_der(),
-                fingerprint,
-            })
-        })
+        .get_or_init(|| load_or_create_identity_in(&identity_dir()?))
         .as_ref()
         .map_err(|e| e.clone())
+}
+
+/// Load the identity in `dir`, generating and persisting one on
+/// first use. Never overwrites an existing (even partial/corrupt)
+/// identity: silently minting a new one would change the pinned
+/// fingerprint under peers, so those cases are errors the operator
+/// resolves by removing the directory.
+fn load_or_create_identity_in(dir: &std::path::Path) -> Result<QuicIdentity, String> {
+    let existed = dir.exists();
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("QUIC identity: create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    if !existed {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+
+    if let Some(identity) = try_load_identity(dir)? {
+        return Ok(identity);
+    }
+
+    let subject_alt_names = vec!["localhost".to_string(), "tallow-transfer".to_string()];
+    let cert = rcgen::generate_simple_self_signed(subject_alt_names)
+        .map_err(|e| format!("cert gen failed: {e}"))?;
+    let identity = QuicIdentity::from_der(cert.cert.der().to_vec(), cert.key_pair.serialize_der());
+
+    // Key first, then cert, both create_new: a concurrent process
+    // racing us either wins both files or sees AlreadyExists and
+    // loads the winner's identity instead of clobbering it.
+    for (name, bytes, mode) in [
+        (IDENTITY_KEY_FILE, &identity.key_der, 0o600u32),
+        (IDENTITY_CERT_FILE, &identity.cert_der, 0o644u32),
+    ] {
+        match write_new_file(&dir.join(name), bytes, mode) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return wait_load_identity(dir);
+            }
+            Err(e) => {
+                return Err(format!(
+                    "QUIC identity: write {}: {e}",
+                    dir.join(name).display()
+                ));
+            }
+        }
+    }
+    Ok(identity)
+}
+
+/// `Ok(None)` when no complete identity is on disk yet (neither
+/// file, or a peer process is mid-generation). A complete but
+/// corrupt/mismatched pair is an error, not a regeneration trigger.
+fn try_load_identity(dir: &std::path::Path) -> Result<Option<QuicIdentity>, String> {
+    let cert_path = dir.join(IDENTITY_CERT_FILE);
+    let key_path = dir.join(IDENTITY_KEY_FILE);
+    if !cert_path.exists() || !key_path.exists() {
+        return Ok(None);
+    }
+    let cert_der = std::fs::read(&cert_path)
+        .map_err(|e| format!("QUIC identity: read {}: {e}", cert_path.display()))?;
+    let key_der = std::fs::read(&key_path)
+        .map_err(|e| format!("QUIC identity: read {}: {e}", key_path.display()))?;
+    #[cfg(unix)]
+    {
+        // Tighten a key file that was created or loosened elsewhere.
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+    }
+    // Validate the pair actually loads as a TLS identity; a corrupt
+    // or mismatched pair must fail here, not at first connect.
+    let _ = crate::net::tls_provider::install();
+    let identity = QuicIdentity::from_der(cert_der, key_der);
+    rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert()], identity.key()?)
+        .map_err(|e| {
+            format!(
+                "QUIC identity: cert/key in {} do not load ({e}); \
+                 remove {} to mint a new identity (fingerprint will change)",
+                dir.display(),
+                dir.display()
+            )
+        })?;
+    Ok(Some(identity))
+}
+
+/// After losing a create race, poll briefly for the winner to
+/// finish writing both files.
+fn wait_load_identity(dir: &std::path::Path) -> Result<QuicIdentity, String> {
+    for _ in 0..50 {
+        if let Some(identity) = try_load_identity(dir)? {
+            return Ok(identity);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(format!(
+        "QUIC identity: incomplete identity in {} (one of {IDENTITY_CERT_FILE}/\
+         {IDENTITY_KEY_FILE} missing); remove the directory to mint a new identity \
+         (fingerprint will change)",
+        dir.display()
+    ))
+}
+
+fn write_new_file(path: &std::path::Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// This process's QUIC cert fingerprint, for out-of-band sharing.
@@ -59,19 +213,112 @@ pub fn quic_fingerprint() -> Result<String, String> {
     Ok(quic_identity()?.fingerprint.clone())
 }
 
-/// Create a QUIC server config from the process identity cert.
+/// Congestion controller choice for a session. BBR is the session
+/// default (better on lossy/high-BDP paths); CUBIC is quinn's
+/// default and what the legacy one-shot transfer paths keep using.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Congestion {
+    Bbr,
+    Cubic,
+}
+
+impl Congestion {
+    fn parse(arg: Option<&str>) -> Result<Self, String> {
+        match arg.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("bbr") => Ok(Self::Bbr),
+            Some("cubic") => Ok(Self::Cubic),
+            Some(other) => Err(format!(
+                "unknown congestion controller '{other}' (expected \"bbr\" or \"cubic\")"
+            )),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bbr => "bbr",
+            Self::Cubic => "cubic",
+        }
+    }
+}
+
+/// Transport tuning for long-lived sessions: 16 MiB per-stream and
+/// 64 MiB connection receive windows so a single stream can fill a
+/// fat pipe, 100 concurrent bidi + uni streams, keepalives so an
+/// idle session survives NATs inside the 60s idle timeout.
+fn session_transport_config(congestion: Congestion) -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_bidi_streams(100u32.into());
+    transport.max_concurrent_uni_streams(100u32.into());
+    transport.stream_receive_window((16u32 * 1024 * 1024).into());
+    transport.receive_window((64u32 * 1024 * 1024).into());
+    transport.send_window(64u64 * 1024 * 1024);
+    transport.max_idle_timeout(Some(
+        quinn::IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
+    ));
+    transport.keep_alive_interval(Some(Duration::from_secs(15)));
+    transport.initial_mtu(1350);
+    match congestion {
+        Congestion::Bbr => {
+            transport.congestion_controller_factory(Arc::new(
+                quinn::congestion::BbrConfig::default(),
+            ));
+        }
+        Congestion::Cubic => {
+            transport.congestion_controller_factory(Arc::new(
+                quinn::congestion::CubicConfig::default(),
+            ));
+        }
+    }
+    transport
+}
+
+/// Legacy one-shot transfer tuning (unchanged behaviour).
+fn legacy_transport_config() -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_uni_streams(100u32.into());
+    transport.max_idle_timeout(Some(
+        quinn::IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
+    ));
+    transport.initial_mtu(1350);
+    transport
+}
+
+/// Create a QUIC server config from the device identity cert.
+/// Legacy path: no client authentication.
 fn create_server_config() -> Result<quinn::ServerConfig, String> {
-    // Ensure ring provider is installed
+    create_server_config_with(None, legacy_transport_config())
+}
+
+/// Session server config: always requests a client certificate so
+/// the peer's fingerprint is known; when `client_pin` is set the
+/// handshake only completes for that exact fingerprint (mutual
+/// pinning).
+fn create_server_config_session(
+    client_pin: Option<&str>,
+    congestion: Congestion,
+) -> Result<quinn::ServerConfig, String> {
+    create_server_config_with(
+        Some(PinnedClientVerifier {
+            fingerprint: client_pin.map(|s| s.trim().to_string()),
+        }),
+        session_transport_config(congestion),
+    )
+}
+
+fn create_server_config_with(
+    client_verifier: Option<PinnedClientVerifier>,
+    transport: quinn::TransportConfig,
+) -> Result<quinn::ServerConfig, String> {
     let _ = crate::net::tls_provider::install();
-
     let identity = quic_identity()?;
-    let cert_der = rustls::pki_types::CertificateDer::from(identity.cert_der.clone());
-    let key_der = rustls::pki_types::PrivateKeyDer::try_from(identity.key_der.clone())
-        .map_err(|e| format!("key conversion failed: {e}"))?;
 
-    let mut server_crypto = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der)
+    let builder = rustls::ServerConfig::builder();
+    let builder = match client_verifier {
+        Some(verifier) => builder.with_client_cert_verifier(Arc::new(verifier)),
+        None => builder.with_no_client_auth(),
+    };
+    let mut server_crypto = builder
+        .with_single_cert(vec![identity.cert()], identity.key()?)
         .map_err(|e| format!("rustls config failed: {e}"))?;
     // QUIC requires ALPN; without it the handshake never completes.
     server_crypto.alpn_protocols = vec![b"tallow-transfer".to_vec()];
@@ -80,15 +327,7 @@ fn create_server_config() -> Result<quinn::ServerConfig, String> {
         quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)
             .map_err(|e| format!("quic server config failed: {e}"))?,
     ));
-
-    // Tune transport for file transfer
-    let transport = Arc::get_mut(&mut server_config.transport).unwrap();
-    transport.max_concurrent_uni_streams(100u32.into());
-    transport.max_idle_timeout(Some(
-        quinn::IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
-    ));
-    transport.initial_mtu(1350);
-
+    server_config.transport_config(Arc::new(transport));
     Ok(server_config)
 }
 
@@ -121,8 +360,55 @@ async fn connect_timeout(
 }
 
 /// Verifier that accepts exactly one certificate: the one whose
-/// BLAKE3 fingerprint was pinned out of band. Handshake signatures are
-/// still verified with the crypto provider.
+/// BLAKE3 fingerprint of a cert DER, hex — the pin format.
+fn cert_fingerprint(cert_der: &[u8]) -> String {
+    blake3::hash(cert_der).to_hex().to_string()
+}
+
+fn fingerprint_matches(cert_der: &[u8], pin: &str) -> bool {
+    cert_fingerprint(cert_der).eq_ignore_ascii_case(pin.trim())
+}
+
+fn verify_tls12_signature(
+    message: &[u8],
+    cert: &rustls::pki_types::CertificateDer,
+    dss: &rustls::DigitallySignedStruct,
+) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    rustls::crypto::verify_tls12_signature(
+        message,
+        cert,
+        dss,
+        &rustls::crypto::CryptoProvider::get_default()
+            .expect("crypto provider installed")
+            .signature_verification_algorithms,
+    )
+}
+
+fn verify_tls13_signature(
+    message: &[u8],
+    cert: &rustls::pki_types::CertificateDer,
+    dss: &rustls::DigitallySignedStruct,
+) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    rustls::crypto::verify_tls13_signature(
+        message,
+        cert,
+        dss,
+        &rustls::crypto::CryptoProvider::get_default()
+            .expect("crypto provider installed")
+            .signature_verification_algorithms,
+    )
+}
+
+fn supported_verify_schemes() -> Vec<rustls::SignatureScheme> {
+    rustls::crypto::CryptoProvider::get_default()
+        .expect("crypto provider installed")
+        .signature_verification_algorithms
+        .supported_schemes()
+}
+
+/// Verifier that accepts exactly one server certificate: the one
+/// whose BLAKE3 fingerprint was pinned out of band. Handshake
+/// signatures are still verified with the crypto provider.
 #[derive(Debug)]
 struct PinnedVerifier {
     fingerprint: String,
@@ -137,8 +423,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedVerifier {
         _ocsp_response: &[u8],
         _now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        let actual = blake3::hash(end_entity.as_ref()).to_hex().to_string();
-        if actual.eq_ignore_ascii_case(self.fingerprint.trim()) {
+        if fingerprint_matches(end_entity.as_ref(), &self.fingerprint) {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::InvalidCertificate(
@@ -153,14 +438,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedVerifier {
         cert: &rustls::pki_types::CertificateDer,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::CryptoProvider::get_default()
-                .expect("crypto provider installed")
-                .signature_verification_algorithms,
-        )
+        verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -169,21 +447,74 @@ impl rustls::client::danger::ServerCertVerifier for PinnedVerifier {
         cert: &rustls::pki_types::CertificateDer,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::CryptoProvider::get_default()
-                .expect("crypto provider installed")
-                .signature_verification_algorithms,
-        )
+        verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::CryptoProvider::get_default()
-            .expect("crypto provider installed")
-            .signature_verification_algorithms
-            .supported_schemes()
+        supported_verify_schemes()
+    }
+}
+
+/// Server-side mirror of `PinnedVerifier` for mutual pinning.
+/// With a pin, a client certificate is mandatory and must match
+/// it exactly. Without one, a certificate is still requested (so
+/// the peer fingerprint is known after accept) but optional and
+/// any identity is accepted — enforcement is the pin's job.
+#[derive(Debug)]
+struct PinnedClientVerifier {
+    fingerprint: Option<String>,
+}
+
+impl rustls::server::danger::ClientCertVerifier for PinnedClientVerifier {
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        self.fingerprint.is_some()
+    }
+
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer,
+        _intermediates: &[rustls::pki_types::CertificateDer],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+        match &self.fingerprint {
+            None => Ok(rustls::server::danger::ClientCertVerified::assertion()),
+            Some(pin) if fingerprint_matches(end_entity.as_ref(), pin) => {
+                Ok(rustls::server::danger::ClientCertVerified::assertion())
+            }
+            Some(_) => Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            )),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        supported_verify_schemes()
     }
 }
 
@@ -200,42 +531,67 @@ fn create_client_config() -> Result<quinn::ClientConfig, String> {
 }
 
 fn create_client_config_pinned(pin: Option<&str>) -> Result<quinn::ClientConfig, String> {
+    create_client_config_with(pin, legacy_transport_config(), false)
+}
+
+/// Session client config: presents the device identity certificate
+/// (so a pinning server can authenticate us) and uses session
+/// transport tuning with the chosen congestion controller.
+fn create_client_config_session(
+    pin: Option<&str>,
+    congestion: Congestion,
+) -> Result<quinn::ClientConfig, String> {
+    create_client_config_with(pin, session_transport_config(congestion), true)
+}
+
+fn create_client_config_with(
+    pin: Option<&str>,
+    transport: quinn::TransportConfig,
+    present_identity: bool,
+) -> Result<quinn::ClientConfig, String> {
     let _ = crate::net::tls_provider::install();
 
-    if let Some(fingerprint) = pin {
-        let mut crypto = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
-                fingerprint: fingerprint.to_string(),
-            }))
-            .with_no_client_auth();
-        crypto.alpn_protocols = vec![b"tallow-transfer".to_vec()];
-        let mut client_config = quinn::ClientConfig::new(Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
-                .map_err(|e| format!("quic client config failed: {e}"))?,
-        ));
-        let mut transport = quinn::TransportConfig::default();
-        transport.max_concurrent_uni_streams(100u32.into());
-        transport.max_idle_timeout(Some(
-            quinn::IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
-        ));
-        client_config.transport_config(Arc::new(transport));
-        return Ok(client_config);
+    // Server authentication: fingerprint pin when given, else
+    // webpki roots (or skip-verify under its non-default feature).
+    // Client authentication: the device identity when
+    // `present_identity`, else none (legacy one-shot paths).
+    macro_rules! finish {
+        ($builder:expr) => {{
+            let builder = $builder;
+            if present_identity {
+                let identity = quic_identity()?;
+                builder
+                    .with_client_auth_cert(vec![identity.cert()], identity.key()?)
+                    .map_err(|e| format!("client auth cert failed: {e}"))?
+            } else {
+                builder.with_no_client_auth()
+            }
+        }};
     }
 
-    #[cfg(feature = "dangerous_skip_verify")]
-    let mut crypto = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
-        .with_no_client_auth();
-
-    #[cfg(not(feature = "dangerous_skip_verify"))]
-    let mut crypto = {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth()
+    let mut crypto = if let Some(fingerprint) = pin {
+        finish!(
+            rustls::ClientConfig::builder()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
+                    fingerprint: fingerprint.to_string(),
+                }))
+        )
+    } else {
+        #[cfg(feature = "dangerous_skip_verify")]
+        {
+            finish!(
+                rustls::ClientConfig::builder()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
+            )
+        }
+        #[cfg(not(feature = "dangerous_skip_verify"))]
+        {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            finish!(rustls::ClientConfig::builder().with_root_certificates(roots))
+        }
     };
 
     crypto.alpn_protocols = vec![b"tallow-transfer".to_vec()];
@@ -243,14 +599,7 @@ fn create_client_config_pinned(pin: Option<&str>) -> Result<quinn::ClientConfig,
         quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
             .map_err(|e| format!("quic client config failed: {e}"))?,
     ));
-
-    let mut transport = quinn::TransportConfig::default();
-    transport.max_concurrent_uni_streams(100u32.into());
-    transport.max_idle_timeout(Some(
-        quinn::IdleTimeout::try_from(Duration::from_secs(60)).unwrap(),
-    ));
     client_config.transport_config(Arc::new(transport));
-
     Ok(client_config)
 }
 
@@ -1679,6 +2028,20 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "quic_send_bytes" => Some(quic_send_bytes(&args)),
         "quic_status" => Some(quic_status(&args)),
         "quic_fingerprint" => Some(quic_fingerprint().map(Value::String)),
+        // QuicSession: long-lived sessions, mutual pinning, BBR
+        "quic_session_connect" => Some(quic_session_connect(&args)),
+        "quic_session_listen" => Some(quic_session_listen(&args)),
+        "quic_session_accept" => Some(quic_session_accept(&args)),
+        "quic_session_open_uni" => Some(quic_session_open_uni(&args)),
+        "quic_session_open_bi" => Some(quic_session_open_bi(&args)),
+        "quic_session_accept_uni" => Some(quic_session_accept_uni(&args)),
+        "quic_session_accept_bi" => Some(quic_session_accept_bi(&args)),
+        "quic_session_write" => Some(quic_session_write(&args)),
+        "quic_session_read" => Some(quic_session_read(&args)),
+        "quic_session_finish" => Some(quic_session_finish(&args)),
+        "quic_session_stats" => Some(quic_session_stats(&args)),
+        "quic_session_close" => Some(quic_session_close(&args)),
+        "quic_session_close_listener" => Some(quic_session_close_listener(&args)),
         // Phase 60: Code phrase, relay, resume
         "generate_code" => Some(generate_code(&args)),
         "code_to_port" => Some(code_to_port(&args)),
@@ -1757,7 +2120,8 @@ pub fn dispatch_method(object: &Value, method: &str, _args: Vec<Value>) -> Optio
             // Directory transfer structs
             | "DirReceiveResult" | "PackResult" | "UnpackResult"
             // HTTP share + live browser session
-            | "ShareLink" | "LiveShare" => match method {
+            | "ShareLink" | "LiveShare"
+            | "QuicSession" | "QuicListener" | "QuicSessionStream" | "QuicSessionStats" => match method {
                 "to_string" => Some(Ok(Value::String(format!("{:?}", object)))),
                 _ => None,
             },
@@ -7455,5 +7819,744 @@ mod tests {
     #[test]
     fn test_dispatch_routes_transport_status() {
         assert!(dispatch("transfer_transport_status", vec![]).is_some());
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════
+// QuicSession — long-lived QUIC sessions (interpreter-only)
+//
+// A handle registry over ONE shared tokio runtime: connect/listen
+// return structs carrying an i64 handle id, and every later call
+// takes that struct (or the bare id). Streams are stored per
+// handle behind tokio mutexes so a write/read blocks only its own
+// stream. Each call block_ons the shared runtime, so — like the
+// legacy one-shot paths — these must not be called from inside a
+// tokio runtime context. No native lowering, same as the rest of
+// the transfer surface.
+// ══════════════════════════════════════════════════════════════════
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+struct SessionEntry {
+    conn: quinn::Connection,
+    endpoint: quinn::Endpoint,
+    peer_fingerprint: String,
+    congestion: Congestion,
+    /// True for connect() sessions (own endpoint); accepted
+    /// sessions share the listener endpoint and must not close it.
+    owns_endpoint: bool,
+}
+
+struct ListenerEntry {
+    endpoint: quinn::Endpoint,
+    local_addr: SocketAddr,
+    client_pin_required: bool,
+    congestion: Congestion,
+}
+
+struct StreamEntry {
+    session_id: i64,
+    kind: &'static str, // "uni" | "bi"
+    send: Option<tokio::sync::Mutex<quinn::SendStream>>,
+    recv: Option<tokio::sync::Mutex<quinn::RecvStream>>,
+}
+
+#[derive(Default)]
+struct SessionRegistry {
+    next_id: i64,
+    sessions: HashMap<i64, Arc<SessionEntry>>,
+    listeners: HashMap<i64, Arc<ListenerEntry>>,
+    streams: HashMap<i64, Arc<StreamEntry>>,
+}
+
+impl SessionRegistry {
+    /// One id space across sessions/listeners/streams so a handle
+    /// can never be mistaken for another kind.
+    fn alloc_id(&mut self) -> i64 {
+        self.next_id += 1;
+        self.next_id
+    }
+}
+
+fn session_registry() -> &'static Mutex<SessionRegistry> {
+    static REGISTRY: std::sync::OnceLock<Mutex<SessionRegistry>> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(SessionRegistry::default()))
+}
+
+fn lock_registry() -> std::sync::MutexGuard<'static, SessionRegistry> {
+    match session_registry().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// The one runtime every session lives on. Endpoints/connections
+/// keep their driver tasks here between calls.
+fn session_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .thread_name("tallow-quic-session")
+                .build()
+                .map_err(|e| format!("session runtime: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+/// A handle argument: the struct a previous call returned, or its
+/// bare i64 id.
+fn handle_id(args: &[Value], idx: usize, what: &str) -> Result<i64, String> {
+    match args.get(idx) {
+        Some(Value::Int(n)) => i64::try_from(*n)
+            .map_err(|_| format!("QuicSession: {what} handle id out of range")),
+        Some(Value::Struct { fields, .. }) => fields
+            .iter()
+            .find(|(k, _)| k == "id")
+            .and_then(|(_, v)| match v {
+                Value::Int(n) => i64::try_from(*n).ok(),
+                _ => None,
+            })
+            .ok_or_else(|| format!("QuicSession: {what} struct has no integer id field")),
+        _ => Err(format!(
+            "QuicSession: {what} handle required (struct or id)"
+        )),
+    }
+}
+
+fn get_session(id: i64) -> Result<Arc<SessionEntry>, String> {
+    lock_registry()
+        .sessions
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("QuicSession: no session with id {id} (closed?)"))
+}
+
+fn get_listener(id: i64) -> Result<Arc<ListenerEntry>, String> {
+    lock_registry()
+        .listeners
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("QuicSession: no listener with id {id} (closed?)"))
+}
+
+fn get_stream(id: i64) -> Result<Arc<StreamEntry>, String> {
+    lock_registry()
+        .streams
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("QuicSession: no stream with id {id} (closed?)"))
+}
+
+/// Timeout argument in seconds; absent uses `default_secs`,
+/// zero/negative waits forever.
+fn timeout_arg(args: &[Value], idx: usize, default_secs: u64) -> Option<Duration> {
+    match args.get(idx) {
+        Some(Value::Int(n)) if *n > 0 => Some(Duration::from_secs(*n as u64)),
+        Some(Value::Int(_)) => None,
+        Some(Value::Float(f)) if *f > 0.0 => Some(Duration::from_secs_f64(*f)),
+        Some(Value::Float(_)) => None,
+        _ => Some(Duration::from_secs(default_secs)),
+    }
+}
+
+/// Fingerprint of the peer's presented certificate, "" if it
+/// presented none (only possible for a non-session client).
+fn peer_fingerprint(conn: &quinn::Connection) -> String {
+    conn.peer_identity()
+        .and_then(|identity| {
+            identity
+                .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                .ok()
+        })
+        .and_then(|certs| certs.first().map(|c| cert_fingerprint(c.as_ref())))
+        .unwrap_or_default()
+}
+
+fn session_value(id: i64, entry: &SessionEntry) -> Value {
+    Value::Struct {
+        name: "QuicSession".to_string(),
+        fields: vec![
+            ("id".to_string(), Value::Int(id as i128)),
+            (
+                "peer_fingerprint".to_string(),
+                Value::String(entry.peer_fingerprint.clone()),
+            ),
+            (
+                "remote_address".to_string(),
+                Value::String(entry.conn.remote_address().to_string()),
+            ),
+            (
+                "congestion".to_string(),
+                Value::String(entry.congestion.name().to_string()),
+            ),
+            ("connected".to_string(), Value::Bool(true)),
+        ],
+    }
+}
+
+fn register_session(entry: SessionEntry) -> Value {
+    let entry = Arc::new(entry);
+    let id = {
+        let mut registry = lock_registry();
+        let id = registry.alloc_id();
+        registry.sessions.insert(id, Arc::clone(&entry));
+        id
+    };
+    session_value(id, &entry)
+}
+
+fn register_stream(
+    session_id: i64,
+    kind: &'static str,
+    send: Option<quinn::SendStream>,
+    recv: Option<quinn::RecvStream>,
+) -> Value {
+    let entry = Arc::new(StreamEntry {
+        session_id,
+        kind,
+        send: send.map(tokio::sync::Mutex::new),
+        recv: recv.map(tokio::sync::Mutex::new),
+    });
+    let id = {
+        let mut registry = lock_registry();
+        let id = registry.alloc_id();
+        registry.streams.insert(id, Arc::clone(&entry));
+        id
+    };
+    Value::Struct {
+        name: "QuicSessionStream".to_string(),
+        fields: vec![
+            ("id".to_string(), Value::Int(id as i128)),
+            ("session_id".to_string(), Value::Int(session_id as i128)),
+            ("kind".to_string(), Value::String(kind.to_string())),
+            ("can_send".to_string(), Value::Bool(entry.send.is_some())),
+            ("can_recv".to_string(), Value::Bool(entry.recv.is_some())),
+        ],
+    }
+}
+
+// ── QuicSession.connect(addr, pin?, congestion?) ──
+
+fn quic_session_connect(args: &[Value]) -> StdlibResult {
+    let addr_str = get_str(args, 0).ok_or("QuicSession.connect: address required")?;
+    let pin = pin_from(get_str(args, 1).as_deref());
+    let congestion = Congestion::parse(get_str(args, 2).as_deref())?;
+    let addr: SocketAddr = addr_str
+        .parse()
+        .map_err(|e| format!("invalid address '{addr_str}': {e}"))?;
+
+    let rt = session_runtime()?;
+    let (endpoint, conn) = rt.block_on(async {
+        let client_config = create_client_config_session(pin.as_deref(), congestion)?;
+        let bind: SocketAddr = if addr.is_ipv6() {
+            "[::]:0".parse().unwrap()
+        } else {
+            "0.0.0.0:0".parse().unwrap()
+        };
+        let mut endpoint =
+            quinn::Endpoint::client(bind).map_err(|e| format!("client endpoint: {e}"))?;
+        endpoint.set_default_client_config(client_config);
+        let conn = connect_timeout(&endpoint, addr, "tallow-transfer").await?;
+        Ok::<_, String>((endpoint, conn))
+    })?;
+
+    let entry = SessionEntry {
+        peer_fingerprint: peer_fingerprint(&conn),
+        conn,
+        endpoint,
+        congestion,
+        owns_endpoint: true,
+    };
+    Ok(register_session(entry))
+}
+
+// ── QuicSession.listen(addr?, client_pin?, congestion?) ──
+
+fn quic_session_listen(args: &[Value]) -> StdlibResult {
+    let addr_str = get_str(args, 0)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "0.0.0.0:6881".to_string());
+    let client_pin = get_str(args, 1).filter(|s| !s.trim().is_empty());
+    let congestion = Congestion::parse(get_str(args, 2).as_deref())?;
+    let addr: SocketAddr = addr_str
+        .parse()
+        .map_err(|e| format!("invalid address '{addr_str}': {e}"))?;
+
+    let server_config = create_server_config_session(client_pin.as_deref(), congestion)?;
+    let rt = session_runtime()?;
+    // Endpoint::server binds a tokio UDP socket: needs runtime context.
+    let endpoint = rt.block_on(async {
+        quinn::Endpoint::server(server_config, addr)
+            .map_err(|e| format!("bind failed on {addr}: {e}"))
+    })?;
+    let local_addr = endpoint
+        .local_addr()
+        .map_err(|e| format!("local_addr: {e}"))?;
+
+    let entry = Arc::new(ListenerEntry {
+        endpoint,
+        local_addr,
+        client_pin_required: client_pin.is_some(),
+        congestion,
+    });
+    let id = {
+        let mut registry = lock_registry();
+        let id = registry.alloc_id();
+        registry.listeners.insert(id, Arc::clone(&entry));
+        id
+    };
+    Ok(Value::Struct {
+        name: "QuicListener".to_string(),
+        fields: vec![
+            ("id".to_string(), Value::Int(id as i128)),
+            (
+                "address".to_string(),
+                Value::String(local_addr.to_string()),
+            ),
+            ("port".to_string(), Value::Int(local_addr.port() as i128)),
+            (
+                "fingerprint".to_string(),
+                Value::String(quic_fingerprint().unwrap_or_default()),
+            ),
+            (
+                "client_pin_required".to_string(),
+                Value::Bool(entry.client_pin_required),
+            ),
+            (
+                "congestion".to_string(),
+                Value::String(congestion.name().to_string()),
+            ),
+        ],
+    })
+}
+
+// ── QuicSession.accept(listener, timeout?) ──
+
+fn quic_session_accept(args: &[Value]) -> StdlibResult {
+    let listener = get_listener(handle_id(args, 0, "listener")?)?;
+    let timeout = timeout_arg(args, 1, 30);
+    let rt = session_runtime()?;
+
+    let conn = rt.block_on(async {
+        let accept = async {
+            let incoming = listener
+                .endpoint
+                .accept()
+                .await
+                .ok_or_else(|| "listener endpoint closed".to_string())?;
+            incoming.await.map_err(|e| format!("accept: {e}"))
+        };
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, accept)
+                .await
+                .map_err(|_| format!("accept: timed out after {}s", limit.as_secs()))?,
+            None => accept.await,
+        }
+    })?;
+
+    let entry = SessionEntry {
+        peer_fingerprint: peer_fingerprint(&conn),
+        conn,
+        // Accepted sessions share the listener's endpoint; closing
+        // a session must not close it (see quic_session_close).
+        endpoint: listener.endpoint.clone(),
+        congestion: listener.congestion,
+        owns_endpoint: false,
+    };
+    Ok(register_session(entry))
+}
+
+// ── Stream open/accept ──
+
+fn quic_session_open_uni(args: &[Value]) -> StdlibResult {
+    let session_id = handle_id(args, 0, "session")?;
+    let session = get_session(session_id)?;
+    let send = session_runtime()?.block_on(async {
+        session
+            .conn
+            .open_uni()
+            .await
+            .map_err(|e| format!("open_uni: {e}"))
+    })?;
+    Ok(register_stream(session_id, "uni", Some(send), None))
+}
+
+fn quic_session_open_bi(args: &[Value]) -> StdlibResult {
+    let session_id = handle_id(args, 0, "session")?;
+    let session = get_session(session_id)?;
+    let (send, recv) = session_runtime()?.block_on(async {
+        session
+            .conn
+            .open_bi()
+            .await
+            .map_err(|e| format!("open_bi: {e}"))
+    })?;
+    Ok(register_stream(session_id, "bi", Some(send), Some(recv)))
+}
+
+fn quic_session_accept_uni(args: &[Value]) -> StdlibResult {
+    let session_id = handle_id(args, 0, "session")?;
+    let session = get_session(session_id)?;
+    let timeout = timeout_arg(args, 1, 30);
+    let recv = session_runtime()?.block_on(async {
+        let accept = session.conn.accept_uni();
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, accept)
+                .await
+                .map_err(|_| format!("accept_uni: timed out after {}s", limit.as_secs()))?
+                .map_err(|e| format!("accept_uni: {e}")),
+            None => accept.await.map_err(|e| format!("accept_uni: {e}")),
+        }
+    })?;
+    Ok(register_stream(session_id, "uni", None, Some(recv)))
+}
+
+fn quic_session_accept_bi(args: &[Value]) -> StdlibResult {
+    let session_id = handle_id(args, 0, "session")?;
+    let session = get_session(session_id)?;
+    let timeout = timeout_arg(args, 1, 30);
+    let (send, recv) = session_runtime()?.block_on(async {
+        let accept = session.conn.accept_bi();
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, accept)
+                .await
+                .map_err(|_| format!("accept_bi: timed out after {}s", limit.as_secs()))?
+                .map_err(|e| format!("accept_bi: {e}")),
+            None => accept.await.map_err(|e| format!("accept_bi: {e}")),
+        }
+    })?;
+    Ok(register_stream(session_id, "bi", Some(send), Some(recv)))
+}
+
+// ── Stream I/O ──
+
+/// QuicSession.write(stream, data: Bytes|String) -> bytes written.
+/// Blocks until the data is queued under flow control.
+fn quic_session_write(args: &[Value]) -> StdlibResult {
+    let stream = get_stream(handle_id(args, 0, "stream")?)?;
+    let data: Vec<u8> = match args.get(1) {
+        Some(Value::Bytes(bytes)) => bytes.clone(),
+        Some(Value::String(text)) => text.clone().into_bytes(),
+        _ => return Err("QuicSession.write: data (Bytes or String) required".to_string()),
+    };
+    let send = stream
+        .send
+        .as_ref()
+        .ok_or("QuicSession.write: stream is receive-only")?;
+    let written = data.len();
+    session_runtime()?.block_on(async {
+        send.lock()
+            .await
+            .write_all(&data)
+            .await
+            .map_err(|e| format!("write: {e}"))
+    })?;
+    Ok(Value::Int(written as i128))
+}
+
+/// QuicSession.read(stream, max?) -> Bytes. One stream read: up to
+/// `max` bytes (default 64 KiB, capped 16 MiB), empty at EOF.
+/// Blocks until data or EOF.
+fn quic_session_read(args: &[Value]) -> StdlibResult {
+    let stream = get_stream(handle_id(args, 0, "stream")?)?;
+    let max = match args.get(1) {
+        Some(Value::Int(n)) if *n > 0 => (*n as usize).min(16 * 1024 * 1024),
+        _ => 65536,
+    };
+    let recv = stream
+        .recv
+        .as_ref()
+        .ok_or("QuicSession.read: stream is send-only")?;
+    let data = session_runtime()?.block_on(async {
+        let mut buf = vec![0u8; max];
+        let n = recv
+            .lock()
+            .await
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("read: {e}"))?
+            .unwrap_or(0);
+        buf.truncate(n);
+        Ok::<_, String>(buf)
+    })?;
+    Ok(Value::Bytes(data))
+}
+
+/// QuicSession.finish(stream): half-close the send side (FIN).
+/// The receive side of a bi stream stays readable.
+fn quic_session_finish(args: &[Value]) -> StdlibResult {
+    let stream = get_stream(handle_id(args, 0, "stream")?)?;
+    let send = stream
+        .send
+        .as_ref()
+        .ok_or("QuicSession.finish: stream is receive-only")?;
+    session_runtime()?.block_on(async {
+        send.lock()
+            .await
+            .finish()
+            .map_err(|e| format!("finish: {e}"))
+    })?;
+    Ok(Value::Bool(true))
+}
+
+// ── Stats / close ──
+
+/// QuicSession.stats(session) -> QuicSessionStats, from quinn's
+/// Connection::stats() + congestion controller metrics.
+/// `bytes_in_flight` is -1: quinn does not expose it (cwnd,
+/// pacing_rate_bps and ssthresh are the available window signals;
+/// -1 also marks an absent pacing rate / ssthresh).
+fn quic_session_stats(args: &[Value]) -> StdlibResult {
+    let session = get_session(handle_id(args, 0, "session")?)?;
+    let stats = session.conn.stats();
+    let metrics = session.conn.congestion_state().metrics();
+    let int = |name: &str, value: u64| (name.to_string(), Value::Int(value as i128));
+    Ok(Value::Struct {
+        name: "QuicSessionStats".to_string(),
+        fields: vec![
+            (
+                "rtt_ms".to_string(),
+                Value::Float(stats.path.rtt.as_secs_f64() * 1000.0),
+            ),
+            (
+                "min_rtt_ms".to_string(),
+                Value::Float(stats.path.min_rtt.as_secs_f64() * 1000.0),
+            ),
+            int("cwnd", stats.path.cwnd),
+            ("bytes_in_flight".to_string(), Value::Int(-1)),
+            (
+                "pacing_rate_bps".to_string(),
+                Value::Int(metrics.pacing_rate.map(|v| v as i128).unwrap_or(-1)),
+            ),
+            (
+                "ssthresh".to_string(),
+                Value::Int(metrics.ssthresh.map(|v| v as i128).unwrap_or(-1)),
+            ),
+            int("lost_packets", stats.path.lost_packets),
+            int("lost_bytes", stats.path.lost_bytes),
+            int("sent_packets", stats.path.sent_packets),
+            int("congestion_events", stats.path.congestion_events),
+            int("current_mtu", stats.path.current_mtu as u64),
+            int("udp_tx_bytes", stats.udp_tx.bytes),
+            int("udp_rx_bytes", stats.udp_rx.bytes),
+            int("udp_tx_datagrams", stats.udp_tx.datagrams),
+            int("udp_rx_datagrams", stats.udp_rx.datagrams),
+        ],
+    })
+}
+
+/// QuicSession.close(session): drop the session and its streams.
+/// The endpoint is closed only when no listener/session still
+/// shares it (accepted sessions share the listener's endpoint).
+fn quic_session_close(args: &[Value]) -> StdlibResult {
+    let id = handle_id(args, 0, "session")?;
+    let entry = {
+        let mut registry = lock_registry();
+        let entry = registry
+            .sessions
+            .remove(&id)
+            .ok_or_else(|| format!("QuicSession: no session with id {id} (closed?)"))?;
+        registry.streams.retain(|_, s| s.session_id != id);
+        entry
+    };
+    entry.conn.close(0u32.into(), b"closed");
+    if entry.owns_endpoint {
+        entry.endpoint.close(0u32.into(), b"closed");
+    }
+    Ok(Value::Bool(true))
+}
+
+/// QuicSession.close_listener(listener)
+fn quic_session_close_listener(args: &[Value]) -> StdlibResult {
+    let id = handle_id(args, 0, "listener")?;
+    let entry = {
+        let mut registry = lock_registry();
+        registry
+            .listeners
+            .remove(&id)
+            .ok_or_else(|| format!("QuicSession: no listener with id {id} (closed?)"))?
+    };
+    entry.endpoint.close(0u32.into(), b"closed");
+    Ok(Value::Bool(true))
+}
+
+#[cfg(test)]
+mod quic_session_tests {
+    use super::*;
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls::server::danger::ClientCertVerifier;
+
+    fn temp_identity_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "tallow-quic-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn identity_persists_across_reload() {
+        let dir = temp_identity_dir("identity");
+        let first = load_or_create_identity_in(&dir).expect("mint identity");
+        assert_eq!(first.fingerprint.len(), 64);
+        assert!(dir.join(IDENTITY_CERT_FILE).exists());
+        assert!(dir.join(IDENTITY_KEY_FILE).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(IDENTITY_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "identity key must be owner-only");
+        }
+        // Reload (a fresh process would take this path): same
+        // fingerprint, same cert — the pin peers hold stays valid.
+        let second = load_or_create_identity_in(&dir).expect("reload identity");
+        assert_eq!(first.fingerprint, second.fingerprint);
+        assert_eq!(first.cert_der, second.cert_der);
+        // A different directory is a different device identity.
+        let other_dir = temp_identity_dir("identity-other");
+        let other = load_or_create_identity_in(&other_dir).expect("mint other");
+        assert_ne!(first.fingerprint, other.fingerprint);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other_dir);
+    }
+
+    #[test]
+    fn identity_partial_dir_is_error_not_regeneration() {
+        let dir = temp_identity_dir("identity-partial");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(IDENTITY_KEY_FILE), b"not a key").unwrap();
+        // Key present, cert missing, and the key file already
+        // exists: must error rather than mint over it.
+        assert!(load_or_create_identity_in(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn congestion_parse_and_session_configs_build() {
+        assert_eq!(Congestion::parse(None).unwrap(), Congestion::Bbr);
+        assert_eq!(Congestion::parse(Some("")).unwrap(), Congestion::Bbr);
+        assert_eq!(Congestion::parse(Some("BBR")).unwrap(), Congestion::Bbr);
+        assert_eq!(
+            Congestion::parse(Some("cubic")).unwrap(),
+            Congestion::Cubic
+        );
+        assert!(Congestion::parse(Some("reno")).is_err());
+
+        let fp = quic_fingerprint().expect("fingerprint");
+        for congestion in [Congestion::Bbr, Congestion::Cubic] {
+            assert!(
+                create_client_config_session(Some(&fp), congestion).is_ok(),
+                "client session config ({congestion:?})"
+            );
+            assert!(
+                create_server_config_session(Some(&fp), congestion).is_ok(),
+                "server session config with client pin ({congestion:?})"
+            );
+            assert!(
+                create_server_config_session(None, congestion).is_ok(),
+                "server session config without client pin ({congestion:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_verifiers_accept_match_reject_mismatch() {
+        let dir = temp_identity_dir("verifier");
+        let identity = load_or_create_identity_in(&dir).expect("identity");
+        let cert = identity.cert();
+        let wrong = "0".repeat(64);
+        let _ = crate::net::tls_provider::install();
+        let now = rustls::pki_types::UnixTime::now();
+        let server_name =
+            rustls::pki_types::ServerName::try_from("tallow-transfer").unwrap();
+
+        let server_ok = PinnedVerifier {
+            fingerprint: identity.fingerprint.clone(),
+        };
+        assert!(server_ok
+            .verify_server_cert(&cert, &[], &server_name, &[], now)
+            .is_ok());
+        let server_bad = PinnedVerifier {
+            fingerprint: wrong.clone(),
+        };
+        assert!(server_bad
+            .verify_server_cert(&cert, &[], &server_name, &[], now)
+            .is_err());
+
+        let client_ok = PinnedClientVerifier {
+            fingerprint: Some(identity.fingerprint.clone()),
+        };
+        assert!(client_ok.offer_client_auth());
+        assert!(client_ok.client_auth_mandatory());
+        assert!(client_ok.verify_client_cert(&cert, &[], now).is_ok());
+        let client_bad = PinnedClientVerifier {
+            fingerprint: Some(wrong),
+        };
+        assert!(client_bad.verify_client_cert(&cert, &[], now).is_err());
+        // No pin: cert requested but optional, any identity accepted.
+        let client_open = PinnedClientVerifier { fingerprint: None };
+        assert!(client_open.offer_client_auth());
+        assert!(!client_open.client_auth_mandatory());
+        assert!(client_open.verify_client_cert(&cert, &[], now).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registry_allocates_unique_ids_and_handles_parse() {
+        let mut registry = SessionRegistry::default();
+        let ids: Vec<i64> = (0..5).map(|_| registry.alloc_id()).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
+
+        assert_eq!(handle_id(&[Value::Int(7)], 0, "session").unwrap(), 7);
+        let session = Value::Struct {
+            name: "QuicSession".to_string(),
+            fields: vec![("id".to_string(), Value::Int(9))],
+        };
+        assert_eq!(handle_id(&[session], 0, "session").unwrap(), 9);
+        assert!(handle_id(&[Value::String("x".to_string())], 0, "session").is_err());
+        assert!(handle_id(&[], 0, "session").is_err());
+    }
+
+    #[test]
+    fn session_dispatch_rejects_unknown_handles() {
+        // No network: bogus handles fail before any I/O.
+        for name in [
+            "quic_session_stats",
+            "quic_session_close",
+            "quic_session_open_uni",
+            "quic_session_open_bi",
+            "quic_session_accept_uni",
+            "quic_session_accept_bi",
+        ] {
+            let result = dispatch(name, vec![Value::Int(999_999)]).expect("routed");
+            assert!(result.is_err(), "{name} should reject unknown handle");
+        }
+        assert!(dispatch("quic_session_connect", vec![]).unwrap().is_err());
+        assert!(
+            dispatch(
+                "quic_session_connect",
+                vec![
+                    Value::String("127.0.0.1:1".to_string()),
+                    Value::String(String::new()),
+                    Value::String("reno".to_string()),
+                ],
+            )
+            .unwrap()
+            .is_err(),
+            "unknown congestion controller must error before connecting"
+        );
     }
 }
