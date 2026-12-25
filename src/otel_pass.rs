@@ -54,10 +54,13 @@ impl<'a> OtelPass<'a> {
             .iter()
             .any(|a| a.name == "metric_name");
         if !has_metric_name {
-            self.diags.error(
-                "E2400",
-                "@observable annotation missing required `metric_name` argument",
-                ann.span,
+            self.diags.push(
+                crate::error::Diagnostic::error(
+                    "E2400",
+                    "@observable annotation missing required `metric_name` argument",
+                    ann.span,
+                )
+                .with_help("add `metric_name: \"service.operation\"` to `@observable(...)`"),
             );
         }
 
@@ -67,10 +70,13 @@ impl<'a> OtelPass<'a> {
             .iter()
             .any(|a| a.name == "slo_target");
         if !has_slo_target {
-            self.diags.warning(
-                "W2400",
-                "observable function without `slo_target` annotation — consider adding slo_target for SLO tracking",
-                ann.span,
+            self.diags.push(
+                crate::error::Diagnostic::warning(
+                    "W2400",
+                    "observable function without `slo_target` annotation — consider adding slo_target for SLO tracking",
+                    ann.span,
+                )
+                .with_help("add `slo_target: 0.999` (or your target SLO) to `@observable(...)`"),
             );
         }
     }

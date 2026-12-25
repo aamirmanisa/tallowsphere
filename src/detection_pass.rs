@@ -54,10 +54,13 @@ impl<'a> DetectionPass<'a> {
             .iter()
             .any(|a| a.name == "detection_id");
         if !has_detection_id {
-            self.diags.error(
-                "E2300",
-                "@detection annotation missing required `detection_id` argument",
-                ann.span,
+            self.diags.push(
+                crate::error::Diagnostic::error(
+                    "E2300",
+                    "@detection annotation missing required `detection_id` argument",
+                    ann.span,
+                )
+                .with_help("add `detection_id: \"DET-001\"` to `@detection(...)`"),
             );
         }
 
@@ -67,10 +70,13 @@ impl<'a> DetectionPass<'a> {
             .iter()
             .any(|a| a.name == "test_coverage");
         if !has_test_coverage {
-            self.diags.warning(
-                "W2300",
-                "detection function without `test_coverage` annotation — consider adding test_coverage: true",
-                ann.span,
+            self.diags.push(
+                crate::error::Diagnostic::warning(
+                    "W2300",
+                    "detection function without `test_coverage` annotation — consider adding test_coverage: true",
+                    ann.span,
+                )
+                .with_help("add `test_coverage: true` once detection unit/replay tests exist"),
             );
         }
     }

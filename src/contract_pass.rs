@@ -98,7 +98,7 @@ impl<'a> ContractPass<'a> {
                     }
                     // Extract condition expression from first unnamed arg
                     if let Some(condition_arg) = ann.args.first() {
-                        if condition_arg.name.is_empty() || condition_arg.name == "" {
+                        if condition_arg.name.is_empty() {
                             let idents = collect_idents_from_expr(&condition_arg.value);
                             for ident in &idents {
                                 if !param_names.contains(ident) {
@@ -128,7 +128,7 @@ impl<'a> ContractPass<'a> {
                         ));
                     }
                     if let Some(condition_arg) = ann.args.first() {
-                        if condition_arg.name.is_empty() || condition_arg.name == "" {
+                        if condition_arg.name.is_empty() {
                             let idents = collect_idents_from_expr(&condition_arg.value);
                             for ident in &idents {
                                 // @ensures allows `result` in addition to param names
@@ -161,7 +161,7 @@ impl<'a> ContractPass<'a> {
                     if let Some(struct_name) = impl_target {
                         // Validate field references
                         if let Some(condition_arg) = ann.args.first() {
-                            if condition_arg.name.is_empty() || condition_arg.name == "" {
+                            if condition_arg.name.is_empty() {
                                 let field_refs = collect_self_field_refs(&condition_arg.value);
                                 if let Some(fields) = self.struct_fields.get(struct_name) {
                                     for field_ref in &field_refs {

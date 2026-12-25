@@ -309,7 +309,8 @@ impl<'a> SafetyPass<'a> {
                     None => {}
                 }
             }
-            ExprKind::IfLet { then_block, else_branch, .. } => {
+            ExprKind::IfLet { expr, then_block, else_branch, .. } => {
+                self.walk_expr_calls(expr, caller_name, caller_level, has_downgrade, downgrade_has_reason);
                 for s in &then_block.stmts {
                     self.check_stmt_calls(s, caller_name, caller_level, has_downgrade, downgrade_has_reason);
                 }
@@ -639,55 +640,54 @@ impl<'a> SafetyPass<'a> {
             );
         }
 
-        // For indirect recursion, we'd need a full call-graph analysis.
-        // We approximate by checking if any callee in the function also calls back.
-        // Collect callees from f
-        let mut callees: Vec<String> = Vec::new();
-        self.collect_callees_from_stmts(&f.body.stmts, &mut callees);
+        // Full DFS cycle detection over the program's call graph (catches A->B->C->A, etc.).
+        let mut initial_callees: Vec<String> = Vec::new();
+        self.collect_callees_from_stmts(&f.body.stmts, &mut initial_callees);
 
-        // For each callee that is a known function, check if it calls f.name
-        for callee_name in &callees {
-            if callee_name == &f.name { continue; } // already handled above
-            if !all_fn_names.contains(callee_name) { continue; }
+        let mut stack: Vec<(String, String)> = Vec::new(); // (current_fn, first_hop_from_f)
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for callee_name in initial_callees {
+            if callee_name == f.name || !all_fn_names.contains(&callee_name) {
+                continue;
+            }
+            if visited.insert(callee_name.clone()) {
+                stack.push((callee_name.clone(), callee_name));
+            }
+        }
 
-            // Find the callee's body
+        let mut reported_hops: std::collections::HashSet<String> = std::collections::HashSet::new();
+        while let Some((curr, via)) = stack.pop() {
+            let mut next_callees: Vec<String> = Vec::new();
             for item in &self.program.items {
                 match item {
-                    Item::Fn(callee_fn) if callee_fn.name == *callee_name => {
-                        let mut calls_back = false;
-                        self.walk_stmts_for_call(&callee_fn.body.stmts, &f.name, &mut calls_back);
-                        if calls_back {
-                            self.diags.error(
-                                "E2601",
-                                format!(
-                                    "@no_recursion violation in '{}': indirect recursion detected \
-                                     via '{}' which calls back to '{}'",
-                                    f.name, callee_name, f.name
-                                ),
-                                f.span,
-                            );
-                        }
+                    Item::Fn(callee_fn) if callee_fn.name == curr => {
+                        self.collect_callees_from_stmts(&callee_fn.body.stmts, &mut next_callees);
                     }
                     Item::Impl(imp) => {
                         for m in &imp.methods {
-                            if m.name == *callee_name {
-                                let mut calls_back = false;
-                                self.walk_stmts_for_call(&m.body.stmts, &f.name, &mut calls_back);
-                                if calls_back {
-                                    self.diags.error(
-                                        "E2601",
-                                        format!(
-                                            "@no_recursion violation in '{}': indirect recursion detected \
-                                             via '{}' which calls back to '{}'",
-                                            f.name, callee_name, f.name
-                                        ),
-                                        f.span,
-                                    );
-                                }
+                            if m.name == curr {
+                                self.collect_callees_from_stmts(&m.body.stmts, &mut next_callees);
                             }
                         }
                     }
                     _ => {}
+                }
+            }
+            for next in next_callees {
+                if next == f.name {
+                    if reported_hops.insert(via.clone()) {
+                        self.diags.error(
+                            "E2601",
+                            format!(
+                                "@no_recursion violation in '{}': indirect recursion detected \
+                                 via '{}' which reaches '{}'",
+                                f.name, via, f.name
+                            ),
+                            f.span,
+                        );
+                    }
+                } else if all_fn_names.contains(&next) && visited.insert(next.clone()) {
+                    stack.push((next, via.clone()));
                 }
             }
         }
@@ -904,6 +904,17 @@ impl<'a> SafetyPass<'a> {
                     format!(
                         "@bounded_by on '{}' requires a numeric bound \
                          (e.g., @bounded_by(1000))",
+                        f.name
+                    ),
+                    ann.span,
+                );
+                return;
+            }
+            Some(n) if n <= 0 => {
+                self.diags.error(
+                    "E2603",
+                    format!(
+                        "@bounded_by on '{}' requires a positive bound, got {n}",
                         f.name
                     ),
                     ann.span,

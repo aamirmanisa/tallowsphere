@@ -164,8 +164,14 @@ impl<'a> LegalPass<'a> {
     /// Run the legal pass. Returns diagnostics and browser audit entries.
     pub fn check(mut self) -> (Diagnostics, Vec<BrowserAuditEntry>) {
         for item in &self.program.items {
-            if let Item::Fn(f) = item {
-                self.check_function(f);
+            match item {
+                Item::Fn(f) => self.check_function(f),
+                Item::Impl(imp) => {
+                    for m in &imp.methods {
+                        self.check_function(m);
+                    }
+                }
+                _ => {}
             }
         }
         (self.diags, self.browser_audit_entries)
