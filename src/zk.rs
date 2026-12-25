@@ -51,7 +51,7 @@ pub fn range_prove(value: u64, bits: u32, blinding_hex: &str) -> Result<ProofOut
         return Err(format!("bits must be 1..=64, got {bits}"));
     }
     if bits < 64 && value >= (1u64 << bits) {
-        return Err(format!("value {value} does not fit in {bits} bits; a proof of a false statement is not a proof"));
+        return Err(format!("value does not fit in {bits} bits; a proof of a false statement is not a proof"));
     }
     let blinding = scalar_from_hex(blinding_hex)?;
     let pc = PedersenGens::default();

@@ -131,13 +131,14 @@ pub fn nonce_generate_with_randomness(randomness: &[u8; 32], secret: &Scalar) ->
 
 pub fn nonce_generate(secret: &Scalar) -> Scalar {
     use rand::RngCore;
-    let mut randomness = [0u8; 32];
-    rand::rng().fill_bytes(&mut randomness);
+    use zeroize::Zeroizing;
+    let mut randomness = Zeroizing::new([0u8; 32]);
+    rand::rng().fill_bytes(&mut *randomness);
     nonce_generate_with_randomness(&randomness, secret)
 }
 
 /// A participant's key material after key generation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct KeyPackage {
     pub id: u32,
     pub share: Scalar,
@@ -146,11 +147,48 @@ pub struct KeyPackage {
     pub num: u16,
 }
 
+impl std::fmt::Debug for KeyPackage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyPackage")
+            .field("id", &self.id)
+            .field("share", &"[REDACTED]")
+            .field("threshold", &self.threshold)
+            .field("num", &self.num)
+            .finish()
+    }
+}
+
+impl Drop for KeyPackage {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.share.zeroize();
+    }
+}
+
 /// A participant's nonce pair for one signing session (RFC 9591 §5.1).
-#[derive(Debug, Clone, Copy)]
+/// Intentionally not `Copy` to prevent accidental nonce reuse; `Debug` redacts
+/// both secret scalars.
+#[derive(Clone)]
 pub struct NoncePair {
     pub hiding: Scalar,
     pub binding: Scalar,
+}
+
+impl std::fmt::Debug for NoncePair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoncePair")
+            .field("hiding", &"[REDACTED]")
+            .field("binding", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for NoncePair {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.hiding.zeroize();
+        self.binding.zeroize();
+    }
 }
 
 impl NoncePair {

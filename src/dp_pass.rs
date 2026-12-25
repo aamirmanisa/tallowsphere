@@ -73,15 +73,18 @@ impl<'a> DPBudgetPass<'a> {
             match ann.name.as_str() {
                 "epsilon" => {
                     if let Some(val) = self.extract_epsilon_value(ann) {
-                        if val <= 0.0 {
-                            self.diags.push(Diagnostic::error(
-                                "E0501",
-                                format!(
-                                    "invalid epsilon value {val} on function `{}`: must be positive",
-                                    f.name
-                                ),
-                                ann.span,
-                            ));
+                        if !val.is_finite() || val <= 0.0 {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0501",
+                                    format!(
+                                        "invalid epsilon value {val} on function `{}`: must be finite and positive",
+                                        f.name
+                                    ),
+                                    ann.span,
+                                )
+                                .with_help("use a finite positive privacy budget such as `@epsilon(0.1)` or `@epsilon(1.0)`"),
+                            );
                         } else {
                             self.epsilon_map.insert(f.name.clone(), val);
                         }

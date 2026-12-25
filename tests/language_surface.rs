@@ -48,7 +48,7 @@ const KEYWORDS: &[(&str, TokenKind)] = &[
     ("defer", TokenKind::Defer),
     ("private", TokenKind::Private),
     ("secret", TokenKind::Secret),
-    ("_", TokenKind::Underscore),
+    ("fn", TokenKind::Fn),
     ("_", TokenKind::Underscore),
 ];
 
@@ -107,7 +107,7 @@ const OPERATORS: &[(&str, TokenKind)] = &[
     ("_", TokenKind::Underscore),
 ];
 
-/// 202 diagnostic codes, spec §5.
+/// 208 diagnostic codes, spec §5.
 // The seventeen codes added 2026-10-27 were emitted by the engine and absent from
 // this list: the effect-row family (E0118–E0123), E0124 (named/default argument
 // binding, G03), and the E0141–E0150 run (capability, scope, budget, redaction,
@@ -435,7 +435,7 @@ fn extract_codes(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
-    while i + 5 < bytes.len() {
+    while i + 6 < bytes.len() {
         if bytes[i] == b'"'
             && bytes[i + 1] == b'E'
             && bytes[i + 2].is_ascii_digit()
@@ -453,7 +453,7 @@ fn extract_codes(text: &str) -> Vec<String> {
     out
 }
 
-/// 85 stdlib modules and 1,118 declarations, spec §6.
+/// 93 stdlib modules and 1,227 declarations, spec §6.
 ///
 /// Two checks: the counts the spec publishes, and that every module the counts
 /// are made of is actually routed by the runtime dispatcher. A module that is

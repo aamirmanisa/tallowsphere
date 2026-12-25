@@ -88,10 +88,9 @@ pub struct CredentialEntry {
 impl CredentialEntry {
     /// Zero-wipe the sealed material in place.
     fn wipe(&mut self) {
-        self.nonce = [0u8; NONCE_LEN];
-        for b in self.ciphertext.iter_mut() {
-            *b = 0;
-        }
+        use zeroize::Zeroize;
+        self.nonce.zeroize();
+        self.ciphertext.zeroize();
     }
 }
 
