@@ -22919,6 +22919,53 @@ fn main() {
     }
 
     #[test]
+    fn test_mdns_stop_and_peers_without_network() {
+        // No advertise/browse: stop reports nothing active and peers is
+        // an empty array. (Advertise/browse need multicast; unit coverage
+        // for TXT encode/decode lives in tallow-net.)
+        let (_, output) = run(r#"
+fn main() {
+    let stopped = Mdns.stop()
+    print(stopped)
+    let peers = Mdns.peers()
+    print(type_of(peers))
+    print(peers.len)
+}
+"#);
+        assert_eq!(output[0], "false");
+        assert_eq!(output[1], "Array");
+        assert_eq!(output[2], "0");
+    }
+
+    #[test]
+    fn test_mdns_advertise_bad_args_error() {
+        let result = run_result(
+            r#"
+fn main() {
+    let ad = Mdns.advertise("alice", 0, "fp", ["quic"])
+    print(ad.active)
+}
+"#,
+        );
+        assert!(result.is_err(), "port 0 must error, got {result:?}");
+    }
+
+    #[test]
+    fn test_stun_discover_unreachable_errors_not_fake() {
+        // 127.0.0.1:9 discards: real STUN must error rather than return
+        // the local address as public_ip (the old stub's behaviour).
+        let result = run_result(
+            r#"
+fn main() {
+    let r = Stun.discover(300, "127.0.0.1:9")
+    print(r.public_ip)
+}
+"#,
+        );
+        assert!(result.is_err(), "unreachable STUN must error, got {result:?}");
+    }
+
+    #[test]
     fn test_phase58_lz4_roundtrip() {
         let (_, output) = run(r#"
 fn main() {

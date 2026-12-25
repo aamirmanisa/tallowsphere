@@ -73,6 +73,7 @@ pub mod sync;
 pub mod signatures;
 pub mod surface;
 pub mod time;
+pub mod discovery_net;
 pub mod transfer;
 pub mod transfer_net;
 pub mod relay_room;

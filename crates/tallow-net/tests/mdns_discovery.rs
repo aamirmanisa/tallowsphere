@@ -31,7 +31,8 @@ mod mdns_tests {
         assert!(peer.is_some(), "Should discover the advertised sender");
         let peer = peer.unwrap();
         assert_eq!(peer.addr.port(), port);
-        assert_eq!(peer.fingerprint.as_deref(), Some("test1234"));
+        // M-78: the advertiser truncates the fingerprint TXT to 4 chars.
+        assert_eq!(peer.fingerprint.as_deref(), Some("test"));
     }
 
     /// Test that room code filtering works.

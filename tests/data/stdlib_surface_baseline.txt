@@ -351,6 +351,10 @@ native-no-evidence	KeyRotation.schedule
 native-no-evidence	LanDiscovery.discover
 native-no-evidence	Lz4.compress
 native-no-evidence	Lz4.decompress
+native-no-evidence	Mdns.advertise
+native-no-evidence	Mdns.browse
+native-no-evidence	Mdns.peers
+native-no-evidence	Mdns.stop
 native-no-evidence	Mmap.read
 native-no-evidence	MtlsAuth.config
 native-no-evidence	MultiTransfer.prepare
