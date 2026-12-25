@@ -247,6 +247,8 @@ pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<Stdlib
         // Phase 61: Multi-file, folder, compression, parallel, bandwidth, watch
         "MultiTransfer" | "TransferCompress" | "ParallelConfig" | "BandwidthConfig"
         | "WatchSession" => transfer_net::dispatch(function, args),
+        // Directory transfer protocol (TWD format)
+        "DirTransfer" | "DirArchive" => transfer_net::dispatch(function, args),
         // Phase 55: TallowTransfer type namespaces route through transfer dispatch
         "Transfer" | "FileCopy" | "FileVault" | "DeltaSync" | "Compress" => {
             transfer::dispatch(&format!("{module}.{function}"), args)
@@ -417,7 +419,7 @@ const REGISTERED_MODULES: &[&str] = &[
     "ErasureCode", "NetworkPath", "Peer", "Swarm",
     "Dht", "Manifest", "TransferCode", "Relay",
     "MultiTransfer", "TransferCompress", "ParallelConfig", "BandwidthConfig",
-    "WatchSession", "jobs", "Jobs", "advisory",
+    "WatchSession", "DirTransfer", "DirArchive", "jobs", "Jobs", "advisory",
     "Advisory", "URL", "FileInfo", "FilterFileInfo",
     "FilterProfile", "FilterResult", "FilterPredicate", "FsWatcher",
     "Connection", "HtmlDocument", "HtmlElement", "Regex",
