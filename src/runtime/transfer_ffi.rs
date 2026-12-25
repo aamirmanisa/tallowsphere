@@ -175,7 +175,7 @@ pub unsafe extern "C" fn tallow_encrypt_file(
     };
 
     let data = match std::fs::read(inp) {
-        Ok(d) => d,
+        Ok(d) => zeroize::Zeroizing::new(d),
         Err(e) => {
             set_last_error(format!("read {inp}: {e}"));
             return -1;
@@ -187,9 +187,9 @@ pub unsafe extern "C" fn tallow_encrypt_file(
     let nonce: Vec<u8> = (0..12).map(|_| rand::random::<u8>()).collect();
 
     // Derive key with Argon2id
-    let mut key = [0u8; 32];
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
     if argon2::Argon2::default()
-        .hash_password_into(pw.as_bytes(), &salt, &mut key)
+        .hash_password_into(pw.as_bytes(), &salt, &mut *key)
         .is_err()
     {
         set_last_error("key derivation failed".into());
@@ -199,7 +199,7 @@ pub unsafe extern "C" fn tallow_encrypt_file(
     // Encrypt with AES-256-GCM
     use aes_gcm::aead::generic_array::GenericArray;
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
-    let cipher = Aes256Gcm::new(GenericArray::from_slice(&key));
+    let cipher = Aes256Gcm::new(GenericArray::from_slice(&*key));
     let ct = match cipher.encrypt(GenericArray::from_slice(&nonce), data.as_ref()) {
         Ok(ct) => ct,
         Err(_) => {
@@ -283,9 +283,9 @@ pub unsafe extern "C" fn tallow_decrypt_file(
     let ct = &data[33..];
 
     // Derive key with Argon2id (same params as encryption)
-    let mut key = [0u8; 32];
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
     if argon2::Argon2::default()
-        .hash_password_into(pw.as_bytes(), salt, &mut key)
+        .hash_password_into(pw.as_bytes(), salt, &mut *key)
         .is_err()
     {
         set_last_error("key derivation failed".into());
@@ -295,16 +295,30 @@ pub unsafe extern "C" fn tallow_decrypt_file(
     // Decrypt with AES-256-GCM
     use aes_gcm::aead::generic_array::GenericArray;
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
-    let cipher = Aes256Gcm::new(GenericArray::from_slice(&key));
+    let cipher = Aes256Gcm::new(GenericArray::from_slice(&*key));
     let pt = match cipher.decrypt(GenericArray::from_slice(nonce), ct) {
-        Ok(pt) => pt,
+        Ok(pt) => zeroize::Zeroizing::new(pt),
         Err(_) => {
             set_last_error("decrypt failed (wrong password?)".into());
             return -1;
         }
     };
 
-    match std::fs::write(outp, &pt) {
+    #[cfg(unix)]
+    let write_res = {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(outp)
+            .and_then(|mut f| f.write_all(&pt))
+    };
+    #[cfg(not(unix))]
+    let write_res = std::fs::write(outp, &*pt);
+    match write_res {
         Ok(()) => 0,
         Err(e) => {
             set_last_error(format!("write {outp}: {e}"));

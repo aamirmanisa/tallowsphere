@@ -138,15 +138,15 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "paseto_v4_verify" => Some(crypto_paseto_v4_verify(&args)),
         // OPAQUE-style aPAKE (33-02) -- EXPERIMENTAL Argon2id+Ed25519 envelope (NOT RFC 9392 OPAQUE; no hash/salt returned; login fails closed)
         "opaque_register" => Some(Err(
-            "crypto.opaque_register is RETIRED: it was never RFC 9807 OPAQUE — it is an Argon2id + Ed25519 envelope with no oblivious protocol and no server-side credential. Use crypto.spake2_start (SPAKE2, RFC 9382)."
+            "crypto.opaque_register is RETIRED: it was never RFC 9807 OPAQUE — it is an Argon2id + Ed25519 envelope with no oblivious protocol and no server-side credential. Use crypto.opaque_register_start (RFC 9807 OPAQUE) or crypto.spake2_start (SPAKE2, RFC 9382)."
                 .to_string(),
         )),
         "opaque_login" => Some(Err(
-            "crypto.opaque_login is RETIRED: it was never RFC 9807 OPAQUE — it is an Argon2id + Ed25519 envelope with no oblivious protocol. Use crypto.spake2_start (SPAKE2, RFC 9382)."
+            "crypto.opaque_login is RETIRED: it was never RFC 9807 OPAQUE — it is an Argon2id + Ed25519 envelope with no oblivious protocol. Use crypto.opaque_login_start (RFC 9807 OPAQUE) or crypto.spake2_start (SPAKE2, RFC 9382)."
                 .to_string(),
         )),
         "opaque_create_credential_response" => Some(Err(
-            "crypto.opaque_create_credential_response is RETIRED: it was never RFC 9807 OPAQUE — it is an Argon2id + Ed25519 envelope, not an OPAQUE credential response. Use crypto.spake2_start (SPAKE2, RFC 9382)."
+            "crypto.opaque_create_credential_response is RETIRED: it was never RFC 9807 OPAQUE — it is an Argon2id + Ed25519 envelope, not an OPAQUE credential response. Use crypto.opaque_login_start (RFC 9807 OPAQUE) or crypto.spake2_start (SPAKE2, RFC 9382)."
                 .to_string(),
         )),
         // BBS+ anonymous credentials (33-02) -- EXPERIMENTAL Ed25519-commitment approximation (NOT BBS+; no pairing-based security)

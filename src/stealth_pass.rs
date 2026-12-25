@@ -287,11 +287,11 @@ fn scrape(url: String) { browser.goto(url) }"#,
         let stealth_errors: Vec<_> = diags
             .items
             .iter()
-            .filter(|d| d.code.starts_with("E04"))
+            .filter(|d| d.code.starts_with("E016"))
             .collect();
         assert!(
             stealth_errors.is_empty(),
-            "expected no E04xx errors, got: {:?}",
+            "expected no E016x errors, got: {:?}",
             stealth_errors
         );
     }

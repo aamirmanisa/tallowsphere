@@ -12,7 +12,7 @@ categories = ["development-tools::ffi"]
 repository = "https://github.com/aamirmanisa/tallowsphere"
 
 [dependencies]
-tallow-abi = { version = "0.1.0", path = "../tallow-abi" }
+tallow-abi = { version = "0.1.2", path = "../tallow-abi" }
 
 # The end-to-end test shells out to the system `cc` (the same C toolchain the
 # compiler links with) and dlopens the resulting library, so no build-script

@@ -53,7 +53,7 @@ pub fn verify_artifact(data: &[u8], signature_bytes: &[u8], pub_key: &VerifyingK
         signature_bytes.try_into().map_err(|_| "invalid signature length (expected 64 bytes)".to_string())?
     );
 
-    pub_key.verify(&hash, &sig)
+    pub_key.verify_strict(&hash, &sig)
         .map(|_| true)
         .map_err(|e| format!("signature verification failed: {e}"))
 }

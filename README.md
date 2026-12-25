@@ -143,7 +143,7 @@ flowchart LR
 
 | Layer | What it does | Status & trade-off |
 |---|---|---|
-| **Interpreter** (`tallow run --interpret`) | Walks the AST directly in Rust — zero compile step, instant start. | Reference semantics; runs the full language and all 1,226 stdlib functions. |
+| **Interpreter** (`tallow run --interpret`) | Walks the AST directly in Rust — zero compile step, instant start. | Reference semantics; runs the full language and all 1,227 stdlib functions. |
 | **Native LLVM** (`tallow build` / `--require-native`) | Emits LLVM IR and compiles via `clang` (`-O2` default; `-O3` via `TALLOW_OPT_LEVEL=3`). | Matches interpreter output & exit codes (enforced by conformance); needs `clang`. |
 | **Slim Runtime** (`tallow-rt-core`) | Pure-`std`/`libc` staticlib for core ABI helpers (errors, strings, optionals, `match` traps, `math`). | **22 MB** vs **528 MB** full `libtallow.a` (`0.1.1` on crates.io). Demand-linked when a program uses only core symbols. |
 | **Cranelift JIT** (`--features jit`) | Compiles directly to machine code in memory without invoking `clang`. | **Experimental** scalar & control-flow subset (10/10 unit tests passing); strings/collections/stdlib not lowered yet. |
