@@ -30353,7 +30353,9 @@ impl<'a> CodeGen<'a> {
         self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
         self.emit_fatal_exit1("fs.read_bytes: ", &err_reg);
         self.body.push_str(&format!("{ok_b}:\n"));
-        Ok(LLValue::new(reg, LLType::I8Ptr))
+        // Declared Result<Bytes>: wrap, or the caller ? reads the base64
+        // text as a result struct and extracts garbage downstream.
+        self.wrap_ok_value(&LLValue::new(reg, LLType::I8Ptr))
     }
 
     /// `fs.write_bytes(path, data)` -> Nil, via `tallow_fs_write_bytes`.
