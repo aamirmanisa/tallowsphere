@@ -19014,7 +19014,14 @@ void tallow_async_runtime_shutdown(void) {
             );
         }
         let iter_val = self.emit_expr(iter)?;
-        let arr_ptr = iter_val.reg.clone();
+        // Result payloads arrive as i64 pointer-as-int (fs.cdc_offsets?).
+        let arr_ptr = if iter_val.ty == LLType::I64 {
+            let p = self.fresh_reg();
+            self.emit_line(&format!("{p} = inttoptr i64 {} to ptr", iter_val.reg));
+            p
+        } else {
+            iter_val.reg.clone()
+        };
 
         // Read array length from index 0
         let len_gep = self.fresh_reg();
@@ -30700,18 +30707,44 @@ impl<'a> CodeGen<'a> {
     /// `tallow_last_error` to stderr after `prefix` and `exit(1)`; otherwise
     /// continue at a fresh label. Returns the Nil value (`0`/i64) that the
     /// interpreter yields for these void stdlib calls.
-    fn emit_fs_check_rc(&mut self, rc: &str, prefix: &str) -> LLValue {
+    /// rc<0 -> Err(last_error), else Ok(0): these fs functions are
+    /// declared `-> Result<...>`, so failure is a value the caller can
+    /// match, not a fatal exit (matching the interpreter).
+    fn emit_fs_check_rc(&mut self, rc: &str, _prefix: &str) -> LLValue {
         let failed = self.fresh_reg();
         self.emit_line(&format!("{failed} = icmp slt i32 {rc}, 0"));
-        let ok_b = self.fresh_label("fsok");
-        let fail_b = self.fresh_label("fsfail");
-        self.emit_line(&format!("br i1 {failed}, label %{fail_b}, label %{ok_b}"));
-        self.body.push_str(&format!("{fail_b}:\n"));
         let err_reg = self.fresh_reg();
         self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
-        self.emit_fatal_exit1(prefix, &err_reg);
-        self.body.push_str(&format!("{ok_b}:\n"));
-        LLValue::new("0".to_string(), LLType::I64)
+        let err_i = self.fresh_reg();
+        self.emit_line(&format!("{err_i} = ptrtoint ptr {err_reg} to i64"));
+        let tag = self.fresh_reg();
+        self.emit_line(&format!("{tag} = zext i1 {failed} to i64"));
+        let payload = self.fresh_reg();
+        self.emit_line(&format!(
+            "{payload} = select i1 {failed}, i64 {err_i}, i64 0"
+        ));
+        let p = self.fresh_reg();
+        self.emit_line(&format!("{p} = call ptr @malloc(i64 24)"));
+        let tag_g = self.fresh_reg();
+        self.emit_line(&format!(
+            "{tag_g} = getelementptr %struct.TallowResult, ptr {p}, i64 0, i32 0"
+        ));
+        self.emit_line(&format!("store i64 {tag}, ptr {tag_g}"));
+        let val_g = self.fresh_reg();
+        self.emit_line(&format!(
+            "{val_g} = getelementptr %struct.TallowResult, ptr {p}, i64 0, i32 1"
+        ));
+        self.emit_line(&format!("store i64 {payload}, ptr {val_g}"));
+        let vt_g = self.fresh_reg();
+        self.emit_line(&format!(
+            "{vt_g} = getelementptr %struct.TallowResult, ptr {p}, i64 0, i32 2"
+        ));
+        let vtype = self.fresh_reg();
+        self.emit_line(&format!(
+            "{vtype} = select i1 {failed}, i64 2, i64 0"
+        ));
+        self.emit_line(&format!("store i64 {vtype}, ptr {vt_g}"));
+        LLValue::new(p, LLType::ResultPtr)
     }
 
     // ── Generic stub for unimplemented stdlib methods ─────────────────────
