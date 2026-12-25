@@ -763,3 +763,64 @@ pub unsafe extern "C" fn tallow_transfer_manifest(
     );
     string_to_cstr(&json)
 }
+
+/// `transfer.hash_range(path, offset, len)` — BLAKE3 of a byte range.
+/// The CDC companion: chunk boundaries are content-defined, so chunk
+/// hashes need arbitrary ranges, not just prefixes.
+///
+/// # Safety
+/// Same contract as `tallow_hash_prefix`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_hash_range(
+    path: *const c_char,
+    offset: i64,
+    len: i64,
+) -> *mut c_char {
+    use std::io::{Read, Seek, SeekFrom};
+    let p = match unsafe { cstr_to_str(path) } {
+        Some(s) => s,
+        None => {
+            set_last_error("hash_range: null path".into());
+            return std::ptr::null_mut();
+        }
+    };
+    if offset < 0 || len < 0 {
+        set_last_error("hash_range: negative offset/length".into());
+        return std::ptr::null_mut();
+    }
+    let mut file = match std::fs::File::open(p) {
+        Ok(f) => f,
+        Err(e) => {
+            set_last_error(format!("hash_range: cannot open '{p}': {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    if file.seek(SeekFrom::Start(offset as u64)).is_err() {
+        set_last_error(format!("hash_range: cannot seek '{p}' to {offset}"));
+        return std::ptr::null_mut();
+    }
+    let mut reader = std::io::BufReader::with_capacity(65536, file);
+    let mut hasher = blake3::Hasher::new();
+    let mut remaining = len as u64;
+    let mut buf = [0u8; 65536];
+    while remaining > 0 {
+        let want = std::cmp::min(remaining, buf.len() as u64) as usize;
+        match reader.read(&mut buf[..want]) {
+            Ok(0) => {
+                set_last_error(format!(
+                    "hash_range: '{p}' ends before offset {offset} + {len}"
+                ));
+                return std::ptr::null_mut();
+            }
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                remaining -= n as u64;
+            }
+            Err(e) => {
+                set_last_error(format!("hash_range: read error on '{p}': {e}"));
+                return std::ptr::null_mut();
+            }
+        }
+    }
+    string_to_cstr(&hasher.finalize().to_hex().to_string())
+}

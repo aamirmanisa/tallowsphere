@@ -2506,6 +2506,7 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("; Transfer FFI\n");
         ir.push_str("declare ptr @tallow_file_hash(ptr)\n");
         ir.push_str("declare ptr @tallow_hash_prefix(ptr, i64)\n");
+        ir.push_str("declare ptr @tallow_hash_range(ptr, i64, i64)\n");
         ir.push_str("declare i32 @tallow_encrypt_file(ptr, ptr, ptr)\n");
         ir.push_str("declare i32 @tallow_decrypt_file(ptr, ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_copy_file(ptr, ptr)\n");
@@ -31325,6 +31326,25 @@ impl<'a> CodeGen<'a> {
                 let result = self.fresh_reg();
                 self.emit_line(&format!(
                     "{result} = call ptr @tallow_hash_prefix(ptr {path}, i64 {len})"
+                ));
+                self.emit_line(&format!("call void @tallow_check_string(ptr {result})"));
+                Ok(Some(LLValue::new(result, LLType::I8Ptr)))
+            }
+            // `Transfer.hash_range(path, offset, len)` -> hex of the range.
+            "hash_range" => {
+                let (Some(a0), Some(a1), Some(a2)) = (args.first(), args.get(1), args.get(2))
+                else {
+                    return Ok(None);
+                };
+                let v0 = self.emit_expr(&a0.value)?;
+                let path = self.coerce_to_string(&v0)?;
+                let v1 = self.emit_expr(&a1.value)?;
+                let offset = self.coerce_to_i64(&v1)?;
+                let v2 = self.emit_expr(&a2.value)?;
+                let len = self.coerce_to_i64(&v2)?;
+                let result = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{result} = call ptr @tallow_hash_range(ptr {path}, i64 {offset}, i64 {len})"
                 ));
                 self.emit_line(&format!("call void @tallow_check_string(ptr {result})"));
                 Ok(Some(LLValue::new(result, LLType::I8Ptr)))
