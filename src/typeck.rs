@@ -4454,12 +4454,13 @@ impl<'a> TypeChecker<'a> {
                 if let ExprKind::Ident(name) = &target.kind {
                     if let Some(var_info) = locals.get(name) {
                         if !var_info.mutable {
-                            self.diags.error(
-                                "E0105",
-                                format!(
-                                    "cannot assign to immutable variable `{name}` -- use `var` instead of `let`"
-                                ),
-                                expr.span,
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0105",
+                                    format!("cannot assign to immutable variable `{name}`"),
+                                    expr.span,
+                                )
+                                .with_help(format!("declare `{name}` with `var` instead of `let`")),
                             );
                         }
                     }
@@ -4492,21 +4493,39 @@ impl<'a> TypeChecker<'a> {
                             Some((_, declared)) => {
                                 self.check_capability_slot(declared, &field.value, locals, "store");
                             }
-                            None => self.diags.error(
-                                "E0106",
-                                format!("struct `{name}` has no field `{}`", field.name),
-                                field.span,
-                            ),
+                            None => {
+                                let avail = sinfo_fields
+                                    .iter()
+                                    .map(|(f, _)| f.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let help = if avail.is_empty() {
+                                    format!("struct `{name}` declares no fields")
+                                } else {
+                                    format!("available fields on `{name}`: {avail}")
+                                };
+                                self.diags.push(
+                                    crate::error::Diagnostic::error(
+                                        "E0106",
+                                        format!("struct `{name}` has no field `{}`", field.name),
+                                        field.span,
+                                    )
+                                    .with_help(help),
+                                );
+                            }
                         }
                     }
                 } else {
                     // P1: an undeclared struct name used to typecheck silently —
                     // the interpreter then built a Map while native codegen
                     // produced a null pointer (silent divergence). Fail loud.
-                    self.diags.error(
-                        "E0115",
-                        format!("unknown struct `{name}` in struct literal"),
-                        expr.span,
+                    self.diags.push(
+                        crate::error::Diagnostic::error(
+                            "E0115",
+                            format!("unknown struct `{name}` in struct literal"),
+                            expr.span,
+                        )
+                        .with_help(format!("declare `struct {name} {{ ... }}` or import it before constructing it")),
                     );
                 }
             }
@@ -4519,16 +4538,22 @@ impl<'a> TypeChecker<'a> {
                         // Check privacy: interpolating a secret type is forbidden
                         let part_ty = self.infer_expr_type(e, locals);
                         if part_ty.is_secret() {
-                            self.diags.error(
-                                "E0202",
-                                "cannot interpolate secret type into string -- secret values must never appear in strings",
-                                e.span,
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0202",
+                                    "cannot interpolate secret type into string -- secret values must never appear in strings",
+                                    e.span,
+                                )
+                                .with_help("remove the secret value from the format string; log a non-sensitive identifier instead"),
                             );
                         } else if part_ty.is_private() {
-                            self.diags.error(
-                                "E0203",
-                                "cannot interpolate private type into string without .redact() or .hash()",
-                                e.span,
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0203",
+                                    "cannot interpolate private type into string",
+                                    e.span,
+                                )
+                                .with_help("call `.redact()` or `.hash()` before interpolating a `private` value"),
                             );
                         }
                     }
@@ -4645,35 +4670,59 @@ impl<'a> TypeChecker<'a> {
                     // Only error if we have concrete types that are clearly wrong
                     if self.is_concrete_type(left) && self.is_concrete_type(right) {
                         if !left_num && !right_num {
-                            self.diags.error(
-                                "E0110",
-                                format!(
-                                    "binary `{}` requires numeric operands, got {} and {}",
-                                    self.binop_str(op),
-                                    self.type_display(left),
-                                    self.type_display(right),
-                                ),
-                                span,
+                            let help = if self.type_display(left) == "String" || self.type_display(right) == "String" {
+                                "for string concatenation, use interpolation such as `\"{a}{b}\"`"
+                            } else {
+                                "convert both operands to `int` or `float` before applying this operator"
+                            };
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0110",
+                                    format!(
+                                        "binary `{}` requires numeric operands, got {} and {}",
+                                        self.binop_str(op),
+                                        self.type_display(left),
+                                        self.type_display(right),
+                                    ),
+                                    span,
+                                )
+                                .with_help(help),
                             );
                         } else if !left_num {
-                            self.diags.error(
-                                "E0110",
-                                format!(
-                                    "left operand of `{}` must be numeric, got {}",
-                                    self.binop_str(op),
-                                    self.type_display(left),
-                                ),
-                                span,
+                            let help = if self.type_display(left) == "String" {
+                                "for string concatenation, use interpolation such as `\"{a}{b}\"`"
+                            } else {
+                                "convert the left operand to `int` or `float`"
+                            };
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0110",
+                                    format!(
+                                        "left operand of `{}` must be numeric, got {}",
+                                        self.binop_str(op),
+                                        self.type_display(left),
+                                    ),
+                                    span,
+                                )
+                                .with_help(help),
                             );
                         } else {
-                            self.diags.error(
-                                "E0110",
-                                format!(
-                                    "right operand of `{}` must be numeric, got {}",
-                                    self.binop_str(op),
-                                    self.type_display(right),
-                                ),
-                                span,
+                            let help = if self.type_display(right) == "String" {
+                                "for string concatenation, use interpolation such as `\"{a}{b}\"`"
+                            } else {
+                                "convert the right operand to `int` or `float`"
+                            };
+                            self.diags.push(
+                                crate::error::Diagnostic::error(
+                                    "E0110",
+                                    format!(
+                                        "right operand of `{}` must be numeric, got {}",
+                                        self.binop_str(op),
+                                        self.type_display(right),
+                                    ),
+                                    span,
+                                )
+                                .with_help(help),
                             );
                         }
                     }

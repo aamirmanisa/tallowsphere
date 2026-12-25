@@ -34,12 +34,14 @@ fn transcript() -> Transcript {
 }
 
 fn scalar_from_hex(hex: &str) -> Result<Scalar, String> {
-    let bytes = crate::age::hex_decode(hex)?;
-    let arr: [u8; 32] = bytes
+    let bytes = zeroize::Zeroizing::new(crate::age::hex_decode(hex)?);
+    let mut arr = zeroize::Zeroizing::new([0u8; 32]);
+    let slice: &[u8; 32] = bytes
         .as_slice()
         .try_into()
         .map_err(|_| format!("blinding must be 32 bytes (64 hex chars), got {}", bytes.len()))?;
-    Ok(Scalar::from_bytes_mod_order(arr))
+    arr.copy_from_slice(slice);
+    Ok(Scalar::from_bytes_mod_order(*arr))
 }
 
 /// Prove `value ∈ [0, 2^bits)` under a Pedersen commitment with the given blinding.
@@ -53,11 +55,15 @@ pub fn range_prove(value: u64, bits: u32, blinding_hex: &str) -> Result<ProofOut
     if bits < 64 && value >= (1u64 << bits) {
         return Err(format!("value does not fit in {bits} bits; a proof of a false statement is not a proof"));
     }
-    let blinding = scalar_from_hex(blinding_hex)?;
+    let mut blinding = scalar_from_hex(blinding_hex)?;
     let pc = PedersenGens::default();
     let bp = BulletproofGens::new(bits as usize, 1);
-    let (proof, commitment) = RangeProof::prove_single(&bp, &pc, &mut transcript(), value, &blinding, bits as usize)
-        .map_err(|e| format!("proof generation failed: {e}"))?;
+    let res = RangeProof::prove_single(&bp, &pc, &mut transcript(), value, &blinding, bits as usize);
+    {
+        use zeroize::Zeroize;
+        blinding.zeroize();
+    }
+    let (proof, commitment) = res.map_err(|e| format!("proof generation failed: {e}"))?;
     Ok(ProofOut {
         proof: crate::age::hex_encode(&proof.to_bytes()),
         commitment: crate::age::hex_encode(commitment.as_bytes()),
