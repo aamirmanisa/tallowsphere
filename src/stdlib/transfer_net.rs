@@ -63,6 +63,28 @@ fn create_server_config() -> Result<quinn::ServerConfig, String> {
 /// `dangerous_skip_verify` feature is enabled (non-default; dev/LAN
 /// self-signed peers). Default builds require CA-validated certificates
 /// (webpki roots) — W5 decision D, 2026-09-27.
+/// Connect with a deadline. The server side presents a self-signed cert;
+/// without `dangerous_skip_verify` the client rejects it during the
+/// handshake, and quinn surfaces that only as a connection that never
+/// completes — callers hung forever instead of erroring. 15s bounds it.
+async fn connect_timeout(
+    endpoint: &quinn::Endpoint,
+    addr: SocketAddr,
+    server_name: &str,
+) -> Result<quinn::Connection, String> {
+    let connecting = endpoint
+        .connect(addr, server_name)
+        .map_err(|e| format!("connect: {e}"))?;
+    match tokio::time::timeout(Duration::from_secs(15), connecting).await {
+        Ok(Ok(conn)) => Ok(conn),
+        Ok(Err(e)) => Err(format!("connection: {e}")),
+        Err(_) => Err(
+            "connection: timed out after 15s (peer unreachable, or its              self-signed certificate was rejected — build with              dangerous_skip_verify for LAN/dev transfers)"
+                .to_string(),
+        ),
+    }
+}
+
 fn create_client_config() -> Result<quinn::ClientConfig, String> {
     let _ = crate::net::tls_provider::install();
 
@@ -1473,11 +1495,7 @@ fn quic_send_file_resume(args: &[Value]) -> StdlibResult {
         endpoint.set_default_client_config(client_config);
 
         let addr: SocketAddr = dest_addr.parse().map_err(|e| format!("addr: {e}"))?;
-        let conn = endpoint
-            .connect(addr, "tallow-transfer")
-            .map_err(|e| format!("connect: {e}"))?
-            .await
-            .map_err(|e| format!("conn: {e}"))?;
+        let conn = connect_timeout(&endpoint, addr, "tallow-transfer").await?;
 
         let mut send = conn.open_uni().await.map_err(|e| format!("stream: {e}"))?;
 
@@ -1772,11 +1790,7 @@ fn quic_connect(args: &[Value]) -> StdlibResult {
             .map_err(|e| format!("client endpoint: {e}"))?;
         endpoint.set_default_client_config(client_config);
 
-        let connection = endpoint
-            .connect(addr, &server_name)
-            .map_err(|e| format!("connect error: {e}"))?
-            .await
-            .map_err(|e| format!("connection failed: {e}"))?;
+        let connection = connect_timeout(&endpoint, addr, &server_name).await?;
 
         let remote = connection.remote_address();
         let rtt = connection.stats().path.rtt;
@@ -1845,11 +1859,7 @@ fn quic_send_file(args: &[Value]) -> StdlibResult {
             .parse()
             .map_err(|e| format!("invalid addr: {e}"))?;
 
-        let conn = endpoint
-            .connect(addr, "tallow-transfer")
-            .map_err(|e| format!("connect: {e}"))?
-            .await
-            .map_err(|e| format!("connection: {e}"))?;
+        let conn = connect_timeout(&endpoint, addr, "tallow-transfer").await?;
 
         // Open a unidirectional stream for the transfer
         let mut send_stream = conn
@@ -2081,11 +2091,7 @@ fn quic_send_bytes(args: &[Value]) -> StdlibResult {
         let addr: SocketAddr = dest_addr
             .parse()
             .map_err(|e| format!("addr: {e}"))?;
-        let conn = endpoint
-            .connect(addr, "tallow-transfer")
-            .map_err(|e| format!("connect: {e}"))?
-            .await
-            .map_err(|e| format!("connection: {e}"))?;
+        let conn = connect_timeout(&endpoint, addr, "tallow-transfer").await?;
 
         let mut send = conn
             .open_uni()
@@ -3323,9 +3329,7 @@ fn quic_send_file_streaming(args: &[Value]) -> StdlibResult {
         endpoint.set_default_client_config(client_config);
 
         let addr: std::net::SocketAddr = dest_addr.parse().map_err(|e| format!("addr: {e}"))?;
-        let conn = endpoint.connect(addr, "tallow-transfer")
-            .map_err(|e| format!("connect: {e}"))?
-            .await.map_err(|e| format!("conn: {e}"))?;
+        let conn = connect_timeout(&endpoint, addr, "tallow-transfer").await?;
 
         let mut send = conn.open_uni().await.map_err(|e| format!("stream: {e}"))?;
 
@@ -3935,11 +3939,7 @@ fn quic_send_dir_structured(args: &[Value]) -> StdlibResult {
 
         let addr: std::net::SocketAddr =
             dest_addr.parse().map_err(|e| format!("addr: {e}"))?;
-        let conn = endpoint
-            .connect(addr, "tallow-transfer")
-            .map_err(|e| format!("connect: {e}"))?
-            .await
-            .map_err(|e| format!("conn: {e}"))?;
+        let conn = connect_timeout(&endpoint, addr, "tallow-transfer").await?;
 
         let mut send = conn.open_uni().await.map_err(|e| format!("stream: {e}"))?;
 
