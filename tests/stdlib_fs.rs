@@ -288,5 +288,24 @@ fn test_fs_chmod_sets_permission_bits() {
     assert_eq!(output, vec!["done"]);
     let mode = std::fs::metadata(&file_path).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_fs_stat_reports_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("stat_mode");
+    let file_path = dir.join("mode.txt");
+    std::fs::write(&file_path, "x").unwrap();
+    std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let path_str = file_path.to_string_lossy().replace('\\', "/");
+    let source = format!(
+        r#"fn main() {{
+            let info = fs.stat("{path_str}")?
+            print(info.mode.to_string())
+        }}"#
+    );
+    let output = run_output(&source);
+    assert_eq!(output, vec!["416"]); // 0o640
     cleanup(&dir);
 }

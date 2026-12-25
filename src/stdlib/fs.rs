@@ -461,6 +461,15 @@ fn do_stat(args: Vec<Value>) -> StdlibResult {
         .unwrap_or(0);
     let is_file = meta.is_file();
     let is_dir = meta.is_dir();
+    // Permission bits, so copy paths can restore mode with fs.chmod.
+    // 0 where the platform has no Unix mode.
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o7777
+    };
+    #[cfg(not(unix))]
+    let mode = 0u32;
 
     let created = meta
         .created()
@@ -484,6 +493,7 @@ fn do_stat(args: Vec<Value>) -> StdlibResult {
             ("modified".to_string(), Value::Int(modified_at)),
             ("modified_at".to_string(), Value::Int(modified_at)),
             ("created".to_string(), Value::Int(created)),
+            ("mode".to_string(), Value::Int(mode as i128)),
         ],
     })
 }
