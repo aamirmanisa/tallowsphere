@@ -309,3 +309,29 @@ fn test_fs_stat_reports_mode() {
     assert_eq!(output, vec!["416"]); // 0o640
     cleanup(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn test_fs_link_and_inode() {
+    let dir = test_dir("link_inode");
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    std::fs::write(&a, "shared").unwrap();
+    let a_str = a.to_string_lossy().replace('\\', "/");
+    let b_str = b.to_string_lossy().replace('\\', "/");
+    let source = format!(
+        r#"fn main() {{
+            fs.link("{a_str}", "{b_str}")?
+            let ia = fs.stat("{a_str}")?
+            let ib = fs.stat("{b_str}")?
+            if ia.inode == ib.inode && ia.nlink == 2 {{
+                print("linked")
+            }} else {{
+                print("mismatch")
+            }}
+        }}"#
+    );
+    let output = run_output(&source);
+    assert_eq!(output, vec!["linked"]);
+    cleanup(&dir);
+}

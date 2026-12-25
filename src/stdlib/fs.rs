@@ -81,6 +81,7 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "copy_range" => Some(do_copy_range(args)),
         "set_mtime" => Some(do_set_mtime(args)),
         "chmod" => Some(do_chmod(args)),
+        "link" => Some(do_link(args)),
         "remove_dir_all" => Some(do_remove_dir_all(args)),
         "read_lines" => Some(do_read_lines(args)),
 
@@ -367,6 +368,18 @@ fn do_set_mtime(args: Vec<Value>) -> StdlibResult {
 /// 0o600 = 384). Copy tools that write bytes through `write_bytes` or
 /// `copy_range` cannot otherwise restore the source's mode: there was no
 /// primitive for it, so a verified copy could silently widen permissions.
+/// `fs.link(src, dst)` — create a hard link. With FileInfo.inode/nlink,
+/// copy tools can preserve hardlink structure instead of duplicating data.
+fn do_link(args: Vec<Value>) -> StdlibResult {
+    let (src, dst) = match (args.first(), args.get(1)) {
+        (Some(Value::String(s)), Some(Value::String(d))) => (s.clone(), d.clone()),
+        _ => return Err("fs.link: expected (src, dst)".into()),
+    };
+    std::fs::hard_link(&src, &dst)
+        .map(|_| Value::Nil)
+        .map_err(|e| format!("fs.link: cannot link {src} -> {dst}: {e}"))
+}
+
 fn do_chmod(args: Vec<Value>) -> StdlibResult {
     let (path, mode) = match (args.first(), args.get(1)) {
         (Some(Value::String(p)), Some(Value::Int(m))) => (p.clone(), *m),
@@ -470,6 +483,14 @@ fn do_stat(args: Vec<Value>) -> StdlibResult {
     };
     #[cfg(not(unix))]
     let mode = 0u32;
+    // Inode + link count, so copy tools can preserve hardlinks.
+    #[cfg(unix)]
+    let (inode, nlink) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.nlink())
+    };
+    #[cfg(not(unix))]
+    let (inode, nlink) = (0u64, 1u64);
 
     let created = meta
         .created()
@@ -494,6 +515,8 @@ fn do_stat(args: Vec<Value>) -> StdlibResult {
             ("modified_at".to_string(), Value::Int(modified_at)),
             ("created".to_string(), Value::Int(created)),
             ("mode".to_string(), Value::Int(mode as i128)),
+            ("inode".to_string(), Value::Int(inode as i128)),
+            ("nlink".to_string(), Value::Int(nlink as i128)),
         ],
     })
 }

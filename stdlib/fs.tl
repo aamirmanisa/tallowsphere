@@ -44,6 +44,11 @@ native fn set_mtime(path: String, epoch_secs: i64) -> Result<()>
 // native: chmod(path, mode); mode must be within 0..=0o7777
 native fn chmod(path: String, mode: i64) -> Result<()>
 
+/// Create a hard link. With FileInfo.inode/nlink, copy tools can
+/// preserve hardlink structure instead of duplicating data.
+// native: hard_link(src, dst); dst must not exist
+native fn link(src: String, dst: String) -> Result<()>
+
 /// Create a new file (error if exists)
 // native: creates empty file
 native fn create_file(path: String) -> Result<()>
@@ -101,6 +106,8 @@ struct FileInfo {
     modified: u64,      // unix timestamp
     created:  u64,
     mode:     i64,      // permission bits (0o7777 mask); 0 without Unix modes
+    inode:    i64,      // inode number; 0 without Unix metadata
+    nlink:    i64,      // hard link count; 1 without Unix metadata
 }
 
 /// Get file metadata
