@@ -266,3 +266,27 @@ fn test_fs_windows_forward_slash_paths() {
     assert_eq!(output, vec!["windows test"]);
     cleanup(&dir);
 }
+
+// ── fs.chmod ─────────────────────────────────────────────────────────────────
+
+#[cfg(unix)]
+#[test]
+fn test_fs_chmod_sets_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("chmod");
+    let file_path = dir.join("secret.txt");
+    std::fs::write(&file_path, "secret").unwrap();
+    let path_str = file_path.to_string_lossy().replace('\\', "/");
+    // 0o600 = 384
+    let source = format!(
+        r#"fn main() {{
+            fs.chmod("{path_str}", 384)?
+            print("done")
+        }}"#
+    );
+    let output = run_output(&source);
+    assert_eq!(output, vec!["done"]);
+    let mode = std::fs::metadata(&file_path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o600);
+    cleanup(&dir);
+}

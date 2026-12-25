@@ -38,6 +38,12 @@ native fn copy_range(src: String, dst: String, offset: i64, len: i64) -> Result<
 // native: epoch seconds; fails on a missing file
 native fn set_mtime(path: String, epoch_secs: i64) -> Result<()>
 
+/// Set a file's permission bits (Unix mode as an integer, e.g. 0o600 = 384).
+/// The companion to set_mtime for copy paths that write bytes directly and
+/// must restore metadata explicitly. Unix only; errors elsewhere.
+// native: chmod(path, mode); mode must be within 0..=0o7777
+native fn chmod(path: String, mode: i64) -> Result<()>
+
 /// Create a new file (error if exists)
 // native: creates empty file
 native fn create_file(path: String) -> Result<()>

@@ -467,6 +467,41 @@ pub unsafe extern "C" fn tallow_fs_set_mtime(path: *const c_char, secs: i64) -> 
     }
 }
 
+/// `fs.chmod(path, mode)` — 0 on success, -1 with `tallow_last_error` set.
+/// The companion to `tallow_fs_set_mtime`: byte-writing copy paths restore
+/// mtime explicitly and need the same for permission bits.
+///
+/// # Safety
+///
+/// Same contract as `tallow_fs_set_mtime`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_fs_chmod(path: *const c_char, mode: i64) -> i32 {
+    let Some(p) = (unsafe { cstr_to_str(path) }) else {
+        set_last_error("chmod: null path".to_string());
+        return -1;
+    };
+    if !(0..=0o7777).contains(&mode) {
+        set_last_error(format!("chmod: mode {mode} out of range 0..=0o7777"));
+        return -1;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode as u32)) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(format!("chmod: cannot chmod '{p}': {e}"));
+                -1
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        set_last_error("chmod: not supported on this platform".to_string());
+        -1
+    }
+}
+
 // ── `Bytes` value surface (t_70cad4f2) ──────────────────────────────────────
 //
 // A `Bytes` value crosses the **compiled value ABI** as the base64 text
