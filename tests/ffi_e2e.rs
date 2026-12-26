@@ -46,6 +46,12 @@ fn out_dir() -> PathBuf {
 
 /// Build the Rust cdylib fixture once; returns (dir, libpath, manifest path).
 fn fixture() -> (PathBuf, PathBuf, PathBuf) {
+    // Parallel tests must never link or rewrite a library another test is loading.
+    static FIXTURE: std::sync::OnceLock<(PathBuf, PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    FIXTURE.get_or_init(build_fixture).clone()
+}
+
+fn build_fixture() -> (PathBuf, PathBuf, PathBuf) {
     let dir = out_dir();
     let src = dir.join("rtlib.rs");
     let lib = dir.join("libtallow_rtlint.so");
