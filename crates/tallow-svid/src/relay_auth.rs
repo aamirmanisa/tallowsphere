@@ -1242,6 +1242,33 @@ mod tests {
     }
 
     #[test]
+    fn valid_confirmation_is_bound_to_one_relay_challenge() {
+        let fx = fixture();
+        let (daemon, relay, dtoken, rtoken, relay_trust, daemon_trust) = &fx;
+        let mut c = ClientMachine::begin(Some(daemon), daemon_trust, Some(dtoken.clone())).unwrap();
+        let mut first = ServerMachine::begin(Some(relay), relay_trust, Some(rtoken.clone())).unwrap();
+        let mut second = ServerMachine::begin(Some(relay), relay_trust, Some(rtoken.clone())).unwrap();
+        let now = t0();
+        let hello = c.hello().unwrap();
+        let proof = first.on_hello(&hello, now).unwrap();
+        // Hold the client hello, credentials and clock fixed across sessions.
+        second.on_hello(&hello, now).unwrap();
+        assert_ne!(first.nonce, second.nonce);
+        let confirm = c.on_server_proof(&proof, now).unwrap();
+        let established = first.on_confirm(&confirm).unwrap();
+        c.on_established(&established).unwrap();
+        assert!(first.session().is_some());
+
+        let err = second.on_confirm(&confirm).expect_err("stale confirmation");
+        assert!(matches!(err, RelayAuthError::Possession(_)), "{err:?}");
+        assert_eq!(second.state(), "failed");
+        assert!(second.session().is_none());
+
+        let (client, server) = run(&fx, now, now);
+        assert_eq!(client.unwrap().binding, server.unwrap().binding);
+    }
+
+    #[test]
     fn bad_proof_of_possession_fails_closed() {
         let fx = fixture();
         let (daemon, relay, dtoken, rtoken, relay_trust, daemon_trust) = &fx;
