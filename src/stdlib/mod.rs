@@ -242,7 +242,9 @@ pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<Stdlib
         // Stage 3 / Slice 2: RelayRoom sessions on the SendTallow product relay (WS wire)
         "relay_room" | "relayroom" | "RelayRoom" => relay_room::dispatch(function, args),
         // Phase 59: QuicTransfer QUIC file transfer
-        "QuicTransfer" | "QuicSession" => transfer_net::dispatch(function, args),
+        "QuicSession" => transfer_net::dispatch(&format!("QuicSession.{function}"), args),
+        "QuicTransfer" if function == "fingerprint" => transfer_net::dispatch("QuicTransfer.fingerprint", args),
+        "QuicTransfer" => transfer_net::dispatch(function, args),
         // Phase 60: Code phrase, relay, resume
         "TransferCode" | "Relay" => transfer_net::dispatch(function, args),
         // Phase 61: Multi-file, folder, compression, parallel, bandwidth, watch
