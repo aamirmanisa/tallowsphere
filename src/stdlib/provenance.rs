@@ -1212,7 +1212,7 @@ mod tests {
 
         // (a) the binary-safe path: raw bytes in, true sha256 out.
         let (out, err) = run(&format!(
-            "fn main() {{ let b = fs.read_bytes(\"{path}\")\n print(provenance.hash_bytes(b)) }}"
+            "fn main() {{ let b = fs.read_bytes(\"{path}\")?\n print(provenance.hash_bytes(b)) }}"
         ));
         assert_eq!(err, None, "hash_bytes must succeed");
         assert_eq!(
@@ -1223,7 +1223,7 @@ mod tests {
 
         // (b) the composition the card filed: it must NOT succeed silently.
         let (out, err) = run(&format!(
-            "fn main() {{ let b = fs.read_bytes(\"{path}\")\n print(provenance.hash_body(b)) }}"
+            "fn main() {{ let b = fs.read_bytes(\"{path}\")?\n print(provenance.hash_body(b)) }}"
         ));
         assert!(out.is_empty(), "nothing may be printed: {out:?}");
         let msg = err.expect("hash_body(read_bytes) must fail, not report a wrong digest");
