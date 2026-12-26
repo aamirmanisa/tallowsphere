@@ -31,6 +31,7 @@ struct Bucket {
 #[derive(Debug)]
 pub struct SourceLimiter {
     buckets: HashMap<IpAddr, Bucket>,
+    overflow: Option<Bucket>,
     burst: f64,
     refill_per_sec: f64,
 }
@@ -39,6 +40,7 @@ impl Default for SourceLimiter {
     fn default() -> Self {
         Self {
             buckets: HashMap::new(),
+            overflow: None,
             burst: SOURCE_BURST,
             refill_per_sec: SOURCE_REFILL_PER_SEC,
         }
@@ -74,6 +76,7 @@ impl SourceLimiter {
             .unwrap_or(SOURCE_REFILL_PER_SEC);
         Self {
             buckets: HashMap::new(),
+            overflow: None,
             burst,
             refill_per_sec: refill,
         }
@@ -92,13 +95,29 @@ impl SourceLimiter {
         burst: f64,
         refill_per_sec: f64,
     ) -> bool {
-        if !self.buckets.contains_key(&ip) && self.buckets.len() >= MAX_TRACKED_SOURCES {
-            self.prune(now, burst, refill_per_sec);
-        }
-        let bucket = self.buckets.entry(ip).or_insert(Bucket {
-            tokens: burst,
-            last: now,
-        });
+        let initial = Bucket { tokens: burst, last: now };
+        let bucket = if let Some(existing) = self.buckets.get_mut(&ip) {
+            existing
+        } else {
+            // Until the shared bucket fully recovers, keep all untracked
+            // sources together. Promoting one sooner would reset its debt.
+            let recovered = self.overflow.is_none_or(|b| {
+                b.tokens + now.saturating_duration_since(b.last).as_secs_f64() * refill_per_sec
+                    >= burst
+            });
+            if recovered && self.buckets.len() >= MAX_TRACKED_SOURCES {
+                self.buckets.retain(|_, b| {
+                    let elapsed = now.saturating_duration_since(b.last).as_secs_f64();
+                    b.tokens + elapsed * refill_per_sec < burst
+                });
+            }
+            if recovered && self.buckets.len() < MAX_TRACKED_SOURCES {
+                self.overflow = None;
+                self.buckets.entry(ip).or_insert(initial)
+            } else {
+                self.overflow.get_or_insert(initial)
+            }
+        };
         let elapsed = now.saturating_duration_since(bucket.last).as_secs_f64();
         bucket.tokens = (bucket.tokens + elapsed * refill_per_sec).min(burst);
         bucket.last = now;
@@ -107,24 +126,6 @@ impl SourceLimiter {
             true
         } else {
             false
-        }
-    }
-
-    /// Make room by dropping buckets that have refilled to full (they carry no
-    /// debt, so forgetting them changes no future decision), then — if still
-    /// full — the least-recently-seen half.
-    fn prune(&mut self, now: Instant, burst: f64, refill_per_sec: f64) {
-        self.buckets.retain(|_, b| {
-            let elapsed = now.saturating_duration_since(b.last).as_secs_f64();
-            b.tokens + elapsed * refill_per_sec < burst
-        });
-        if self.buckets.len() >= MAX_TRACKED_SOURCES {
-            let mut seen: Vec<(IpAddr, Instant)> =
-                self.buckets.iter().map(|(ip, b)| (*ip, b.last)).collect();
-            seen.sort_by_key(|(_, t)| *t);
-            for (ip, _) in seen.into_iter().take(self.buckets.len() / 2) {
-                self.buckets.remove(&ip);
-            }
         }
     }
 
@@ -201,7 +202,7 @@ mod tests {
     fn the_map_is_bounded_and_drops_only_full_buckets() {
         let mut l = SourceLimiter::new();
         let t0 = Instant::now();
-        // Fill the table, leaving one source in debt.
+        // Fill the table, leaving every source in debt.
         for i in 0..MAX_TRACKED_SOURCES {
             let a = (i / 256) as u8;
             let b = (i % 256) as u8;
@@ -218,5 +219,16 @@ mod tests {
         assert!(l.allow(fresh, t0));
         assert!(l.tracked() <= MAX_TRACKED_SOURCES);
         assert!(!l.allow(debtor, t0), "a debtor must not be forgotten by churn");
+        let outsider = |i| IpAddr::V4(Ipv4Addr::new(192, 0, 2, i));
+        for i in 1..SOURCE_BURST as u8 {
+            assert!(l.allow(outsider(i), t0));
+        }
+        assert!(!l.allow(outsider(100), t0));
+        assert!(!l.allow(fresh, t0));
+        assert_eq!(l.tracked(), MAX_TRACKED_SOURCES);
+        let recovered = t0 + Duration::from_secs(3);
+        assert!(l.allow(fresh, recovered));
+        assert_eq!(l.tracked(), 1);
+        assert!(l.overflow.is_none());
     }
 }

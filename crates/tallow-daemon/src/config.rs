@@ -171,6 +171,10 @@ impl Config {
             .join("tallow")
             .join("daemon");
 
+        Self::load_in(data_dir)
+    }
+
+    fn load_in(data_dir: PathBuf) -> anyhow::Result<Self> {
         fs::create_dir_all(&data_dir)
             .context("failed to create daemon data directory")?;
 
@@ -184,7 +188,7 @@ impl Config {
             match Self::create_token_file(&token_path, &new_token) {
                 Ok(()) => new_token,
                 // Lost the first-run race: another process created the file
-                // between the probe above and our O_EXCL open — adopt the
+                // between the probe above and our no-clobber publication — adopt the
                 // winner's file (re-checked) instead of clobbering it.
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     Self::load_token_file(&token_path)
@@ -262,10 +266,18 @@ impl Config {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut file = opts.open(token_path)?;
-        file.write_all(token.as_bytes())?;
-        file.flush()?;
-        Ok(())
+        // Publish a fully written inode without replacing another starter's
+        // token. A filesystem without hard links must fail closed.
+        let staging = token_path.with_file_name(format!(".token-{}", Self::generate_token()));
+        let mut file = opts.open(&staging)?;
+        let result = (|| {
+            file.write_all(token.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::hard_link(&staging, token_path)
+        })();
+        let _ = fs::remove_file(staging);
+        result
     }
 
     /// Load the token, re-checking the file's permissions first — the load
@@ -284,32 +296,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concurrent_starters_adopt_one_complete_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8).map(|_| scope.spawn(|| {
+                gate.wait();
+                Config::load_in(dir.path().to_owned()).unwrap().token
+            })).collect();
+            let tokens: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+            let saved = Config::load_token_file(&dir.path().join("token")).unwrap();
+            assert_eq!(saved.len(), 64);
+            assert!(tokens.iter().all(|token| token == &saved));
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        });
+    }
+
+    #[test]
     fn test_concurrency_limit_default() {
-        let cfg = Config::load_or_create().expect("failed to load config");
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_in(dir.path().to_owned()).expect("failed to load config");
         assert_eq!(cfg.concurrency_limit, 4, "default concurrency_limit should be 4");
     }
 
     #[test]
     fn test_retry_base_ms_default() {
-        let cfg = Config::load_or_create().expect("failed to load config");
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_in(dir.path().to_owned()).expect("failed to load config");
         assert_eq!(cfg.retry_base_ms, 1000, "default retry_base_ms should be 1000");
     }
 
     #[test]
     fn test_retry_max_ms_default() {
-        let cfg = Config::load_or_create().expect("failed to load config");
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_in(dir.path().to_owned()).expect("failed to load config");
         assert_eq!(cfg.retry_max_ms, 60000, "default retry_max_ms should be 60000");
     }
 
     #[test]
     fn test_retry_jitter_ms_default() {
-        let cfg = Config::load_or_create().expect("failed to load config");
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_in(dir.path().to_owned()).expect("failed to load config");
         assert_eq!(cfg.retry_jitter_ms, 500, "default retry_jitter_ms should be 500");
     }
 
     #[test]
     fn test_bandwidth_limit_default_is_zero() {
-        let cfg = Config::load_or_create().expect("failed to load config");
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_in(dir.path().to_owned()).expect("failed to load config");
         assert_eq!(
             cfg.bandwidth_limit_bytes_per_sec, 0,
             "default bandwidth_limit_bytes_per_sec should be 0 (unlimited)"
@@ -318,7 +352,8 @@ mod tests {
 
     #[test]
     fn test_bandwidth_schedule_default_is_empty() {
-        let cfg = Config::load_or_create().expect("failed to load config");
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_in(dir.path().to_owned()).expect("failed to load config");
         assert!(
             cfg.bandwidth_schedule.is_empty(),
             "default bandwidth_schedule should be empty"

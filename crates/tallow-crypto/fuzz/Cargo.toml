@@ -11,7 +11,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 # Needed by fuzz_x25519_dh (constructs a peer PublicKey from raw bytes).
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 # Needed by fuzz_handshake_signed (decodes wire Messages).
 postcard = { version = "1.1", features = ["use-std"] }
 # Needed by fuzz_decode_msg (builds the framing buffer handed to the codec).

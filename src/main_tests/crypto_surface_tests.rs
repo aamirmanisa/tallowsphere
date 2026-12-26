@@ -169,15 +169,30 @@ fn c() -> bool {
             report["offenders"]
         );
         assert!(
-            report["decls_total"].as_u64().unwrap() >= 90,
+            report["decls_total"].as_u64().unwrap() >= 132,
             "decls_total: {}",
             report["decls_total"]
         );
-        assert!(
-            report["annotated_only"].as_u64().unwrap() >= 1,
-            "annotation path must be live: {report}"
+        // Every shipped declaration now has dispatch evidence. Exercise the
+        // annotation path against the same corpus without requiring a stub
+        // in the production library.
+        assert_eq!(report["annotated_only"], 0, "report: {report}");
+        let mut probe = tl.clone();
+        probe.push_str(r#"
+// @unimplemented: test-only declaration intentionally absent from both dispatch corpora
+fn crypto_guard_annotation_probe() -> bool {
+    panic("crypto.tl is dispatch-only; this body must never execute")
+}
+"#);
+        let checked = build_crypto_surface_report(&probe, &corpus);
+        assert_eq!(checked["annotated_only"], 1, "annotation path must be live");
+        assert_eq!(checked["offender_count"], 0, "probe: {checked}");
+        assert_eq!(
+            checked["decls_total"].as_u64().unwrap(),
+            report["decls_total"].as_u64().unwrap() + 1
         );
         for row in report["decls"].as_array().unwrap() {
+            assert!(row["dispatch"].is_object(), "missing dispatch: {row}");
             if row["body_shape"] == "literal_mock" {
                 assert_eq!(
                     row["status"], "covered",
