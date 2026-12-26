@@ -1,0 +1,43 @@
+name: Internal package baseline
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/internal-packages.yml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'crates/**/*.rs'
+      - 'src/mesh/**'
+      - 'src/stdlib/transfer_net.rs'
+      - 'fuzz/**'
+      - 'benchmarks/cliff-probe/**'
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # Resolve the daemon separately so its reqwest native TLS features do not
+      # merge into the engine TLS graph. Both sets still run on failure.
+      - name: Daemon unit tests
+        run: cargo +stable test --locked -p tallow-daemon --bins -j 2
+      - name: Remaining workspace unit tests including binary targets
+        if: ${{ !cancelled() }}
+        run: cargo +stable test --locked --workspace --exclude tallow-daemon --lib --bins --no-fail-fast -j 2 -- --test-threads=2
+      - name: Compile benchmark
+        if: ${{ !cancelled() }}
+        run: cargo +stable check --manifest-path benchmarks/cliff-probe/Cargo.toml
+      - name: Compile engine fuzz targets
+        if: ${{ !cancelled() }}
+        run: cargo +stable check --manifest-path fuzz/Cargo.toml --bins -j 2
+      - name: Compile crypto fuzz targets
+        if: ${{ !cancelled() }}
+        run: cargo +stable check --manifest-path crates/tallow-crypto/fuzz/Cargo.toml --bins -j 2
