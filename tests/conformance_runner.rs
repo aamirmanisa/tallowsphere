@@ -107,7 +107,7 @@ impl Expect {
         }
     }
 
-    fn to_json(&self) -> String {
+    fn to_json(&self, mut meta: serde_json::Value) -> String {
         let v = match self {
             Expect::Accept { stdout } => {
                 serde_json::json!({ "kind": "accept", "stdout": stdout })
@@ -121,7 +121,12 @@ impl Expect {
                 None => serde_json::json!({ "kind": "runtime" }),
             },
         };
-        format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default())
+        let fields = meta.as_object_mut().expect("validated metadata");
+        for key in ["kind", "stdout", "code", "message"] {
+            fields.remove(key);
+        }
+        fields.extend(v.as_object().unwrap().clone());
+        format!("{}\n", serde_json::to_string_pretty(&meta).unwrap())
     }
 
     /// Does `got` satisfy this expectation? The error names the first mismatch.
@@ -171,6 +176,9 @@ impl Expect {
     /// Derive an expectation from what both planes produced. Fails when the
     /// planes disagree, because a diverging program cannot pin anything.
     fn refresh(interp: &PlaneResult, native: &PlaneResult) -> Result<Self, String> {
+        if interp.exit < 0 || native.exit < 0 {
+            return Err("abnormal termination".into());
+        }
         if interp.exit != native.exit || interp.stdout != native.stdout {
             return Err(format!(
                 "planes disagree (interp exit {}, native exit {})",
@@ -182,13 +190,18 @@ impl Expect {
                 stdout: interp.stdout.clone(),
             });
         }
+        if find_error_code(&interp.stderr) != find_error_code(&native.stderr)
+            || interp.stderr.contains("non-exhaustive match") != native.stderr.contains("non-exhaustive match")
+        {
+            return Err("diagnostics disagree".into());
+        }
         if interp.stderr.contains("non-exhaustive match") {
             return Ok(Expect::Runtime {
                 message: Some("non-exhaustive match".to_string()),
             });
         }
         Ok(Expect::Reject {
-            code: find_error_code(&interp.stderr),
+            code: Some(find_error_code(&interp.stderr).ok_or("unrecognized failure")?),
         })
     }
 }
@@ -265,18 +278,43 @@ fn in_tree_scope_register() -> Option<PathBuf> {
 }
 
 /// The planes a case runs on: `"planes"` in its `.json`, else both.
-fn case_planes(meta: &serde_json::Value) -> Vec<(&'static str, &'static [&'static str])> {
-    let wanted: Option<Vec<String>> = meta.get("planes").and_then(|p| p.as_array()).map(|a| {
-        a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
-    });
-    PLANES
-        .iter()
-        .filter(|(n, _)| wanted.as_ref().map_or(true, |w| w.iter().any(|x| x == n)))
-        .copied()
-        .collect()
+type Plane = (&'static str, &'static [&'static str]);
+
+fn case_planes(meta: &serde_json::Value) -> Result<Vec<Plane>, String> {
+    if !meta.is_object() {
+        return Err("expected metadata object".into());
+    }
+    for field in ["requires", "requires_absent", "requires_env"] {
+        if meta.get(field).is_some_and(|v| !v.is_string()) {
+            return Err(format!("invalid {field}"));
+        }
+    }
+    let Some(value) = meta.get("planes") else { return Ok(PLANES.to_vec()) };
+    let wanted = value.as_array().ok_or("planes must be an array")?;
+    let selected: Vec<_> = PLANES.iter().copied()
+        .filter(|(name, _)| wanted.iter().any(|v| v.as_str() == Some(*name)))
+        .collect();
+    if selected.is_empty() || selected.len() != wanted.len() {
+        return Err("empty, duplicate or unknown plane".into());
+    }
+    Ok(selected)
 }
 
-fn run_suite() -> Vec<Failure> {
+#[test]
+fn selection_and_metadata_round_trip() {
+    use serde_json::json;
+    for bad in [json!([]), json!(null), json!("native"), json!(["native", "bad"]),
+                json!(["native", "native"])] {
+        assert!(case_planes(&json!({"planes": bad})).is_err());
+    }
+    let meta = json!({"planes":["native"],"requires":"zk","note":"keep","kind":"reject","code":"E0001"});
+    assert_eq!(case_planes(&meta).unwrap()[0].0, "native");
+    let text = Expect::Accept { stdout: "ok".into() }.to_json(meta);
+    let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(saved, json!({"planes":["native"],"requires":"zk","note":"keep","kind":"accept","stdout":"ok"}));
+}
+
+fn run_suite(refresh: bool) -> Vec<Failure> {
     let tallow = tallow_bin();
     assert!(
         tallow.is_file(),
@@ -294,6 +332,7 @@ fn run_suite() -> Vec<Failure> {
     entries.sort();
 
     let mut failures = Vec::new();
+    let mut executions = 0usize;
     let mut checked = 0usize;
     let mut skipped = 0usize;
     let features = available_features();
@@ -303,43 +342,58 @@ fn run_suite() -> Vec<Failure> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let meta_path = program.with_extension("json");
-        let meta: serde_json::Value = std::fs::read_to_string(&meta_path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(serde_json::Value::Null);
+        let read = match std::fs::read_to_string(&meta_path) {
+            Err(e) if refresh && e.kind() == std::io::ErrorKind::NotFound => Ok("{}".to_string()),
+            result => result,
+        };
+        let parsed = read.map_err(|e| e.to_string())
+            .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+            .and_then(|meta| case_planes(&meta).map(|planes| (meta, planes)));
+        let (meta, planes) = match parsed {
+            Ok(pair) => pair,
+            Err(why) => {
+                failures.push(Failure { case: name, plane: "metadata", why });
+                continue;
+            }
+        };
         if let Some(why) = skip_reason(&meta, &features) {
             eprintln!("conformance: SKIP {name}: {why}");
             skipped += 1;
             continue;
         }
-        let results: BTreeMap<&str, PlaneResult> = case_planes(&meta)
+        let results: BTreeMap<&str, PlaneResult> = planes
             .iter()
             .map(|(plane, args)| (*plane, run_plane(&tallow, &program, args)))
             .collect();
 
-        let expect = match std::fs::read_to_string(&meta_path) {
-            Ok(text) => match Expect::parse(&text) {
-                Ok(e) => e,
-                Err(why) => {
-                    failures.push(Failure {
-                        case: name,
-                        plane: "expectation",
-                        why: format!("{}: {why}", meta_path.display()),
-                    });
-                    continue;
-                }
-            },
-            Err(_) => {
-                failures.push(Failure {
-                    case: name,
-                    plane: "expectation",
-                    why: "no expectation (run with TALLOW_REFRESH=1)".to_string(),
-                });
+        executions += results.len();
+        checked += 1;
+        if results.values().any(|r| r.exit < 0) {
+            failures.push(Failure { case: name, plane: "process", why: "abnormal termination".into() });
+            continue;
+        }
+        if refresh {
+            let first = results.values().next().unwrap();
+            let last = results.values().next_back().unwrap();
+            let update = Expect::refresh(first, last).and_then(|expect| {
+                let tmp = tempfile::NamedTempFile::new_in(meta_path.parent().unwrap())
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(tmp.path(), expect.to_json(meta)).map_err(|e| e.to_string())?;
+                tmp.persist(&meta_path).map_err(|e| e.to_string())?;
+                Ok(())
+            });
+            if let Err(why) = update {
+                failures.push(Failure { case: name, plane: "refresh", why });
+            }
+            continue;
+        }
+        let expect = match Expect::parse(&meta.to_string()) {
+            Ok(e) => e,
+            Err(why) => {
+                failures.push(Failure { case: name, plane: "expectation", why });
                 continue;
             }
         };
-
-        checked += 1;
         for (plane, got) in &results {
             if let Err(why) = expect.check(got) {
                 failures.push(Failure {
@@ -351,6 +405,10 @@ fn run_suite() -> Vec<Failure> {
             }
         }
     }
+    if executions == 0 {
+        failures.push(Failure { case: "suite".into(), plane: "selection", why: "zero executions".into() });
+    }
+    eprintln!("executions: {executions}");
     eprintln!(
         "conformance: {checked} case(s) checked, {skipped} skipped, against {}",
         tallow.display()
@@ -358,51 +416,9 @@ fn run_suite() -> Vec<Failure> {
     failures
 }
 
-/// `--refresh`: rewrite every expectation from the reference engine. A case
-/// whose planes disagree is REFUSED, not pinned.
-#[allow(dead_code)]
-fn refresh_suite() -> Vec<Failure> {
-    let tallow = tallow_bin();
-    let mut failures = Vec::new();
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(cases_dir())
-        .expect("conformance/cases is unreadable")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "tl"))
-        .collect();
-    entries.sort();
-    for program in entries {
-        let name = program
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let results: BTreeMap<&str, PlaneResult> = PLANES
-            .iter()
-            .map(|(plane, args)| (*plane, run_plane(&tallow, &program, args)))
-            .collect();
-        match Expect::refresh(&results["interpret"], &results["native"]) {
-            Ok(expect) => {
-                let path = program.with_extension("json");
-                std::fs::write(&path, expect.to_json())
-                    .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
-                eprintln!("refreshed {name}: {expect:?}");
-            }
-            Err(why) => failures.push(Failure {
-                case: name,
-                plane: "refresh",
-                why,
-            }),
-        }
-    }
-    failures
-}
-
 #[test]
 fn conformance_cases_agree_on_both_planes() {
-    if std::env::var_os("TALLOW_REFRESH").is_some() {
-        eprintln!("TALLOW_REFRESH is set; run the refresh test instead");
-        return;
-    }
-    let failures = run_suite();
+    let failures = run_suite(false);
     // The release gate's summary step reads this line to cite a conformance
     // figure that came from the run that built the release. It must therefore be
     // emitted on a GREEN run too: previously it existed only inside the panic
@@ -428,7 +444,8 @@ fn conformance_cases_agree_on_both_planes() {
 #[test]
 #[ignore = "mutates conformance/cases/*.json; run explicitly with TALLOW_REFRESH=1"]
 fn conformance_refresh() {
-    let failures = refresh_suite();
+    assert_eq!(std::env::var("TALLOW_REFRESH").as_deref(), Ok("1"));
+    let failures = run_suite(true);
     assert!(
         failures.is_empty(),
         "{} case(s) refused (planes disagree)",
