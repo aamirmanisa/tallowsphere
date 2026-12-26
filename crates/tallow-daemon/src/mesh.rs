@@ -435,6 +435,11 @@ pub fn discover_peers(
 /// Check if a peer is reachable via HTTP GET /health with a 2-second timeout.
 fn check_peer_health(peer_url: &str) -> Result<bool, String> {
     let health_url = format!("{}/health", peer_url.trim_end_matches('/'));
+    // reqwest's no-provider mode needs an installed provider even for HTTP.
+    // Preserve an existing provider if another thread initialized it first.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
@@ -678,6 +683,13 @@ mod tests {
     }
 
     // ---- Test 5: discover_peers via GET /health ---------------------------
+
+    #[test]
+    fn health_client_builds_without_a_preinstalled_tls_provider() {
+        // An unsupported scheme fails during send, after client construction.
+        // No external peer or listening socket is needed.
+        assert_eq!(check_peer_health("invalid://fixture"), Ok(false));
+    }
 
     #[test]
     fn test_discover_peers_health_check() {
