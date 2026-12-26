@@ -132,6 +132,15 @@ pub fn pq_provider() -> CryptoProvider {
     p
 }
 
+/// Opt-in key exchange for TLS 1.3 endpoints with upgraded peers.
+/// Pair with TLS13-only protocol versions. This does not change the
+/// certificate signature algorithm or the process-wide default.
+pub fn hybrid_only_provider() -> CryptoProvider {
+    let mut provider = pq_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    provider
+}
+
 /// aws-lc-rs with every ML-KEM group removed (the `TALLOW_TLS_CLASSICAL` opt-out).
 pub fn classical_aws_lc_provider() -> CryptoProvider {
     let mut p = rustls::crypto::aws_lc_rs::default_provider();
@@ -254,6 +263,13 @@ mod tests {
 
     /// Run one in-memory TLS 1.3 handshake and return the negotiated group.
     fn handshake(client: CryptoProvider, server: CryptoProvider) -> String {
+        try_handshake(client, server).expect("TLS handshake")
+    }
+
+    fn try_handshake(
+        client: CryptoProvider,
+        server: CryptoProvider,
+    ) -> Result<String, rustls::Error> {
         let ck = rcgen::generate_simple_self_signed(vec!["pq.test".to_string()])
             .expect("self-signed cert");
         let cert_der = rustls::pki_types::CertificateDer::from(ck.cert.der().to_vec());
@@ -291,7 +307,7 @@ mod tests {
             while !rd.is_empty() {
                 server.read_tls(&mut rd).expect("server read");
             }
-            server.process_new_packets().expect("server process");
+            server.process_new_packets()?;
             let mut buf = Vec::new();
             while server.wants_write() {
                 server.write_tls(&mut buf).expect("server write");
@@ -300,13 +316,28 @@ mod tests {
             while !rd.is_empty() {
                 client.read_tls(&mut rd).expect("client read");
             }
-            client.process_new_packets().expect("client process");
+            client.process_new_packets()?;
         }
         assert!(!client.is_handshaking(), "handshake did not complete");
-        client
-            .negotiated_key_exchange_group()
+        assert!(!server.is_handshaking());
+        let group = client.negotiated_key_exchange_group()
             .map(|g| format!("{:?}", g.name()))
-            .expect("a key-exchange group was negotiated")
+            .expect("a key-exchange group was negotiated");
+        assert_eq!(group, format!("{:?}", server.negotiated_key_exchange_group().unwrap().name()));
+        Ok(group)
+    }
+
+    #[test]
+    fn hybrid_only_requires_a_shared_hybrid_in_both_roles() {
+        assert_eq!(handshake(hybrid_only_provider(), pq_provider()), PQ_GROUP);
+        assert_eq!(handshake(pq_provider(), hybrid_only_provider()), PQ_GROUP);
+        for (client, server) in [
+            (hybrid_only_provider(), classical_aws_lc_provider()),
+            (classical_aws_lc_provider(), hybrid_only_provider()),
+        ] {
+            let err = try_handshake(client, server).expect_err("no common group");
+            assert!(matches!(err, rustls::Error::PeerIncompatible(_)), "{err:?}");
+        }
     }
 
     #[test]
