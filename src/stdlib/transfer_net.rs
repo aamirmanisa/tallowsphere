@@ -5201,6 +5201,64 @@ mod tests {
     }
 
     #[test]
+    fn strict_quic_pinned_loopback() {
+        // Isolate process-global TLS initialization from parallel unit tests.
+        if std::env::var_os("TALLOW_TEST_STRICT_QUIC_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "stdlib::transfer_net::tests::strict_quic_pinned_loopback"])
+                .env("TALLOW_TEST_STRICT_QUIC_CHILD", "1")
+                .env("TALLOW_QUIC_REQUIRE_HYBRID", "1")
+                .env_remove("TALLOW_TLS_CLASSICAL")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (provider, strict) = transfer_tls_provider().unwrap();
+        assert!(strict);
+        assert_eq!(provider.kx_groups.len(), 1);
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+        let pin = quic_fingerprint().unwrap();
+        let mut wrong = pin.clone();
+        wrong.replace_range(0..1, if pin.starts_with('0') { "1" } else { "0" });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                let bind = "127.0.0.1:0".parse().unwrap();
+                let server = quinn::Endpoint::server(create_server_config().unwrap(), bind).unwrap();
+                let addr = server.local_addr().unwrap();
+                for expected in [&pin, &wrong] {
+                    let mut client = quinn::Endpoint::client(bind).unwrap();
+                    client.set_default_client_config(create_client_config_pinned(Some(expected)).unwrap());
+                    let pending = client.connect(addr, "localhost").unwrap();
+                    let incoming = server.accept().await.unwrap();
+                    let listener = tokio::spawn(async move { incoming.await });
+                    let result = pending.await;
+                    if expected == &wrong {
+                        assert!(result.is_err(), "accepted a changed pin");
+                        listener.abort();
+                        continue;
+                    }
+                    let tx = result.unwrap();
+                    let rx = listener.await.unwrap().unwrap();
+                    let mut stream = tx.open_uni().await.unwrap();
+                    let payload = b"strict QUIC pinned transfer";
+                    stream.write_all(payload).await.unwrap();
+                    stream.finish().unwrap();
+                    let mut received = rx.accept_uni().await.unwrap();
+                    assert_eq!(received.read_to_end(1024).await.unwrap().as_slice(), payload);
+                }
+            }).await.expect("strict QUIC loopback timed out");
+        });
+    }
+
+    #[test]
     fn test_quic_hybrid_policy_preserves_process_provider() {
         let active = crate::net::tls_provider::pq_provider();
         let original = active.kx_groups.len();
