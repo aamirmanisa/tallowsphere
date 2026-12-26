@@ -577,6 +577,15 @@ fn eval_fn(args: Vec<Value>) -> StdlibResult {
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
         "file_info" => Some(file_info(args)),
+        // Scalar projection used by native field access. Never silently
+        // classify an unreadable directory entry as safe to traverse.
+        "__file_info_is_symlink" => Some((|| {
+            let path = get_string_arg(&args, 0)
+                .ok_or_else(|| "filter.file_info requires a path".to_string())?;
+            std::fs::symlink_metadata(path)
+                .map(|m| Value::Bool(m.file_type().is_symlink()))
+                .map_err(|err| format!("filter.file_info: {err}"))
+        })()),
         "matches" => Some(matches_fn(args)),
         "size_gt" => Some(size_gt(args)),
         "size_lt" => Some(size_lt(args)),
