@@ -6,8 +6,7 @@
 //! assertion is tautological (each one fails if the production guard under
 //! probe is weakened or removed).
 //!
-//! Coverage (W2r slice; SVID probes deferred to W3 — see the `#[ignore]` hooks
-//! at the bottom, which are deliberately NOT faked):
+//! Coverage includes expiry of an otherwise valid workload certificate.
 //!
 //! * `zone_predicate_*` — `src/browser/zone.rs` (T-207): the single
 //!   authoritative browser-zone egress predicate. Lookalike/encoded targets
@@ -456,20 +455,33 @@ fn daemon_api_listener_binds_loopback_only() {
     }
 }
 
-// ── W3 seed hooks — SVID expiry/replay (NOT faked) ─────────────────────────
-//
-// The R-5.15 matrix row also names expired/revoked/replayed SVID refusals.
-// The slim in-daemon issuer (R-5.1) does not exist yet, so there is no honest
-// probe to write. These hooks are marked `#[ignore]` and panic with a W3
-// marker if anyone un-ignores them before the issuer lands — a red signal,
-// never a plausible-looking green.
-
-/// W3 seed — enable when the R-5.1 issuer lands: mint an SVID, advance past
-/// its TTL, present it at a verifying boundary, assert refusal naming expiry.
+/// Verify the same signed chain on either side of the leaf expiry.
 #[test]
-#[ignore = "W3 seed (U-107): needs the R-5.1 SVID issuer — not landed as of W2r"]
 fn svid_expired_certificate_refused_probe() {
-    panic!("W3 seed: SVID issuer under R-5.1 not landed — see impl/U-107.md");
+    use tallow_svid::issuer::{now_unix, LeafSubject, NodeIssuer};
+    use tallow_svid::model::SpiffeId;
+    use tallow_svid::verify::{verify_workload_chain, SvidError};
+
+    let id = SpiffeId::new("node-01", "daemon").expect("workload identity");
+    let mut issuer = NodeIssuer::generate("node-01").expect("node issuer");
+    issuer.issue_issuer_intermediate(None).expect("intermediate");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("leaf key");
+    let start = now_unix();
+    let end = start + 2 * 3600;
+    let issued = issuer
+        .issue_workload_leaf_window(
+            LeafSubject::SpkiDer(&key.public_key_der()),
+            &id,
+            start,
+            end,
+        )
+        .expect("two-hour leaf");
+
+    verify_workload_chain(&issued.chain, &id, end - 1).expect("valid before expiry");
+    assert!(matches!(
+        verify_workload_chain(&issued.chain, &id, end + 1),
+        Err(SvidError::Expired { not_after, .. }) if not_after == end
+    ));
 }
 
 /// W3 seed — enable when the R-5.1 issuer + replay guard land: replay a
