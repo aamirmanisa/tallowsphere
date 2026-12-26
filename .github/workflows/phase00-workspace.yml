@@ -1,11 +1,12 @@
 name: Phase 00 combined workspace
 on:
-  push:
-    branches: [verification/phase00-fabebda]
+  pull_request:
+    paths: ['.github/workflows/phase00-workspace.yml']
 permissions:
   contents: read
 jobs:
   baseline:
+    if: github.head_ref == 'verification/phase00-fabebda'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
