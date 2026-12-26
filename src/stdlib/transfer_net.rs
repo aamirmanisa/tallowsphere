@@ -305,6 +305,34 @@ fn create_server_config_session(
     )
 }
 
+// TALLOW_QUIC_REQUIRE_HYBRID=1 limits the transfer endpoint to the
+// existing provider's hybrid group. Never override an embedder's provider.
+fn transfer_tls_provider() -> Result<(Arc<rustls::crypto::CryptoProvider>, bool), String> {
+    let active = crate::net::tls_provider::active_provider();
+    match std::env::var("TALLOW_QUIC_REQUIRE_HYBRID") {
+        Err(std::env::VarError::NotPresent) => Ok((active, false)),
+        Ok(value) if value == "0" => Ok((active, false)),
+        Ok(value) if value == "1" => {
+            if !crate::net::tls_provider::pq_requested() {
+                return Err("strict QUIC conflicts with TALLOW_TLS_CLASSICAL".into());
+            }
+            restrict_transfer_provider(&active).map(|p| (Arc::new(p), true))
+        }
+        _ => Err("TALLOW_QUIC_REQUIRE_HYBRID must be 0 or 1".into()),
+    }
+}
+
+fn restrict_transfer_provider(
+    active: &rustls::crypto::CryptoProvider,
+) -> Result<rustls::crypto::CryptoProvider, String> {
+    let mut provider = active.clone();
+    provider.kx_groups.retain(|g| g.name() == rustls::NamedGroup::X25519MLKEM768);
+    if provider.kx_groups.is_empty() {
+        return Err("strict QUIC requires X25519MLKEM768 on the active provider".into());
+    }
+    Ok(provider)
+}
+
 fn create_server_config_with(
     client_verifier: Option<PinnedClientVerifier>,
     transport: quinn::TransportConfig,
@@ -312,7 +340,10 @@ fn create_server_config_with(
     let _ = crate::net::tls_provider::install();
     let identity = quic_identity()?;
 
-    let builder = rustls::ServerConfig::builder();
+    let (provider, _) = transfer_tls_provider()?;
+    let builder = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| format!("QUIC TLS 1.3: {e}"))?;
     let builder = match client_verifier {
         Some(verifier) => builder.with_client_cert_verifier(Arc::new(verifier)),
         None => builder.with_no_client_auth(),
@@ -549,7 +580,13 @@ fn create_client_config_with(
     transport: quinn::TransportConfig,
     present_identity: bool,
 ) -> Result<quinn::ClientConfig, String> {
-    let _ = crate::net::tls_provider::install();
+    let (provider, strict) = transfer_tls_provider()?;
+    if strict && pin.is_none() && cfg!(feature = "dangerous_skip_verify") {
+        return Err("strict QUIC requires verified server identity".into());
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| format!("QUIC TLS 1.3: {e}"))?;
 
     // Server authentication: fingerprint pin when given, else
     // webpki roots (or skip-verify under its non-default feature).
@@ -571,7 +608,7 @@ fn create_client_config_with(
 
     let mut crypto = if let Some(fingerprint) = pin {
         finish!(
-            rustls::ClientConfig::builder()
+            tls
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
                     fingerprint: fingerprint.to_string(),
@@ -581,7 +618,7 @@ fn create_client_config_with(
         #[cfg(feature = "dangerous_skip_verify")]
         {
             finish!(
-                rustls::ClientConfig::builder()
+                tls
                     .dangerous()
                     .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
             )
@@ -590,7 +627,7 @@ fn create_client_config_with(
         {
             let mut roots = rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            finish!(rustls::ClientConfig::builder().with_root_certificates(roots))
+            finish!(tls.with_root_certificates(roots))
         }
     };
 
@@ -5161,6 +5198,18 @@ mod tests {
         assert_eq!(safe, "passwd");
         assert_eq!(out.join(&safe), out.join("passwd"));
         assert!(!out.join(&safe).to_string_lossy().contains(".."));
+    }
+
+    #[test]
+    fn test_quic_hybrid_policy_preserves_process_provider() {
+        let active = crate::net::tls_provider::pq_provider();
+        let original = active.kx_groups.len();
+        let strict = restrict_transfer_provider(&active).unwrap();
+        assert_eq!(strict.kx_groups.len(), 1);
+        assert_eq!(strict.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+        assert_eq!(active.kx_groups.len(), original);
+        let classical = crate::net::tls_provider::classical_aws_lc_provider();
+        assert!(restrict_transfer_provider(&classical).is_err());
     }
 
     #[test]
