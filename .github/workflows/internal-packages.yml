@@ -25,13 +25,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      # Resolve the daemon separately so its reqwest native TLS features do not
-      # merge into the engine TLS graph. Both sets still run on failure.
+      # Also exercise the daemon alone so the engine cannot supply missing TLS features.
       - name: Daemon unit tests
         run: cargo +stable test --locked -p tallow-daemon --bins -j 2
       - name: Remaining workspace unit tests including binary targets
         if: ${{ !cancelled() }}
         run: cargo +stable test --locked --workspace --exclude tallow-daemon --lib --bins --no-fail-fast -j 2 -- --test-threads=2
+      - name: Link engine and daemon with unified workspace features
+        if: ${{ !cancelled() }}
+        run: cargo +stable test --locked --workspace --bins --test bridge_marshal_adversarial --no-run -j 2
       - name: Engine protocol integration tests
         if: ${{ !cancelled() }}
         run: cargo +stable test --locked -p tallow --test zero_trust_conformance -j 2 -- --test-threads=2
