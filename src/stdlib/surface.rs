@@ -293,7 +293,11 @@ fn quoted(hay: &str, needle: &str) -> bool {
 /// The body of `pub fn dispatch(` in `src`: from the signature to the first
 /// line that closes an item in column 0.
 fn dispatch_body(src: &str) -> Option<&str> {
-    let start = src.find("pub fn dispatch(")?;
+    item_body(src, "pub fn dispatch(")
+}
+
+fn item_body<'a>(src: &'a str, signature: &str) -> Option<&'a str> {
+    let start = src.find(signature)?;
     let rest = &src[start..];
     let mut end = rest.len();
     let mut offset = 0usize;
@@ -382,8 +386,17 @@ fn dispatch_keys(sources: &[String]) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     for src in sources {
         if let Some(body) = dispatch_body(src) {
-            for c in re.captures_iter(body) {
-                keys.insert(c[1].to_string());
+            // A Result wrapper may delegate its match to a private dispatcher.
+            // Only follow it when the public entry point actually calls it.
+            let inner = if body.contains("dispatch_inner(function, args)") {
+                item_body(src, "fn dispatch_inner(")
+            } else {
+                None
+            };
+            for arms in std::iter::once(body).chain(inner) {
+                for c in re.captures_iter(arms) {
+                    keys.insert(c[1].to_string());
+                }
             }
         }
     }
@@ -458,7 +471,8 @@ pub fn audit(root: &Path) -> Audit {
         let class_style = d.owner.chars().next().is_some_and(|c| c.is_ascii_uppercase());
         let (interp, native) = match d.shape {
             Shape::ModuleFn => {
-                let interp = if keys.contains(&d.name) || keys.contains(&full) {
+                let key = crate::stdlib::transfer_key(&d.owner, &d.name);
+                let interp = if keys.contains(key) || keys.contains(&full) {
                     InterpRes::Dispatch
                 } else if quoted(&interp_src, &full) || interp_src.contains(&tuple) {
                     InterpRes::Inline

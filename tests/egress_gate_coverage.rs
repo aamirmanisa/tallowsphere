@@ -454,7 +454,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2239,
+        line: 2244,
         guard: "target_os = \"macos\"",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -463,7 +463,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2256,
+        line: 2261,
         guard: "not(any(target_os = \"windows\", target_os = \"macos\"))",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -472,7 +472,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2266,
+        line: 2271,
         guard: "not(any(target_os = \"windows\", target_os = \"macos\"))",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -481,7 +481,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2276,
+        line: 2281,
         guard: "not(any(target_os = \"windows\", target_os = \"macos\"))",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -490,7 +490,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 4881,
+        line: 4896,
         guard: "unix",
         class: "proc",
         view: PlatformView::AbsentOnWindows,
@@ -608,7 +608,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2203,
+        line: 2208,
         guard: "target_os = \"windows\"",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -617,7 +617,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 2219,
+        line: 2224,
         guard: "target_os = \"windows\"",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -626,7 +626,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5041,
+        line: 5056,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -635,7 +635,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5052,
+        line: 5067,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -644,7 +644,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/main.rs",
-        line: 5060,
+        line: 5075,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
@@ -671,7 +671,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     },
     CfgSite {
         file: "src/stdlib/transfer.rs",
-        line: 732,
+        line: 772,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,

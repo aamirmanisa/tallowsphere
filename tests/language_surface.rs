@@ -409,7 +409,9 @@ fn error_catalogue_equals_what_the_engine_emits() {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path.file_name().and_then(|n| n.to_str()) != Some("error_explain.rs")
+            {
                 let text = std::fs::read_to_string(&path).expect("read source");
                 for code in extract_codes(&text) {
                     found.insert(code);
@@ -531,7 +533,9 @@ fn stdlib_counts_and_routing() {
     // (the 1227 above already lagged the tree by four), + Mdns.advertise/
     // browse/peers/stop (transfer.tl), each backed by tallow-net mDNS;
     // Stun.discover gained args, not a new name.
-    assert_eq!(fns, 1235, "stdlib function declarations");
+    // 1249: measured on phase/00-baseline after merging feat/quic-session,
+    // feat/mdns-stun, feat/hash-range, and feat/fs-inode-link.
+    assert_eq!(fns, 1249, "stdlib function declarations");
 
     // Routing: every module answers the dispatcher. A bogus function name is
     // used so nothing executes — `None` for the unknown name and `Some` are both

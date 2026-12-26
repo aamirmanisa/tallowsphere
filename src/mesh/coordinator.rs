@@ -190,6 +190,8 @@ impl Coordinator {
             let mut started_at: HashMap<String, Instant> = HashMap::new();
             let mut completed_ms: Vec<u64> = Vec::new();
             let mut duplicated: HashSet<String> = HashSet::new();
+            // Reassigning a lease does not unblock the original worker's queue.
+            let mut stalled_slots = HashSet::new();
             let mut speculated: usize = 0;
             let mut drain_started: Option<Instant> = None;
             let budget = self.speculation.budget_for(wave.tasks.len());
@@ -253,7 +255,13 @@ impl Coordinator {
                         })
                         .max_by_key(|(elapsed, _)| *elapsed)
                         .map(|(_, id)| id);
-                    if let Some(id) = candidate {
+                    // Never queue a rescue behind another suspected stall.
+                    // With no idle worker, poll for a completion before retrying.
+                    let idle = (0..self.pool.workers()).find(|slot| {
+                        !stalled_slots.contains(slot)
+                            && !lease_of.values().any(|(busy, _)| busy == slot)
+                    });
+                    if let (Some(id), Some(target)) = (candidate, idle) {
                         if let Some((task, attempt)) = pending.get(&id).cloned() {
                             let now = started.elapsed().as_millis() as u64;
                             let ttl = (self.retry.cap_ms * 4).max(1_000);
@@ -265,10 +273,9 @@ impl Coordinator {
                             // runner, the wave took 5.0005 s — exactly the stall
                             // duration — because the duplicate waited behind it.
                             let stuck_slot = lease_of.get(&id).map(|(s, _)| *s);
-                            let workers = self.pool.workers().max(1);
-                            let target = (0..workers)
-                                .find(|s| Some(*s) != stuck_slot)
-                                .unwrap_or(slot % workers);
+                            if let Some(original) = stuck_slot {
+                                stalled_slots.insert(original);
+                            }
                             let lease = self.leases.grant(&id, target, ttl, now);
                             if std::env::var("TALLOW_DEBUG_MESH").is_ok() {
                                 eprintln!(

@@ -445,6 +445,7 @@ jobs:
             --test sigpipe_pipeline
             --test stdlib_dispatch
             --test stdlib_fs
+            --test fs_result_native_parity
             --test stdlib_json
             --test stdlib_rand
             --test stdlib_time_log

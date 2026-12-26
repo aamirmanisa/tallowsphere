@@ -1,0 +1,26 @@
+# Ecosystem roadmap
+
+- 00 · Baseline
+- 01 · Test runners
+- 02 · Repository synchronization
+- 03 · Specification
+- 04 · Parser and types
+- 05 · Execution parity
+- 06 · Code generation
+- 07 · Runtime
+- 08 · Standard library
+- 09 · Security and privacy
+- 10 · Extraction
+- 11 · Performance
+- 12 · Packaging
+- 13 · Developer tools
+- 14 · CI and releases
+- 15 · Engine validation
+- 16 · Transfer integrity
+- 17 · Archive integrity
+- 18 · NAS compatibility
+- 19 · Network transfers
+- 20 · Copy modules
+- 21 · Transfer benchmarks
+- 22 · Integration
+- 23 · Copy release
