@@ -471,7 +471,8 @@ pub fn audit(root: &Path) -> Audit {
         let class_style = d.owner.chars().next().is_some_and(|c| c.is_ascii_uppercase());
         let (interp, native) = match d.shape {
             Shape::ModuleFn => {
-                let interp = if keys.contains(&d.name) || keys.contains(&full) {
+                let key = crate::stdlib::transfer_key(&d.owner, &d.name);
+                let interp = if keys.contains(key) || keys.contains(&full) {
                     InterpRes::Dispatch
                 } else if quoted(&interp_src, &full) || interp_src.contains(&tuple) {
                     InterpRes::Inline
