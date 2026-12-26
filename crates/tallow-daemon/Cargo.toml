@@ -30,7 +30,8 @@ clap = { version = "4", features = ["derive"] }
 notify = "8"
 notify-debouncer-full = "0.5"
 # Match the engine provider. Native TLS would also link OpenSSL into BoringSSL builds.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots-no-provider"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots-no-provider"] }
+rustls-platform-verifier = "0.7"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 base64 = "0.22"
 blake3 = "1"
@@ -49,3 +50,4 @@ landlock = "0.4"
 tempfile = "3"
 # Test-only: Ed25519 key material for revocation-gate fixtures (lane M #127).
 tallow-crypto = { path = "../tallow-crypto" }
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }

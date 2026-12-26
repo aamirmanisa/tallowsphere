@@ -435,12 +435,19 @@ pub fn discover_peers(
 /// Check if a peer is reachable via HTTP GET /health with a 2-second timeout.
 fn check_peer_health(peer_url: &str) -> Result<bool, String> {
     let health_url = format!("{}/health", peer_url.trim_end_matches('/'));
-    // reqwest's no-provider mode needs an installed provider even for HTTP.
-    // Preserve an existing provider if another thread initialized it first.
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    }
+    // Keep the daemon's platform trust policy local to this client. Cargo can
+    // unify reqwest features with the engine, which uses different roots.
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| rustls::crypto::aws_lc_rs::default_provider().into());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.with_platform_verifier())
+        .map_err(|e| format!("check_peer_health: TLS configuration failed: {e}"))?
+        .with_no_client_auth();
     let client = reqwest::blocking::Client::builder()
+        .use_preconfigured_tls(tls)
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .map_err(|e| format!("check_peer_health: client error: {}", e))?;
@@ -680,6 +687,64 @@ mod tests {
         let conv = resolve_mesh_state(&conn, &config.mesh_id).unwrap();
         assert_eq!(conv.converged_files, conv.total_files,
             "all files should be converged when versions and merkle match");
+    }
+
+    // Isolate SSL_CERT_FILE in a subprocess so other tests keep their trust store.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_ca_health_probe() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        if let Ok(port) = std::env::var("TALLOW_TEST_PEER_PORT") {
+            let port: u16 = port.parse().unwrap();
+            assert_eq!(check_peer_health(&format!("https://127.0.0.1:{port}")), Ok(true));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let pem = dir.path().join("root.pem");
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        std::fs::write(&pem, cert.cert.pem()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions().unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()).into(),
+        ).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let session = rustls::ServerConnection::new(config.into()).unwrap();
+            let mut stream = rustls::StreamOwned::new(session, socket);
+            let mut request = BufReader::new(&mut stream);
+            let mut line = String::new();
+            request.read_line(&mut line).unwrap();
+            assert_eq!(line, "GET /health HTTP/1.1\r\n");
+            while line != "\r\n" {
+                line.clear();
+                assert!(request.read_line(&mut line).unwrap() > 0);
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            stream.flush().unwrap();
+        });
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env("SSL_CERT_FILE", &pem)
+            .env_remove("SSL_CERT_DIR")
+            .env("TALLOW_TEST_PEER_PORT", port.to_string())
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .status().unwrap();
+        assert!(status.success());
+        server.join().unwrap();
     }
 
     // ---- Test 5: discover_peers via GET /health ---------------------------
