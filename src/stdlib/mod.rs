@@ -161,6 +161,36 @@ pub mod jobs;
 // feed (env TALLOW_ADVISORY_FILE) consumed by audit --cra/--nis2. ──
 pub mod advisory;
 
+// Keep the module bridge and its declaration audit on the same existing
+// transfer_net dispatch keys. The interpreter uses these same spellings.
+pub(crate) fn transfer_key<'a>(module: &str, method: &'a str) -> &'a str {
+    match (module, method) {
+        ("QuicTransfer", "fingerprint") => "quic_fingerprint",
+        ("QuicSession", "connect") => "quic_session_connect",
+        ("QuicSession", "listen") => "quic_session_listen",
+        ("QuicSession", "accept") => "quic_session_accept",
+        ("QuicSession", "open_uni") => "quic_session_open_uni",
+        ("QuicSession", "open_bi") => "quic_session_open_bi",
+        ("QuicSession", "accept_uni") => "quic_session_accept_uni",
+        ("QuicSession", "accept_bi") => "quic_session_accept_bi",
+        ("QuicSession", "write") => "quic_session_write",
+        ("QuicSession", "read") => "quic_session_read",
+        ("QuicSession", "finish") => "quic_session_finish",
+        ("QuicSession", "stats") => "quic_session_stats",
+        ("QuicSession", "close") => "quic_session_close",
+        ("QuicSession", "close_listener") => "quic_session_close_listener",
+        ("QuicSession", "fingerprint") => "quic_fingerprint",
+        _ => method,
+    }
+}
+
+#[test]
+fn session_write_routes_to_existing_argument_validation() {
+    let direct = transfer_net::dispatch("quic_session_write", vec![]).expect("session write");
+    let routed = dispatch("QuicSession", "write", vec![]).expect("registered session write");
+    assert_eq!(routed.unwrap_err(), direct.unwrap_err());
+}
+
 /// Dispatch a stdlib function call by module and function name.
 ///
 /// Returns `Some(Ok(value))` on success, `Some(Err(msg))` if the function
@@ -242,9 +272,9 @@ pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<Stdlib
         // Stage 3 / Slice 2: RelayRoom sessions on the SendTallow product relay (WS wire)
         "relay_room" | "relayroom" | "RelayRoom" => relay_room::dispatch(function, args),
         // Phase 59: QuicTransfer QUIC file transfer
-        "QuicSession" => transfer_net::dispatch(&format!("QuicSession.{function}"), args),
-        "QuicTransfer" if function == "fingerprint" => transfer_net::dispatch("QuicTransfer.fingerprint", args),
-        "QuicTransfer" => transfer_net::dispatch(function, args),
+        "QuicTransfer" | "QuicSession" => {
+            transfer_net::dispatch(transfer_key(module, function), args)
+        }
         // Phase 60: Code phrase, relay, resume
         "TransferCode" | "Relay" => transfer_net::dispatch(function, args),
         // Phase 61: Multi-file, folder, compression, parallel, bandwidth, watch
