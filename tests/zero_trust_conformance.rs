@@ -479,3 +479,80 @@ fn svid_expired_certificate_refused_probe() {
 fn svid_replayed_svid_refused_probe() {
     panic!("W3 seed: SVID replay guard under R-5.1/R-5.2C not landed — see impl/U-107.md");
 }
+
+// Exercise the public dependencies as linked by the engine. Keep positive
+// controls beside each refusal so a decoder that always fails cannot pass.
+mod protocol_boundaries {
+    use serde_json::json;
+    use tallow_net::signaling::SignalingMessage;
+    use tallow_protocol::wire::Message;
+    use tallow_protocol::wire::version::process_version_request;
+    use tallow_svid::wire::Envelope;
+
+    #[test]
+    fn discrete_offers_never_select_an_unoffered_version() {
+        // Pin the deployed v4..=v9 compatibility contract independently of
+        // the implementation. Review this matrix when changing the range.
+        for mask in 0..64u32 {
+            let mut offers = vec![0, 3, 10, u32::MAX];
+            for bit in 0..6 {
+                if mask & (1 << bit) != 0 {
+                    offers.push(4 + bit);
+                }
+            }
+            let expected = offers.iter().copied().filter(|v| (4..=9).contains(v)).max();
+            offers.extend_from_within(..);
+            for _ in 0..2 {
+                offers.reverse();
+                match process_version_request(&offers).unwrap() {
+                    Message::VersionReject { .. } => assert_eq!(expected, None),
+                    Message::VersionResponse { selected_version } => {
+                        assert_eq!(Some(selected_version), expected);
+                    }
+                    _ => panic!("unexpected negotiation reply"),
+                }
+            }
+        }
+        assert!(matches!(
+            process_version_request(&[]).unwrap(),
+            Message::VersionReject { .. }
+        ));
+    }
+
+    #[test]
+    fn signaling_requires_a_known_discriminator_and_all_fields() {
+        for frame in [
+            json!({"type":"Join","room_code":"test","peer_id":"peer"}),
+            json!({"type":"Leave","room_code":"test"}),
+            json!({"type":"Offer","to":"peer","sdp":"offer"}),
+            json!({"type":"Answer","to":"peer","sdp":"answer"}),
+            json!({"type":"IceCandidate","to":"peer","candidate":"candidate"}),
+        ] {
+            let parsed: SignalingMessage = serde_json::from_value(frame.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+            for field in frame.as_object().unwrap().keys() {
+                let mut incomplete = frame.clone();
+                incomplete.as_object_mut().unwrap().remove(field);
+                assert!(serde_json::from_value::<SignalingMessage>(incomplete).is_err());
+            }
+            let mut unknown = frame;
+            unknown["type"] = json!("Unknown");
+            assert!(serde_json::from_value::<SignalingMessage>(unknown).is_err());
+        }
+    }
+
+    #[test]
+    fn identity_envelope_refuses_ambiguous_version_fields() {
+        type Identity = Envelope<String>;
+        let valid = Identity::v1(String::from("control")).to_json().unwrap();
+        assert_eq!(Identity::from_json(&valid).unwrap().body, "control");
+        for invalid in [
+            r#"{"v":1,"v":1,"body":"control"}"#,
+            r#"{"v":257,"body":"control"}"#,
+            r#"{"v":"1","body":"control"}"#,
+            r#"{"v":-1,"body":"control"}"#,
+        ] {
+            assert!(Identity::from_json(invalid).is_err());
+        }
+    }
+}
