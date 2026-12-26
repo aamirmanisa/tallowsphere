@@ -484,12 +484,132 @@ fn svid_expired_certificate_refused_probe() {
     ));
 }
 
-/// W3 seed — enable when the R-5.1 issuer + replay guard land: replay a
-/// previously accepted SVID/handshake transcript and assert refusal.
+/// A valid confirmation for one challenge must fail on another connection.
 #[test]
-#[ignore = "W3 seed (U-107): needs the R-5.1 issuer + replay guard — not landed as of W2r"]
 fn svid_replayed_svid_refused_probe() {
-    panic!("W3 seed: SVID replay guard under R-5.1/R-5.2C not landed — see impl/U-107.md");
+    use tallow_svid::model::SpiffeId;
+    use tallow_svid::relay_auth::{
+        ClientMachine, PeerTrust, RelayAuthError, RelayAuthIdentity, ServerMachine,
+    };
+    use tallow_svid::workload::{self, AccessToken, ScopeSet, TokenAuthority, WorkloadKey};
+    use tallow_svid::issuer::{now_unix, IssuedChain, NodeIssuer};
+    use tallow_svid::model;
+    use tallow_svid::policy::ServiceRegistry;
+    use tallow_svid::workload::{Action, Scope};
+    use tallow_crypto::sig::ed25519::Ed25519Signer;
+
+    fn t0() -> i64 {
+        now_unix()
+    }
+
+    fn id(node: &str, svc: &str) -> SpiffeId {
+        SpiffeId::new(node, svc).expect("test id")
+    }
+
+    fn scope(service: &str, action: Action) -> Scope {
+        Scope::new(service, action).expect("test scope")
+    }
+
+    fn daemon_scopes() -> ScopeSet {
+        ScopeSet::from_scopes([scope("relay", Action::Write)]).unwrap()
+    }
+
+    fn relay_scopes() -> ScopeSet {
+        ScopeSet::from_scopes([scope("daemon", Action::Write)]).unwrap()
+    }
+
+    /// node-01 authority: grants daemon→relay:write, relay→daemon:{write,read}.
+    fn authority() -> TokenAuthority {
+        let issuer_id = SpiffeId::parse(&model::issuer_san("node-01").unwrap()).unwrap();
+        let mut policy = workload::ScopePolicy::empty();
+        policy
+            .grant_all("daemon", [scope("relay", Action::Write)])
+            .unwrap();
+        policy
+            .grant_all(
+                "relay",
+                [
+                    scope("daemon", Action::Write),
+                    scope("daemon", Action::Read),
+                ],
+            )
+            .unwrap();
+        TokenAuthority::new(issuer_id, Ed25519Signer::from_seed([7u8; 32]), policy, None).unwrap()
+    }
+
+    /// A real SVID leaf identity from the crate's NodeIssuer.
+    fn identity(issuer: &mut NodeIssuer, svc: &str) -> RelayAuthIdentity {
+        let key = WorkloadKey::generate();
+        let id = id("node-01", svc);
+        let chain: IssuedChain = issuer
+            .issue_workload_leaf_from_spki(&key.spki_der(), &id, None)
+            .expect("leaf");
+        RelayAuthIdentity::new(key, chain, id).expect("identity")
+    }
+
+    /// Full fixture: identities + tokens for both sides + trust configs.
+    fn fixture() -> (
+        RelayAuthIdentity,
+        RelayAuthIdentity,
+        AccessToken,
+        AccessToken,
+        PeerTrust,
+        PeerTrust,
+    ) {
+        let mut issuer = NodeIssuer::generate("node-01").unwrap();
+        // "relay" is not in `BUILTIN_SERVICE_NAMES` (which enumerates the
+        // in-daemon processes: daemon, job-worker, browser-pool, reader, vault,
+        // pkg-runner, mesh-node, cli) — issuing a relay identity takes the
+        // explicit operator registration path.
+        let mut registry = ServiceRegistry::builtin();
+        registry.register("relay").unwrap();
+        issuer.set_registry(registry);
+        issuer.issue_issuer_intermediate(None).unwrap();
+        let daemon = identity(&mut issuer, "daemon");
+        let relay = identity(&mut issuer, "relay");
+        let mut auth = authority();
+        let t = t0();
+        let daemon_token = daemon
+            .obtain_token(&mut auth, &daemon_scopes(), None, t)
+            .expect("daemon token");
+        let relay_token = relay
+            .obtain_token(&mut auth, &relay_scopes(), None, t)
+            .expect("relay token");
+        // The daemon requires `relay:…` scope of the token it *sends*; the
+        // trust each side applies to its peer is expressed from the peer's
+        // token: relay presents daemon:write, daemon presents relay:write.
+        let relay_trust_for_daemon = PeerTrust::new(&auth, daemon_scopes()).unwrap();
+        let daemon_trust_for_relay = PeerTrust::new(&auth, relay_scopes()).unwrap();
+        (
+            daemon,
+            relay,
+            daemon_token,
+            relay_token,
+            relay_trust_for_daemon,
+            daemon_trust_for_relay,
+        )
+    }
+
+    let fx = fixture();
+    let (daemon, relay, dtoken, rtoken, relay_trust, daemon_trust) = &fx;
+    let mut c = ClientMachine::begin(Some(daemon), daemon_trust, Some(dtoken.clone())).unwrap();
+    let mut first = ServerMachine::begin(Some(relay), relay_trust, Some(rtoken.clone())).unwrap();
+    let mut second = ServerMachine::begin(Some(relay), relay_trust, Some(rtoken.clone())).unwrap();
+    let now = t0();
+    let hello = c.hello().unwrap();
+    let proof = first.on_hello(&hello, now).unwrap();
+    // Hold the client hello, credentials and clock fixed across sessions.
+    let other = second.on_hello(&hello, now).unwrap();
+    assert_ne!(proof, other);
+    let confirm = c.on_server_proof(&proof, now).unwrap();
+    let established = first.on_confirm(&confirm).unwrap();
+    c.on_established(&established).unwrap();
+    assert!(first.session().is_some());
+
+    let err = second.on_confirm(&confirm).expect_err("stale confirmation");
+    assert!(matches!(err, RelayAuthError::Possession(_)), "{err:?}");
+    assert_eq!(second.state(), "failed");
+    assert!(second.session().is_none());
 }
 
 // Exercise the public dependencies as linked by the engine. Keep positive
