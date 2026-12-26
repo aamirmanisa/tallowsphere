@@ -91,7 +91,10 @@ impl Envelope {
         let kind = v["kind"].as_str().ok_or("frame: missing kind")?;
         let sig_hex = v["sig"].as_str().ok_or("frame: missing sig")?;
         Ok(Envelope {
-            version: v["v"].as_u64().unwrap_or(0) as u8,
+            version: v["v"]
+                .as_u64()
+                .and_then(|version| u8::try_from(version).ok())
+                .ok_or("frame: invalid version")?,
             kind: kind.to_string(),
             run_id: v["run_id"].as_str().unwrap_or_default().to_string(),
             wave: v["wave"].as_u64().unwrap_or(0),
@@ -318,6 +321,19 @@ mod tests {
         let key = SigningKey::from_bytes(&[7u8; 32]);
         let vk = key.verifying_key();
         (key, vk)
+    }
+
+    #[test]
+    fn version_must_fit_the_wire_field() {
+        let mut frame = Envelope::new("join", "run-1", 0, "w1", 1, json!({})).to_json();
+        for invalid in [json!(256 + u64::from(WIRE_VERSION)), json!(-1), json!("1")] {
+            frame["v"] = invalid;
+            assert!(Envelope::from_json(&frame).is_err());
+        }
+        frame.as_object_mut().unwrap().remove("v");
+        assert!(Envelope::from_json(&frame).is_err());
+        frame["v"] = json!(u8::MAX);
+        assert_eq!(Envelope::from_json(&frame).unwrap().version, u8::MAX);
     }
 
     #[test]
