@@ -81,7 +81,7 @@ const PLANES: [(&str, &[&str]); 2] = [
     ("native", &["--require-native"]),
 ];
 
-/// A `.json` expectation. `kind` is the only required field.
+/// Each expectation requires output or diagnostic evidence.
 #[derive(Debug, Clone, PartialEq)]
 enum Expect {
     Accept { stdout: String },
@@ -152,10 +152,9 @@ impl Expect {
                 if got.exit == 0 {
                     return Err("accepted, but the suite expects a diagnostic".to_string());
                 }
-                if let Some(c) = code {
-                    if !c.is_empty() && !got.stderr.contains(c.as_str()) {
-                        return Err(format!("missing {c} in diagnostics"));
-                    }
+                let c = code.as_deref().ok_or("missing diagnostic code")?;
+                if !diagnostic_codes(&got.stderr).any(|token| token == c) {
+                    return Err(format!("missing {c:?} in diagnostics"));
                 }
                 Ok(())
             }
@@ -163,10 +162,10 @@ impl Expect {
                 if got.exit == 0 {
                     return Err("ran, but the suite expects a runtime error".to_string());
                 }
-                if let Some(m) = message {
-                    if !got.stderr.contains(m.as_str()) {
-                        return Err(format!("missing {m:?} in stderr"));
-                    }
+                let m = message.as_deref().filter(|s| !s.trim().is_empty())
+                    .ok_or("missing runtime message")?;
+                if !got.stderr.contains(m) {
+                    return Err(format!("missing {m:?} in stderr"));
                 }
                 Ok(())
             }
@@ -175,7 +174,7 @@ impl Expect {
 
     /// Derive an expectation from what both planes produced. Fails when the
     /// planes disagree, because a diverging program cannot pin anything.
-    fn refresh(interp: &PlaneResult, native: &PlaneResult) -> Result<Self, String> {
+    fn refresh(interp: &PlaneResult, native: &PlaneResult, meta: &serde_json::Value) -> Result<Self, String> {
         if interp.exit < 0 || native.exit < 0 {
             return Err("abnormal termination".into());
         }
@@ -190,15 +189,21 @@ impl Expect {
                 stdout: interp.stdout.clone(),
             });
         }
-        if find_error_code(&interp.stderr) != find_error_code(&native.stderr)
-            || interp.stderr.contains("non-exhaustive match") != native.stderr.contains("non-exhaustive match")
-        {
-            return Err("diagnostics disagree".into());
+        if meta["kind"] == "runtime" {
+            let expected = Self::parse(&meta.to_string())?;
+            expected.check(interp)?;
+            expected.check(native)?;
+            return Ok(expected);
         }
-        if interp.stderr.contains("non-exhaustive match") {
-            return Ok(Expect::Runtime {
-                message: Some("non-exhaustive match".to_string()),
-            });
+        let runtime = "non-exhaustive match";
+        if interp.stderr.contains(runtime) || native.stderr.contains(runtime) {
+            let expected = Self::Runtime { message: Some(runtime.into()) };
+            expected.check(interp)?;
+            expected.check(native)?;
+            return Ok(expected);
+        }
+        if find_error_code(&interp.stderr) != find_error_code(&native.stderr) {
+            return Err("diagnostics disagree".into());
         }
         Ok(Expect::Reject {
             code: Some(find_error_code(&interp.stderr).ok_or("unrecognized failure")?),
@@ -210,15 +215,15 @@ fn first_line(s: &str) -> String {
     s.trim().lines().next().unwrap_or("").chars().take(200).collect()
 }
 
-/// The first `Exxxx` diagnostic code in a stderr, if any.
+// Match whole diagnostic tokens, including when several appear on one line.
+fn diagnostic_codes(stderr: &str) -> impl Iterator<Item = &str> {
+    stderr.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| word.len() == 5 && word.starts_with('E')
+            && word.as_bytes()[1..].iter().all(u8::is_ascii_digit))
+}
+
 fn find_error_code(stderr: &str) -> Option<String> {
-    let bytes: Vec<char> = stderr.chars().collect();
-    for i in 0..bytes.len().saturating_sub(4) {
-        if bytes[i] == 'E' && bytes[i + 1..i + 5].iter().all(|c| c.is_ascii_digit()) {
-            return Some(bytes[i..i + 5].iter().collect());
-        }
-    }
-    None
+    diagnostic_codes(stderr).next().map(str::to_owned)
 }
 
 /// Engine features the binary under test was built with: `$TALLOW_FEATURES`
@@ -332,6 +337,7 @@ fn run_suite(refresh: bool) -> Vec<Failure> {
     entries.sort();
 
     let mut failures = Vec::new();
+    let mut pending = Vec::new();
     let mut executions = 0usize;
     let mut checked = 0usize;
     let mut skipped = 0usize;
@@ -375,15 +381,9 @@ fn run_suite(refresh: bool) -> Vec<Failure> {
         if refresh {
             let first = results.values().next().unwrap();
             let last = results.values().next_back().unwrap();
-            let update = Expect::refresh(first, last).and_then(|expect| {
-                let tmp = tempfile::NamedTempFile::new_in(meta_path.parent().unwrap())
-                    .map_err(|e| e.to_string())?;
-                std::fs::write(tmp.path(), expect.to_json(meta)).map_err(|e| e.to_string())?;
-                tmp.persist(&meta_path).map_err(|e| e.to_string())?;
-                Ok(())
-            });
-            if let Err(why) = update {
-                failures.push(Failure { case: name, plane: "refresh", why });
+            match Expect::refresh(first, last, &meta) {
+                Ok(expect) => pending.push((name, meta_path, expect.to_json(meta))),
+                Err(why) => failures.push(Failure { case: name, plane: "refresh", why }),
             }
             continue;
         }
@@ -407,6 +407,15 @@ fn run_suite(refresh: bool) -> Vec<Failure> {
     }
     if executions == 0 {
         failures.push(Failure { case: "suite".into(), plane: "selection", why: "zero executions".into() });
+    }
+    // Validate every selected case before replacing any expectation.
+    if failures.is_empty() {
+        for (name, path, content) in pending {
+            if let Err(e) = save_expectation(&path, &content) {
+                failures.push(Failure { case: name, plane: "refresh", why: e.to_string() });
+                break;
+            }
+        }
     }
     eprintln!("executions: {executions}");
     eprintln!(
@@ -451,4 +460,45 @@ fn conformance_refresh() {
         "{} case(s) refused (planes disagree)",
         failures.len()
     );
+}
+
+#[test]
+fn negative_cases_require_specific_evidence() {
+    let got = PlaneResult {
+        stdout: String::new(),
+        stderr: "E01170 xE0117 E0117_ [E1234] [E4321]".into(),
+        exit: 1,
+    };
+    for meta in [
+        r#"{"kind":"reject"}"#,
+        r#"{"kind":"reject","code":""}"#,
+        r#"{"kind":"reject","code":"E0117"}"#,
+        r#"{"kind":"runtime"}"#,
+        r#"{"kind":"runtime","message":" "}"#,
+    ] {
+        assert!(Expect::parse(meta).and_then(|e| e.check(&got)).is_err(), "{meta}");
+    }
+    Expect::parse(r#"{"kind":"reject","code":"E4321"}"#).unwrap().check(&got).unwrap();
+    assert_eq!(find_error_code(&got.stderr).as_deref(), Some("E1234"));
+}
+
+fn save_expectation(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    std::fs::write(tmp.path(), content)?;
+    if path.try_exists()? {
+        tmp.as_file().set_permissions(std::fs::metadata(path)?.permissions())?;
+    }
+    tmp.persist(path)?;
+    Ok(())
+}
+
+#[test]
+fn runtime_refresh_requires_both_diagnostics() {
+    let mut got = PlaneResult { stdout: String::new(), stderr: "bounds error".into(), exit: 1 };
+    let meta = serde_json::json!({"kind":"runtime","message":"bounds error"});
+    assert!(Expect::refresh(&got, &got, &meta).is_ok());
+    let first = got.clone();
+    got.stderr = "E1234".into();
+    assert!(Expect::refresh(&first, &got, &meta).is_err());
+    assert!(Expect::refresh(&got, &got, &meta).is_err());
 }
