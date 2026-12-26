@@ -237,7 +237,7 @@ fn do_read_lines(args: Vec<Value>) -> StdlibResult {
 /// boundary uses, call `.base64()` on the value.
 ///
 /// T_0831EDBA — one representation on both engines: a `Bytes` value
-/// *stringifies* to its base64 encoding, so `print(fs.read_bytes(p))` is the
+/// *stringifies* to its base64 encoding, so `print(fs.read_bytes(p)?)` is the
 /// same bytes whether the interpreter or the native lowering ran the program
 /// (the native FFI hands back base64, and the interpreter's own rendering used
 /// to be a `<bytes:N bytes>` summary). The value stays raw here — the base64
@@ -807,7 +807,10 @@ mod tests {
         let value = dispatch("read_bytes", vec![Value::String(ps)])
             .expect("read_bytes routable")
             .expect("read_bytes ok");
-        match value {
+        let Value::Ok(payload) = value else {
+            panic!("expected Ok(Bytes), got {value:?}");
+        };
+        match *payload {
             Value::Bytes(b) => assert_eq!(b, PAYLOAD, "raw bytes must survive verbatim"),
             other => panic!("expected Bytes, got {other:?}"),
         }
@@ -822,7 +825,7 @@ mod tests {
         let b64_dst = tmp.path().join("from_b64.bin");
         const PAYLOAD: &[u8] = b"binary\x00payload\xff\xfe";
 
-        dispatch(
+        let written = dispatch(
             "write_bytes",
             vec![
                 Value::String(raw_dst.to_string_lossy().to_string()),
@@ -831,9 +834,10 @@ mod tests {
         )
         .expect("routable")
         .expect("write from Bytes");
+        assert!(matches!(written, Value::Ok(v) if matches!(*v, Value::Nil)));
         assert_eq!(std::fs::read(&raw_dst).unwrap(), PAYLOAD);
 
-        dispatch(
+        let written = dispatch(
             "write_bytes",
             vec![
                 Value::String(b64_dst.to_string_lossy().to_string()),
@@ -842,26 +846,31 @@ mod tests {
         )
         .expect("routable")
         .expect("write from base64 String");
+        assert!(matches!(written, Value::Ok(v) if matches!(*v, Value::Nil)));
         assert_eq!(std::fs::read(&b64_dst).unwrap(), PAYLOAD);
 
-        // Junk still fails closed rather than writing a partial file.
-        assert!(
-            dispatch(
-                "write_bytes",
-                vec![
-                    Value::String(tmp.path().join("nope.bin").to_string_lossy().to_string()),
-                    Value::String("!!!not-base64!!!".into()),
-                ],
-            )
-            .expect("routable")
-            .is_err()
-        );
+        // Invalid input is a language-level Err and must leave no output.
+        let invalid_dst = tmp.path().join("nope.bin");
+        let result = dispatch(
+            "write_bytes",
+            vec![
+                Value::String(invalid_dst.to_string_lossy().into_owned()),
+                Value::String("!!!not-base64!!!".into()),
+            ],
+        )
+        .expect("routable")
+        .expect("dispatch returns a Tallow Result");
+        let Value::Err(reason) = result else {
+            panic!("expected Err for invalid base64, got {result:?}");
+        };
+        assert!(matches!(*reason, Value::String(ref msg) if msg.contains("invalid base64")));
+        assert!(!invalid_dst.exists());
     }
 
     /// t_0831edba: one `Bytes` representation on both engines. A `Bytes` value
     /// prints as its **base64** encoding — the form the compiled path already
     /// carries across the FFI (`tallow_fs_read_bytes` returns it,
-    /// `tallow_fs_write_bytes` accepts it) — so `print(fs.read_bytes(p))` no
+    /// `tallow_fs_write_bytes` accepts it) — so `print(fs.read_bytes(p)?)` no
     /// longer depends on which engine ran the program. The value itself is
     /// still a `Bytes` (see the test above): that is what keeps
     /// `provenance.hash_body` from absorbing it.
@@ -875,7 +884,7 @@ mod tests {
         // Forward slashes: a Windows path inside a Tallow string literal is a
         // backslash-escape sequence (C:\Users -> invalid escape \U).
         let src = format!(
-            "fn main() {{ let b = fs.read_bytes(\"{}\")\n print(b) }}",
+            "fn main() {{ let b = fs.read_bytes(\"{}\")?\n print(b) }}",
             path.to_string_lossy().replace('\\', "/")
         );
         let (tokens, lex_errs) = crate::lexer::tokenize(&src);
