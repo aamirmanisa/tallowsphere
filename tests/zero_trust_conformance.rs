@@ -6,8 +6,7 @@
 //! assertion is tautological (each one fails if the production guard under
 //! probe is weakened or removed).
 //!
-//! Coverage (W2r slice; SVID probes deferred to W3 — see the `#[ignore]` hooks
-//! at the bottom, which are deliberately NOT faked):
+//! Coverage includes expiry of an otherwise valid workload certificate.
 //!
 //! * `zone_predicate_*` — `src/browser/zone.rs` (T-207): the single
 //!   authoritative browser-zone egress predicate. Lookalike/encoded targets
@@ -456,26 +455,236 @@ fn daemon_api_listener_binds_loopback_only() {
     }
 }
 
-// ── W3 seed hooks — SVID expiry/replay (NOT faked) ─────────────────────────
-//
-// The R-5.15 matrix row also names expired/revoked/replayed SVID refusals.
-// The slim in-daemon issuer (R-5.1) does not exist yet, so there is no honest
-// probe to write. These hooks are marked `#[ignore]` and panic with a W3
-// marker if anyone un-ignores them before the issuer lands — a red signal,
-// never a plausible-looking green.
-
-/// W3 seed — enable when the R-5.1 issuer lands: mint an SVID, advance past
-/// its TTL, present it at a verifying boundary, assert refusal naming expiry.
+/// Verify the same signed chain on either side of the leaf expiry.
 #[test]
-#[ignore = "W3 seed (U-107): needs the R-5.1 SVID issuer — not landed as of W2r"]
 fn svid_expired_certificate_refused_probe() {
-    panic!("W3 seed: SVID issuer under R-5.1 not landed — see impl/U-107.md");
+    use tallow_svid::issuer::{now_unix, LeafSubject, NodeIssuer};
+    use tallow_svid::model::SpiffeId;
+    use tallow_svid::verify::{verify_workload_chain, SvidError};
+
+    let id = SpiffeId::new("node-01", "daemon").expect("workload identity");
+    let mut issuer = NodeIssuer::generate("node-01").expect("node issuer");
+    issuer.issue_issuer_intermediate(None).expect("intermediate");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("leaf key");
+    let start = now_unix();
+    let end = start + 2 * 3600;
+    let issued = issuer
+        .issue_workload_leaf_window(
+            LeafSubject::SpkiDer(&key.public_key_der()),
+            &id,
+            start,
+            end,
+        )
+        .expect("two-hour leaf");
+
+    verify_workload_chain(&issued.chain, &id, end - 1).expect("valid before expiry");
+    assert!(matches!(
+        verify_workload_chain(&issued.chain, &id, end + 1),
+        Err(SvidError::Expired { not_after, .. }) if not_after == end
+    ));
 }
 
-/// W3 seed — enable when the R-5.1 issuer + replay guard land: replay a
-/// previously accepted SVID/handshake transcript and assert refusal.
+/// A valid confirmation for one challenge must fail on another connection.
 #[test]
-#[ignore = "W3 seed (U-107): needs the R-5.1 issuer + replay guard — not landed as of W2r"]
 fn svid_replayed_svid_refused_probe() {
-    panic!("W3 seed: SVID replay guard under R-5.1/R-5.2C not landed — see impl/U-107.md");
+    use tallow_svid::model::SpiffeId;
+    use tallow_svid::relay_auth::{
+        ClientMachine, PeerTrust, RelayAuthError, RelayAuthIdentity, ServerMachine,
+    };
+    use tallow_svid::workload::{self, AccessToken, ScopeSet, TokenAuthority, WorkloadKey};
+    use tallow_svid::issuer::{now_unix, IssuedChain, NodeIssuer};
+    use tallow_svid::model;
+    use tallow_svid::policy::ServiceRegistry;
+    use tallow_svid::workload::{Action, Scope};
+    use tallow_crypto::sig::ed25519::Ed25519Signer;
+
+    fn t0() -> i64 {
+        now_unix()
+    }
+
+    fn id(node: &str, svc: &str) -> SpiffeId {
+        SpiffeId::new(node, svc).expect("test id")
+    }
+
+    fn scope(service: &str, action: Action) -> Scope {
+        Scope::new(service, action).expect("test scope")
+    }
+
+    fn daemon_scopes() -> ScopeSet {
+        ScopeSet::from_scopes([scope("relay", Action::Write)]).unwrap()
+    }
+
+    fn relay_scopes() -> ScopeSet {
+        ScopeSet::from_scopes([scope("daemon", Action::Write)]).unwrap()
+    }
+
+    /// node-01 authority: grants daemon→relay:write, relay→daemon:{write,read}.
+    fn authority() -> TokenAuthority {
+        let issuer_id = SpiffeId::parse(&model::issuer_san("node-01").unwrap()).unwrap();
+        let mut policy = workload::ScopePolicy::empty();
+        policy
+            .grant_all("daemon", [scope("relay", Action::Write)])
+            .unwrap();
+        policy
+            .grant_all(
+                "relay",
+                [
+                    scope("daemon", Action::Write),
+                    scope("daemon", Action::Read),
+                ],
+            )
+            .unwrap();
+        TokenAuthority::new(issuer_id, Ed25519Signer::from_seed([7u8; 32]), policy, None).unwrap()
+    }
+
+    /// A real SVID leaf identity from the crate's NodeIssuer.
+    fn identity(issuer: &mut NodeIssuer, svc: &str) -> RelayAuthIdentity {
+        let key = WorkloadKey::generate();
+        let id = id("node-01", svc);
+        let chain: IssuedChain = issuer
+            .issue_workload_leaf_from_spki(&key.spki_der(), &id, None)
+            .expect("leaf");
+        RelayAuthIdentity::new(key, chain, id).expect("identity")
+    }
+
+    /// Full fixture: identities + tokens for both sides + trust configs.
+    fn fixture() -> (
+        RelayAuthIdentity,
+        RelayAuthIdentity,
+        AccessToken,
+        AccessToken,
+        PeerTrust,
+        PeerTrust,
+    ) {
+        let mut issuer = NodeIssuer::generate("node-01").unwrap();
+        // "relay" is not in `BUILTIN_SERVICE_NAMES` (which enumerates the
+        // in-daemon processes: daemon, job-worker, browser-pool, reader, vault,
+        // pkg-runner, mesh-node, cli) — issuing a relay identity takes the
+        // explicit operator registration path.
+        let mut registry = ServiceRegistry::builtin();
+        registry.register("relay").unwrap();
+        issuer.set_registry(registry);
+        issuer.issue_issuer_intermediate(None).unwrap();
+        let daemon = identity(&mut issuer, "daemon");
+        let relay = identity(&mut issuer, "relay");
+        let mut auth = authority();
+        let t = t0();
+        let daemon_token = daemon
+            .obtain_token(&mut auth, &daemon_scopes(), None, t)
+            .expect("daemon token");
+        let relay_token = relay
+            .obtain_token(&mut auth, &relay_scopes(), None, t)
+            .expect("relay token");
+        // The daemon requires `relay:…` scope of the token it *sends*; the
+        // trust each side applies to its peer is expressed from the peer's
+        // token: relay presents daemon:write, daemon presents relay:write.
+        let relay_trust_for_daemon = PeerTrust::new(&auth, daemon_scopes()).unwrap();
+        let daemon_trust_for_relay = PeerTrust::new(&auth, relay_scopes()).unwrap();
+        (
+            daemon,
+            relay,
+            daemon_token,
+            relay_token,
+            relay_trust_for_daemon,
+            daemon_trust_for_relay,
+        )
+    }
+
+    let fx = fixture();
+    let (daemon, relay, dtoken, rtoken, relay_trust, daemon_trust) = &fx;
+    let mut c = ClientMachine::begin(Some(daemon), daemon_trust, Some(dtoken.clone())).unwrap();
+    let mut first = ServerMachine::begin(Some(relay), relay_trust, Some(rtoken.clone())).unwrap();
+    let mut second = ServerMachine::begin(Some(relay), relay_trust, Some(rtoken.clone())).unwrap();
+    let now = t0();
+    let hello = c.hello().unwrap();
+    let proof = first.on_hello(&hello, now).unwrap();
+    // Hold the client hello, credentials and clock fixed across sessions.
+    let other = second.on_hello(&hello, now).unwrap();
+    assert_ne!(proof, other);
+    let confirm = c.on_server_proof(&proof, now).unwrap();
+    let established = first.on_confirm(&confirm).unwrap();
+    c.on_established(&established).unwrap();
+    assert!(first.session().is_some());
+
+    let err = second.on_confirm(&confirm).expect_err("stale confirmation");
+    assert!(matches!(err, RelayAuthError::Possession(_)), "{err:?}");
+    assert_eq!(second.state(), "failed");
+    assert!(second.session().is_none());
+}
+
+// Exercise the public dependencies as linked by the engine. Keep positive
+// controls beside each refusal so a decoder that always fails cannot pass.
+mod protocol_boundaries {
+    use serde_json::json;
+    use tallow_net::signaling::SignalingMessage;
+    use tallow_protocol::wire::Message;
+    use tallow_protocol::wire::version::process_version_request;
+    use tallow_svid::wire::Envelope;
+
+    #[test]
+    fn discrete_offers_never_select_an_unoffered_version() {
+        // Pin the deployed v4..=v9 compatibility contract independently of
+        // the implementation. Review this matrix when changing the range.
+        for mask in 0..64u32 {
+            let mut offers = vec![0, 3, 10, u32::MAX];
+            for bit in 0..6 {
+                if mask & (1 << bit) != 0 {
+                    offers.push(4 + bit);
+                }
+            }
+            let expected = offers.iter().copied().filter(|v| (4..=9).contains(v)).max();
+            offers.extend_from_within(..);
+            for _ in 0..2 {
+                offers.reverse();
+                match process_version_request(&offers).unwrap() {
+                    Message::VersionReject { .. } => assert_eq!(expected, None),
+                    Message::VersionResponse { selected_version } => {
+                        assert_eq!(Some(selected_version), expected);
+                    }
+                    _ => panic!("unexpected negotiation reply"),
+                }
+            }
+        }
+        assert!(matches!(
+            process_version_request(&[]).unwrap(),
+            Message::VersionReject { .. }
+        ));
+    }
+
+    #[test]
+    fn signaling_requires_a_known_discriminator_and_all_fields() {
+        for frame in [
+            json!({"type":"Join","room_code":"test","peer_id":"peer"}),
+            json!({"type":"Leave","room_code":"test"}),
+            json!({"type":"Offer","to":"peer","sdp":"offer"}),
+            json!({"type":"Answer","to":"peer","sdp":"answer"}),
+            json!({"type":"IceCandidate","to":"peer","candidate":"candidate"}),
+        ] {
+            let parsed: SignalingMessage = serde_json::from_value(frame.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+            for field in frame.as_object().unwrap().keys() {
+                let mut incomplete = frame.clone();
+                incomplete.as_object_mut().unwrap().remove(field);
+                assert!(serde_json::from_value::<SignalingMessage>(incomplete).is_err());
+            }
+            let mut unknown = frame;
+            unknown["type"] = json!("Unknown");
+            assert!(serde_json::from_value::<SignalingMessage>(unknown).is_err());
+        }
+    }
+
+    #[test]
+    fn identity_envelope_refuses_ambiguous_version_fields() {
+        type Identity = Envelope<String>;
+        let valid = Identity::v1(String::from("control")).to_json().unwrap();
+        assert_eq!(Identity::from_json(&valid).unwrap().body, "control");
+        for invalid in [
+            r#"{"v":1,"v":1,"body":"control"}"#,
+            r#"{"v":257,"body":"control"}"#,
+            r#"{"v":"1","body":"control"}"#,
+            r#"{"v":-1,"body":"control"}"#,
+        ] {
+            assert!(Identity::from_json(invalid).is_err());
+        }
+    }
 }
