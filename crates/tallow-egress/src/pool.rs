@@ -232,6 +232,10 @@ fn configured_proxy_url() -> Option<String> {
 }
 
 fn build_client(proxy_url: Option<&str>) -> Result<reqwest::blocking::Client, FetchError> {
+    // reqwest is built without its ring fallback: make sure a process default
+    // exists (aws-lc-rs, X25519MLKEM768 preferred). Losing the race to an
+    // embedder's provider is fine; theirs is used.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // Do not silently chase cross-origin (or any) redirects outside the
@@ -254,10 +258,6 @@ fn client() -> Result<&'static reqwest::blocking::Client, FetchError> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    // reqwest is built without its ring fallback: make sure a process default
-    // exists (aws-lc-rs, X25519MLKEM768 preferred). Losing the race to an
-    // embedder's provider is fine; theirs is used.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let proxy = configured_proxy_url();
     let built = build_client(proxy.as_deref())?;
     Ok(CLIENT.get_or_init(|| built))
@@ -891,6 +891,7 @@ mod tests {
     #[test]
     fn build_client_handles_valid_and_invalid_proxy_urls() {
         assert!(build_client(Some("socks5h://127.0.0.1:9050")).is_ok());
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
         assert!(build_client(Some("http://127.0.0.1:8080")).is_ok());
         assert!(build_client(None).is_ok());
 
