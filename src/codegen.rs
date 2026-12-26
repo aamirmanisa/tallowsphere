@@ -30328,7 +30328,7 @@ impl<'a> CodeGen<'a> {
         // Ask the stat FFI (slot 2 = is_dir); there is no standalone is_dir
         // extern, and inventing one would link-fail at clang time.
         let stat_buf = self.fresh_reg();
-        self.emit_line(&format!("{stat_buf} = alloca [5 x i64]"));
+        self.emit_line(&format!("{stat_buf} = alloca [8 x i64]"));
         let stat_rc = self.fresh_reg();
         self.emit_line(&format!(
             "{stat_rc} = call i32 @tallow_fs_stat(ptr {path_str}, ptr {stat_buf})"
