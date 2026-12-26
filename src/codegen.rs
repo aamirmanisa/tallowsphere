@@ -7748,6 +7748,15 @@ void tallow_async_runtime_shutdown(void) {
 
             // ── Field Access ────────────────────────────────────────────
             ExprKind::FieldAccess { object, field } => {
+                // The bridge transports FilterFileInfo as JSON, not a native
+                // record. Project the boolean before crossing the bridge.
+                if field == "is_symlink"
+                    && let ExprKind::MethodCall { object: receiver, method, args, .. } = &object.kind
+                    && method == "file_info"
+                    && matches!(&receiver.kind, ExprKind::Ident(n) if n == "filter" && !self.variables.contains_key(n))
+                {
+                    return self.emit_stdlib_bridge_call("filter", "__file_info_is_symlink", args);
+                }
                 // 1a. Field access on an UNBOUND Result-returning call must refuse.
                 // The unwrap path below needs a binding by design (unwrapping a call
                 // receiver would emit the call twice — measured: the FFI call appears
@@ -27470,7 +27479,11 @@ impl<'a> CodeGen<'a> {
         // the `len()` defect), String and struct keep the pointer the rest of the
         // backend already handles, and a kind this pass does not decode becomes
         // `LLType::BridgeOpaque`, which only a bridged call may consume.
-        let kind = crate::stdlib::signatures::declared_return(module, method);
+        let kind = if module == "filter" && method == "__file_info_is_symlink" {
+            Some(crate::stdlib::signatures::RetKind::Bool)
+        } else {
+            crate::stdlib::signatures::declared_return(module, method)
+        };
         let what = self.intern_string(&format!("{module}.{method}"));
         match kind {
             Some(crate::stdlib::signatures::RetKind::Int) => {
@@ -30328,7 +30341,7 @@ impl<'a> CodeGen<'a> {
         // Ask the stat FFI (slot 2 = is_dir); there is no standalone is_dir
         // extern, and inventing one would link-fail at clang time.
         let stat_buf = self.fresh_reg();
-        self.emit_line(&format!("{stat_buf} = alloca [5 x i64]"));
+        self.emit_line(&format!("{stat_buf} = alloca [8 x i64]"));
         let stat_rc = self.fresh_reg();
         self.emit_line(&format!(
             "{stat_rc} = call i32 @tallow_fs_stat(ptr {path_str}, ptr {stat_buf})"
