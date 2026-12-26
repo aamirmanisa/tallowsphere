@@ -7,8 +7,8 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'crates/**/*.rs'
-      - 'src/mesh/**'
-      - 'src/stdlib/transfer_net.rs'
+      - 'src/**/*.rs'
+      - 'tests/zero_trust_conformance.rs'
       - 'fuzz/**'
       - 'benchmarks/cliff-probe/**'
 permissions:
@@ -32,6 +32,9 @@ jobs:
       - name: Remaining workspace unit tests including binary targets
         if: ${{ !cancelled() }}
         run: cargo +stable test --locked --workspace --exclude tallow-daemon --lib --bins --no-fail-fast -j 2 -- --test-threads=2
+      - name: Engine protocol integration tests
+        if: ${{ !cancelled() }}
+        run: cargo +stable test --locked -p tallow --test zero_trust_conformance -j 2 -- --test-threads=2
       - name: Compile benchmark
         if: ${{ !cancelled() }}
         run: cargo +stable check --manifest-path benchmarks/cliff-probe/Cargo.toml
