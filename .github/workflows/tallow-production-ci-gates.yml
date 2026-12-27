@@ -9,6 +9,7 @@ on:
       - "src/**"
       - "tests/**"
       - "scripts/**"
+      - "tools/forge/**"
       - "schemas/tallow/**"
       - "configs/tallow/**"
       - "docs/benchmarks/**"
@@ -21,6 +22,7 @@ on:
       - "src/**"
       - "tests/**"
       - "scripts/**"
+      - "tools/forge/**"
       - "schemas/tallow/**"
       - "configs/tallow/**"
       - "docs/benchmarks/**"
@@ -47,12 +49,10 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Show Python version
-        run: python3 --version
       - name: Matrix self-check
-        run: python3 scripts/tallow_production_ci_gates.py --check-workflow .github/workflows/tallow-production-ci-gates.yml
+        run: cargo forge production-ci --check-workflow .github/workflows/tallow-production-ci-gates.yml
       - name: Run required P2-005/P2-006 gates
-        run: python3 scripts/tallow_production_ci_gates.py --run
+        run: cargo forge production-ci --run
       # Deterministic verifier subset: B6.4.3 replay determinism + B3.2.2/B3.2.3
       # fault suite. Both scripts self-detect the repo root, contain no absolute
       # paths, no CI secrets, and no artifacts/ dependencies — safe on a clean

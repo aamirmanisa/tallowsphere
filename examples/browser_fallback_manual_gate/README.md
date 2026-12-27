@@ -12,7 +12,7 @@ fetching, but start it to keep the command shape consistent with the other examp
 Terminal 1:
 
 ```bash
-python3 examples/fixtures/mock_server.py --port 18080
+cargo forge mock-server --port 18080
 ```
 
 Terminal 2:
@@ -20,7 +20,7 @@ Terminal 2:
 ```bash
 rm -rf /tmp/tallow-examples/browser-gate
 set +e
-python3 -B scripts/run_tallow_request_plan.py \
+cargo forge request-runner \
   --plan examples/browser_fallback_manual_gate/request-plan.v1.json \
   --report-path /tmp/tallow-examples/browser-gate/execution_report.json \
   --output-dir /tmp/tallow-examples/browser-gate \
@@ -28,15 +28,12 @@ python3 -B scripts/run_tallow_request_plan.py \
   --timeout-seconds 5
 echo "exit_code=$?"
 set -e
-python3 - <<'PY'
-import json
-r = json.load(open('/tmp/tallow-examples/browser-gate/execution_report.json'))
-print({k: r['summary'][k] for k in ('planned', 'executed', 'succeeded', 'failed', 'blocked', 'unsupported')})
-print(r['unsupported'][0]['code'])
-PY
+cat /tmp/tallow-examples/browser-gate/execution_report.json
 ```
 
 ## Expected output
+
+The JSON report contains the following summary values (additional fields omitted):
 
 ```text
 request plan refused: unsupported runtime fields
@@ -48,7 +45,7 @@ live_browser_fallback_not_enabled
 
 ## Fixtures
 
-- `examples/fixtures/mock_server.py` has a `/challenge` endpoint, but this example should not reach it.
+- `cargo forge mock-server` has a `/challenge` endpoint, but this example should not reach it.
 - The report records `non_claims.browser_execution=false` and the fail-closed unsupported reason.
 
 ## Non-claims

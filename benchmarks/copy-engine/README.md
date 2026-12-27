@@ -6,10 +6,12 @@ an independent, reproducible benchmark pass and label target-vs-shipped."* This 
 **shipped** binary on data whose sha256 is recorded.
 
 ```sh
-python3 make_dataset.py --out /path/dataset --total-mb 1024 --files 4 --seed 20261016
-python3 make_dataset.py --out /path/dataset --verify          # re-derive the sha from disk
-python3 run_copy_bench.py --dataset /path/dataset [--binary /usr/local/bin/tallow]
+cargo forge copy-dataset --out /path/dataset --total-mb 1024 --files 4 --seed 20261016
+cargo forge copy-dataset --out /path/dataset --verify          # re-derive the sha from disk
+cargo forge copy-bench --dataset /path/dataset --binary /usr/local/bin/tallow --out /tmp/copy-bench.json
 ```
+
+The native runner rejects mismatched source hashes and counts only complete, correct dataset iterations. Cold cache advice is advisory, not proof of physical disk throughput. Historical measured numbers below are retained unchanged.
 
 ## Gate
 

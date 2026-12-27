@@ -3,6 +3,13 @@ on:
   pull_request:
     paths:
       - tools/forge/**
+      - "**/*.py"
+      - "**/*.pyw"
+      - "**/*.pyi"
+      - "**/*.pyx"
+      - docs/**
+      - benchmarks/**
+      - .github/workflows/tallow-production-ci-gates.yml
       - .cargo/config.toml
       - .github/workflows/forge.yml
   workflow_dispatch:
@@ -16,6 +23,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: No tracked Python source files
+        shell: bash
+        run: |
+          files="$(git ls-files -- "*.py" "*.pyw" "*.pyi" "*.pyx")"
+          if [ -n "$files" ]; then printf "Unexpected Python source files:\n%s\n" "$files"; exit 1; fi
       - run: rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:

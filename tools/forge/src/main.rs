@@ -7,7 +7,45 @@ use std::{
     time::Instant,
 };
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
+mod bbs_vectors;
+mod benchmark_compare;
+mod benchmark_fixture;
+#[path = "../../../src/gate/bom_cli.rs"]
+mod bom_cli;
+mod build_timings;
+mod claims_ledger;
+mod compliance;
 mod conformance;
+mod contracts;
+mod copy_bench;
+mod copy_dataset;
+mod cross_bench;
+#[path = "../../../src/gate/crypto_inventory.rs"]
+mod crypto_inventory;
+mod engine_bench;
+mod extraction_rows;
+mod fastpath_audit;
+mod fixture_server;
+mod inventory;
+mod llm_matrix;
+mod observability;
+mod perf;
+mod perf_gate;
+mod pgo_ab;
+mod phase7;
+mod production_ci;
+mod queue_scheduler;
+mod release_fixture;
+mod request_builder;
+mod request_runner;
+mod research_package;
+mod rss_study;
+#[path = "../../../src/gate/sbom.rs"]
+mod sbom;
+mod shell_evidence;
+mod smoke_ladder;
+mod stdlib_surface;
+mod verify_assets;
 fn engine() -> PathBuf {
     env::var_os("TALLOW_BIN").map_or_else(|| "target/debug/tallow".into(), PathBuf::from)
 }
@@ -199,6 +237,45 @@ fn main() -> Res<()> {
     let a = env::args().skip(1).collect::<Vec<_>>();
     let args = a.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {
+        ["bbs-extract-vectors", rest @ ..] => bbs_vectors::run(rest),
+        ["pgo-ab", rest @ ..] => std::process::exit(pgo_ab::run(rest)),
+        ["cross-bench", rest @ ..] => std::process::exit(cross_bench::run(rest)),
+        ["engine-bench", rest @ ..] => std::process::exit(engine_bench::run(rest)),
+        ["production-ci", rest @ ..] => std::process::exit(production_ci::run(rest)),
+        ["phase1-smoke", rest @ ..] => std::process::exit(smoke_ladder::run(rest)),
+        ["validate-contracts", rest @ ..] => std::process::exit(contracts::run(rest)),
+        ["compliance-gate", rest @ ..] => std::process::exit(compliance::run(rest)),
+        ["benchmark-compare", rest @ ..] => std::process::exit(benchmark_compare::run(rest)),
+        ["benchmark-fixture", rest @ ..] => std::process::exit(benchmark_fixture::run(rest)),
+        ["build-timings", rest @ ..] => build_timings::run(rest),
+        ["rss-24h", rest @ ..] => std::process::exit(rss_study::run(rest)),
+        ["build-request-plan", rest @ ..] => std::process::exit(request_builder::run(rest)),
+        ["queue-scheduler", rest @ ..] => std::process::exit(queue_scheduler::run(rest)),
+        ["claims-ledger", rest @ ..] => std::process::exit(claims_ledger::run(rest)),
+        ["verify-assets", rest @ ..] => std::process::exit(verify_assets::run(rest)),
+        ["egress-evidence", rest @ ..] => shell_evidence::egress_evidence(rest),
+        ["validate-json", rest @ ..] => shell_evidence::validate_json(rest),
+        ["request-runner", rest @ ..] => std::process::exit(request_runner::run(rest)),
+        ["research-package", rest @ ..] => std::process::exit(research_package::run(rest)),
+        ["validate-extraction-rows", rest @ ..] => std::process::exit(extraction_rows::run(rest)),
+        ["stdlib-surface", rest @ ..] => std::process::exit(stdlib_surface::run(rest)),
+        ["llm-verify-matrix", rest @ ..] => std::process::exit(llm_matrix::run(rest)),
+        ["fastpath-audit", rest @ ..] => std::process::exit(fastpath_audit::run(rest)),
+        ["release-fixture", rest @ ..] => release_fixture::run(rest, false),
+        ["release-serve", rest @ ..] => release_fixture::run(rest, true),
+        ["copy-dataset", rest @ ..] => std::process::exit(copy_dataset::run(rest)),
+        ["copy-bench", rest @ ..] => std::process::exit(copy_bench::run(rest)),
+        ["sbom", ..] => std::process::exit(bom_cli::run_sbom(&env::current_dir()?, &a[1..])),
+        ["crypto-inventory", ..] => {
+            std::process::exit(bom_cli::run_crypto_inventory(&env::current_dir()?, &a[1..]))
+        }
+        ["inventory", rest @ ..] => inventory::run(rest),
+        ["perf", rest @ ..] => perf::run(rest),
+        ["perf-gate", rest @ ..] => perf_gate::run(rest),
+        [command @ ("metrics" | "dashboard"), rest @ ..] => observability::run(command, rest),
+        ["mock-server", rest @ ..] => fixture_server::run(rest),
+        ["replay", rest @ ..] => std::process::exit(phase7::replay(rest)?),
+        ["bundle", rest @ ..] => std::process::exit(phase7::bundle(rest)?),
         ["check"] => cargo(&[
             "check",
             "--locked",

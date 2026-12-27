@@ -68,7 +68,7 @@ Truth boundary for the 2026-06-22 P2-009 sweep: accepted evidence currently cove
 | `docs/qa/e2e-mock-targets.md` | Implemented helper | Documents mock-target E2E flow. | Should become Phase 1/2 verification gate after binary fix. |
 | `docs/qa/golden-files.md` | Implemented helper | Documents golden file generation. | Needs integration into schema/extraction gates. |
 | `docs/qa/output-schema-validation.md` | Implemented helper | Documents output schema validation. | Legacy fetch/probe structural validator is separate from the Phase 5 schema-defined extraction-row validator. |
-| `docs/qa/row-validation.md` | Implemented helper | Documents strict row validation/quarantine, including the Phase 5 `scripts/validate_extraction_rows.py` local/mock row path. | Phase 5 proof is local/mock only; production launcher outputs and live/external datasets remain later gates. |
+| `docs/qa/row-validation.md` | Implemented helper | Documents strict row validation/quarantine, including the Phase 5 `tools/forge/src/extraction_rows.rs` local/mock row path. | Phase 5 proof is local/mock only; production launcher outputs and live/external datasets remain later gates. |
 
 ## Roadmap Docs
 

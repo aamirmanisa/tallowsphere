@@ -1,7 +1,7 @@
 # Fixture E2E smoke for install.ps1 (runs on windows-latest in release.yml;
 # also runnable locally under pwsh — best-effort on non-Windows hosts).
 #
-# Builds a local fixture "release" (make_fixture.py), serves it over loopback
+# Builds a local fixture "release" (cargo forge release-fixture), serves it over loopback
 # HTTP, then drives the REAL install.ps1 end-to-end:
 #   1. positive: resolve -> download -> sha256 -> Ed25519 -> extract, via a
 #      throwaway key supplied through the TALLOW_PUBKEY_B64 override;
@@ -18,18 +18,32 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-if (-not $OutDir) { $OutDir = Join-Path ([IO.Path]::GetTempPath()) "tallow-fixture-windows" }
+if (-not $OutDir) { $OutDir = Join-Path ([IO.Path]::GetTempPath()) ("tallow-fixture-windows-" + [Guid]::NewGuid().ToString("N")) }
 $tmpRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 if (-not $env:TEMP) { $env:TEMP = $tmpRoot }   # pwsh on non-Windows hosts
 
 # ── fixture ──────────────────────────────────────────────────────────────
-$meta = python "$PSScriptRoot/make_fixture.py" --out $OutDir --platform windows --port $Port | ConvertFrom-Json
+$installer = Join-Path $root "install.ps1"
+if (!(Test-Path $installer) -or !(Select-String -Path $installer -Pattern "TALLOW_RELEASE_API_URL" -Quiet)) {
+    throw "legacy fixture E2E requires install.ps1 with loopback override"
+}
+$forgeTarget = Join-Path $root "target/forge-release-fixtures"
+$forge = $env:TALLOW_FORGE_BIN
+if (!$forge) {
+    cargo build --locked --manifest-path (Join-Path $root "tools/forge/Cargo.toml") --target-dir $forgeTarget
+    if ($LASTEXITCODE -ne 0) { throw "Forge build failed" }
+    $binName = if ($IsWindows) { "debug/tallow-forge.exe" } else { "debug/tallow-forge" }
+    $forge = Join-Path $forgeTarget $binName
+}
+$raw = & $forge release-fixture --out $OutDir --platform windows --port $Port
+if ($LASTEXITCODE -ne 0) { throw "fixture generation failed" }
+$meta = $raw | ConvertFrom-Json
 $archive = $meta.archive
 $pub = (Get-Content (Join-Path $OutDir "fixture_pub.b64") -Raw).Trim()
 Write-Host "fixture: $archive | port $Port | out $OutDir"
 
 # ── serve over loopback ──────────────────────────────────────────────────
-$srvArgs = @{ FilePath = "python"; ArgumentList = @("-m","http.server","$Port","--directory",$OutDir); PassThru = $true }
+$srvArgs = @{ FilePath = $forge; ArgumentList = @("release-serve","--port","$Port","--out",("`"" + $OutDir + "`"")); PassThru = $true }
 if ($IsWindows) { $srvArgs.WindowStyle = "Hidden" }
 $srv = Start-Process @srvArgs
 try {

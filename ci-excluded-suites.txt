@@ -9,7 +9,7 @@
 #   triage   not yet classified — must be resolved before its expiry
 #
 # rules:
-#   * every entry expires; check_test_coverage.py fails once the date passes
+#   * every entry expires; check_test_coverage.rs fails once the date passes
 #   * no entry may be added without a bucket and an owner
 #   * the goal is an empty file — entries are debt, not policy
 #

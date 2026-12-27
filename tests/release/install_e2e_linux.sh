@@ -20,7 +20,16 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PY="${PYTHON:-python3}"
+FORGE_TARGET="$ROOT/target/forge-release-fixtures"
+FORGE="${TALLOW_FORGE_BIN:-$FORGE_TARGET/debug/tallow-forge}"
+# The old test must never fall through to the public GitHub endpoint.
+if ! grep -q TALLOW_RELEASE_API_URL "$ROOT/install.sh"; then
+    echo "legacy fixture E2E requires installer loopback override; current install.sh lacks it" >&2
+    exit 2
+fi
+if [ -z "${TALLOW_FORGE_BIN:-}" ]; then
+    cargo build --locked --manifest-path "$ROOT/tools/forge/Cargo.toml" --target-dir "$FORGE_TARGET" || exit 1
+fi
 PORT="${PORT:-8899}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/tallow-install-e2e.XXXXXX")"
 PASS=0; FAIL=0
@@ -35,19 +44,25 @@ trap cleanup EXIT
 mkdir -p "$WORK/keys"
 
 # ── fixture + local release server ───────────────────────────────────────
-"$PY" "$ROOT/tests/release/make_fixture.py" --out "$WORK/served" --platform linux --port "$PORT" > "$WORK/fixture.json" \
+"$FORGE" release-fixture --out "$WORK/served" --platform linux --port "$PORT" > "$WORK/fixture.json" \
     || { echo "fixture generation failed"; exit 1; }
-ARCHIVE="$("$PY" -c "import json;print(json.load(open('$WORK/fixture.json'))['archive'])")"
+set -- "$WORK/served/"*.tar.gz
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 1
+ARCHIVE="${1##*/}"
 PUB="$(cat "$WORK/served/fixture_pub.b64")"
 API="http://127.0.0.1:$PORT/latest.json"
 INSTALL_SH="$ROOT/install.sh"
 
-"$PY" -m http.server "$PORT" --directory "$WORK/served" > "$WORK/httpd.log" 2>&1 &
+"$FORGE" release-serve --port "$PORT" --out "$WORK/served" > "$WORK/httpd.log" 2>&1 &
 SRV_PID=$!
+ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if command -v curl >/dev/null 2>&1 && curl -s -o /dev/null "http://127.0.0.1:$PORT/latest.json"; then break; fi
+    if kill -0 "$SRV_PID" 2>/dev/null && curl --noproxy "*" -fs -o "$WORK/served-latest.json" "$API" && cmp -s "$WORK/served-latest.json" "$WORK/served/latest.json"; then
+        ready=1; break
+    fi
     sleep 0.5
 done
+[ "$ready" -eq 1 ] || { echo "fixture server not ready" >&2; exit 1; }
 hits() { grep -c 'GET ' "$WORK/httpd.log" 2>/dev/null || true; }
 
 run_install() { # NAME KEYFILE LOG [VAR=VAL ...]

@@ -20,8 +20,8 @@ update the scope description to explain what moved.
 
 ## Inventory maintenance
 
-Stage new manifests, run `python3 scripts/check_inventory.py --write`, review both tables,
-then run `python3 scripts/check_inventory.py` with Python 3.11 or later. Commit the generated
+Stage new manifests, run `cargo forge inventory --write`, review both tables,
+then run `cargo forge inventory` with the pinned Rust toolchain. Commit the generated
 documents alongside the implementation. The checker reads tracked manifests and assumes
 explicit workspace member paths and package versions.
 

@@ -18,14 +18,14 @@ cargo build --locked --bin tallow
 Then run the Linux/CachyOS smoke ladder:
 
 ```bash
-python3 scripts/phase1_smoke_ladder.py
+cargo forge phase1-smoke
 ```
 
 For the fresh-shell gate used as final evidence:
 
 ```bash
 env -i HOME="$HOME" USER="$USER" PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/bin" SHELL="/bin/bash" TERM="${TERM:-dumb}" \
-  bash --noprofile --norc -lc 'cd ~/Nixe && python3 scripts/phase1_smoke_ladder.py'
+  bash --noprofile --norc -lc 'cd ~/Nixe && cargo forge phase1-smoke'
 ```
 
 These commands are non-live by default for browser tests. They write reports under:
@@ -117,7 +117,7 @@ Linux/CachyOS Phase 1 runtime/bootstrap work is complete when the fresh-shell sm
 
 ```bash
 env -i HOME="$HOME" USER="$USER" PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/bin" SHELL="/bin/bash" TERM="${TERM:-dumb}" \
-  bash --noprofile --norc -lc 'cd ~/Nixe && python3 scripts/phase1_smoke_ladder.py'
+  bash --noprofile --norc -lc 'cd ~/Nixe && cargo forge phase1-smoke'
 ```
 
 The ladder covers:

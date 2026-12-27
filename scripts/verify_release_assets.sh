@@ -29,9 +29,9 @@
 # READ-ONLY. It performs GETs and writes only inside its own temp directory:
 # it does not publish, edit, delete, re-tag or upload anything.
 #
-# Only curl (HTTP) and python3 (JSON, hashing, archive extraction) are used —
+# Only curl (HTTP) and native Forge (JSON, hashing, archive extraction) are used —
 # deliberately no `gh`, no jq, no sha256sum, no tar/unzip, so the same script
-# works on a bare runner where the release tooling is exactly what is missing.
+# build Forge beforehand or supply TALLOW_FORGE_BIN on an operator host.
 #
 # Exit status: 0 all checks passed; 1 a check failed; 2 bad usage; 3 the archive
 # verified but the binary could not be executed on this host (foreign platform).
@@ -40,6 +40,11 @@
 # temp dir, printing its path).
 
 set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+forge() {
+    if [ -n "${TALLOW_FORGE_BIN:-}" ]; then "$TALLOW_FORGE_BIN" verify-assets "$@";
+    else cargo run --quiet --locked --manifest-path "$ROOT/tools/forge/Cargo.toml" -- verify-assets "$@"; fi
+}
 
 REPO="${TALLOW_RELEASE_REPO:-aamirmanisa/tallowsphere}"
 API="https://api.github.com/repos/$REPO"
@@ -121,12 +126,8 @@ if [ -z "$TAG" ]; then
     code="$(api_get "$API/releases?per_page=1" "$WORK/releases.json")" \
         || fail "curl failed listing releases"
     [ "$code" = 200 ] || fail "listing releases returned HTTP $code"
-    TAG="$(python3 - "$WORK/releases.json" <<'PY'
-import json, sys
-rel = json.load(open(sys.argv[1]))
-print(rel[0]["tag_name"] if rel else "")
-PY
-)"
+    TAG="$(forge latest "$WORK/releases.json"
+)" || fail "native verification helper failed"
     [ -n "$TAG" ] || fail "the repository has no releases"
     ok "newest release: $TAG"
 fi
@@ -152,17 +153,8 @@ esac
 
 # Publish the metadata as shell assignments; values are numbers/booleans from
 # the API's own JSON, but they are read through a whitelist anyway.
-meta="$(python3 - "$WORK/release.json" <<'PY'
-import json, sys
-r = json.load(open(sys.argv[1]))
-a = r.get("assets", [])
-print("M_TAGNAME=%s" % r.get("tag_name", ""))
-print("M_DRAFT=%s" % ("true" if r.get("draft") else "false"))
-print("M_PRE=%s" % ("true" if r.get("prerelease") else "false"))
-print("M_PUBLISHED=%s" % (r.get("published_at") or "null"))
-print("M_COUNT=%d" % len(a))
-PY
-)"
+meta="$(forge meta "$WORK/release.json"
+)" || fail "native verification helper failed"
 while IFS='=' read -r k v; do
     case "$k" in
         M_TAGNAME|M_DRAFT|M_PRE|M_PUBLISHED) [ "$v" = "${v//[^A-Za-z0-9:._TZ\/-]/}" ] && printf -v "$k" '%s' "$v" ;;
@@ -184,27 +176,8 @@ ok "asset count $M_COUNT >= 5"
 # that carries five archives but a sidecar for only four is exactly the state
 # the release workflow's "Verify every archive has checksum and signature" step
 # exists to prevent; check the published result, not the step.
-completeness="$(python3 - "$WORK/release.json" "$PLATFORMS" <<'PY'
-import json, sys
-r = json.load(open(sys.argv[1]))
-names = {a["name"]: a for a in r.get("assets", [])}
-platforms = sys.argv[2].split()
-problems, found = [], []
-for p in platforms:
-    archives = [n for n in names if n.startswith("tallow-%s-" % p) and (n.endswith(".tar.gz") or n.endswith(".zip"))]
-    if len(archives) != 1:
-        problems.append("%s: expected exactly 1 archive, found %d %s" % (p, len(archives), sorted(archives)))
-        continue
-    a = archives[0]
-    found.append(a)
-    for suffix in (".sha256", ".sig"):
-        if a + suffix not in names:
-            problems.append("%s: missing %s" % (p, a + suffix))
-for p in problems:
-    print("PROBLEM " + p)
-print("PLATFORMS_OK " + ",".join(found))
-PY
-)"
+completeness="$(forge complete "$WORK/release.json" "$PLATFORMS"
+)" || fail "native verification helper failed"
 problems="$(printf '%s\n' "$completeness" | sed -n 's/^PROBLEM //p')"
 if [ -n "$problems" ]; then
     printf '%s\n' "$problems" | while IFS= read -r p; do printf '  FAIL  %s\n' "$p" >&2; done
@@ -214,17 +187,8 @@ ok "all five platforms ship archive + .sha256 + .sig"
 
 # ── 2. Download and hash-check the chosen platform's archive ─────────────────
 step "2. download + sha256 ($PLATFORM)"
-archive="$(python3 - "$WORK/release.json" "$PLATFORM" <<'PY'
-import json, sys
-r = json.load(open(sys.argv[1]))
-p = sys.argv[2]
-for a in r.get("assets", []):
-    n = a["name"]
-    if n.startswith("tallow-%s-" % p) and (n.endswith(".tar.gz") or n.endswith(".zip")):
-        print("%s\t%s\t%d" % (n, a["url"], a["size"]))
-        break
-PY
-)"
+archive="$(forge archive "$WORK/release.json" "$PLATFORM"
+)" || fail "native verification helper failed"
 [ -n "$archive" ] || fail "no archive for platform $PLATFORM on release $TAG"
 ASSET_NAME="$(printf '%s' "$archive" | cut -f1)"
 ASSET_URL="$(printf '%s' "$archive" | cut -f2)"
@@ -235,14 +199,8 @@ info "archive: $ASSET_NAME ($ASSET_SIZE bytes)"
 info "sha256 sidecar: $SIDECAR_NAME"
 
 # The sidecar is a small text asset: fetch it exactly like any other download.
-sidecar_url="$(python3 - "$WORK/release.json" "$SIDECAR_NAME" <<'PY'
-import json, sys
-r = json.load(open(sys.argv[1]))
-for a in r.get("assets", []):
-    if a["name"] == sys.argv[2]:
-        print(a["url"]); break
-PY
-)"
+sidecar_url="$(forge url "$WORK/release.json" "$SIDECAR_NAME"
+)" || fail "native verification helper failed"
 [ -n "$sidecar_url" ] || fail "release $TAG has no $SIDECAR_NAME"
 
 dl() { # dl URL DEST LABEL
@@ -258,31 +216,8 @@ dl() { # dl URL DEST LABEL
 dl "$sidecar_url" "$WORK/$SIDECAR_NAME" "$SIDECAR_NAME"
 dl "$ASSET_URL"   "$WORK/$ASSET_NAME"   "$ASSET_NAME"
 
-verify="$(python3 - "$WORK/$ASSET_NAME" "$WORK/$SIDECAR_NAME" "$ASSET_NAME" <<'PY'
-import hashlib, sys
-path, sidecar, name = sys.argv[1], sys.argv[2], sys.argv[3]
-text = open(sidecar, encoding="utf-8", errors="replace").read().strip()
-parts = text.split()
-if not parts:
-    print("FAIL sidecar %s is empty" % sidecar); raise SystemExit(0)
-want = parts[0].lower()
-named = parts[1].lstrip("*") if len(parts) > 1 else ""
-if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
-    print("FAIL sidecar does not start with a sha256 hex digest: %r" % text[:80]); raise SystemExit(0)
-if named and named != name:
-    print("FAIL sidecar describes %r but the archive is %r" % (named, name)); raise SystemExit(0)
-h = hashlib.sha256()
-n = 0
-with open(path, "rb") as f:
-    for chunk in iter(lambda: f.read(1 << 20), b""):
-        h.update(chunk); n += len(chunk)
-got = h.hexdigest()
-print("SIZE %d" % n)
-print("WANT %s" % want)
-print("GOT  %s" % got)
-print("RESULT %s" % ("MATCH" if got == want else "MISMATCH"))
-PY
-)"
+verify="$(forge hash "$WORK/$ASSET_NAME" "$WORK/$SIDECAR_NAME" "$ASSET_NAME"
+)" || fail "native verification helper failed"
 printf '%s\n' "$verify" | sed -n 's/^SIZE /  size /p;s/^WANT /  want /p;s/^GOT  /  got  /p'
 case "$verify" in
     *"RESULT MATCH"*) ok "sha256 matches the published sidecar" ;;
@@ -303,32 +238,8 @@ esac
 # Extract one member by name through the archive reader rather than a shell
 # utility: no tar/unzip dependency, and no path-traversal surface because
 # nothing is unpacked but the single file written below.
-extract="$(python3 - "$WORK/$ASSET_NAME" "$WORK/$BINMEMBER" "$BINMEMBER" <<'PY'
-import os, sys, tarfile, zipfile
-src, dest, member_name = sys.argv[1], sys.argv[2], sys.argv[3]
-try:
-    if src.endswith(".zip"):
-        with zipfile.ZipFile(src) as z:
-            members = [n for n in z.namelist() if n.lstrip("./") == member_name]
-            if len(members) != 1:
-                print("FAIL expected one %s in the zip, found %s" % (member_name, members)); raise SystemExit(0)
-            with z.open(members[0]) as f:
-                data = f.read()
-    else:
-        with tarfile.open(src, "r:gz") as t:
-            members = [m for m in t.getmembers() if m.isfile() and m.name.lstrip("./") == member_name]
-            if len(members) != 1:
-                print("FAIL expected one %s in the tarball, found %s" % (member_name, [m.name for m in members])); raise SystemExit(0)
-            f = t.extractfile(members[0])
-            data = f.read()
-    with open(dest, "wb") as out:
-        out.write(data)
-    os.chmod(dest, 0o755)
-    print("OK %d" % len(data))
-except Exception as exc:  # corrupt archive, wrong format, truncated download
-    print("FAIL extraction failed: %s: %s" % (type(exc).__name__, exc))
-PY
-)"
+extract="$(forge extract "$WORK/$ASSET_NAME" "$WORK/$BINMEMBER" "$BINMEMBER"
+)" || fail "native verification helper failed"
 case "$extract" in
     OK\ *) ok "extracted $BINMEMBER ($(printf '%s' "$extract" | cut -d' ' -f2) bytes)" ;;
     *)     fail "${extract#FAIL }" ;;
@@ -354,12 +265,8 @@ else
     # containing "0000000000" is noise, not a stamp. So this path reports only
     # what it actually proved, and refuses to call the verification complete.
     info "platform $PLATFORM cannot execute on host ${HOST_PLATFORM:-unknown} — structural check only"
-    verpresent="$(python3 - "$WORK/$BINMEMBER" "$TAGVER" <<'PY'
-import sys
-data = open(sys.argv[1], "rb").read()
-print("yes" if sys.argv[2].encode() in data else "no")
-PY
-)"
+    verpresent="$(forge contains "$WORK/$BINMEMBER" "$TAGVER"
+)" || fail "native verification helper failed"
     if [ "$verpresent" = yes ]; then
         ok "the version string '$TAGVER' is present in the $PLATFORM binary"
     else
@@ -395,22 +302,14 @@ ok "git: $bgit (clean, ${#bgit} hex chars)"
 step "3c. git: is the tag's commit"
 code="$(api_get "$API/git/ref/tags/$TAG" "$WORK/ref.json")" || fail "curl failed for git/ref/tags/$TAG"
 [ "$code" = 200 ] || fail "GET /git/ref/tags/$TAG -> HTTP $code (cannot resolve the tag's commit)"
-refinfo="$(python3 - "$WORK/ref.json" <<'PY'
-import json, sys
-r = json.load(open(sys.argv[1]))
-o = r.get("object", {})
-print("%s %s" % (o.get("type", ""), o.get("sha", "")), file=sys.stdout)
-PY
-)"
+refinfo="$(forge ref "$WORK/ref.json"
+)" || fail "native verification helper failed"
 objtype="${refinfo%% *}"; objsha="${refinfo##* }"
 if [ "$objtype" = tag ]; then
     code="$(api_get "$API/git/tags/$objsha" "$WORK/tagobj.json")" || fail "curl failed for git/tags/$objsha"
     [ "$code" = 200 ] || fail "GET /git/tags/$objsha -> HTTP $code"
-    commit="$(python3 - "$WORK/tagobj.json" <<'PY'
-import json, sys
-print(json.load(open(sys.argv[1])).get("object", {}).get("sha", ""))
-PY
-)"
+    commit="$(forge commit "$WORK/tagobj.json"
+)" || fail "native verification helper failed"
     info "annotated tag object $objsha -> commit $commit"
 else
     commit="$objsha"
@@ -446,17 +345,7 @@ esac
 
 # ── 4. Asset inventory ──────────────────────────────────────────────────────
 step "4. asset inventory ($REPO @ $TAG)"
-python3 - "$WORK/release.json" <<'PY'
-import json, sys
-r = json.load(open(sys.argv[1]))
-assets = sorted(r.get("assets", []), key=lambda a: a["name"])
-total = 0
-print("  %12s  %s" % ("bytes", "asset"))
-for a in assets:
-    total += a["size"]
-    print("  %12d  %s" % (a["size"], a["name"]))
-print("  %12d  %s asset(s)" % (total, len(assets)))
-PY
+forge inventory "$WORK/release.json" || fail "inventory failed"
 ok "reported $M_COUNT asset(s)"
 
 if [ "${WARNINGS:-0}" -gt 0 ]; then

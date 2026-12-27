@@ -2,21 +2,21 @@
 
 Status: Linux/CachyOS is the active Phase 1 target. Windows/PowerShell smoke evidence is retained as historical/non-target unless Windows support is explicitly requested.
 
-`scripts/phase1_smoke_ladder.py` is a non-destructive Linux/CachyOS gate runner for the root Tallow workspace. It continues after failures, writes a machine-readable report, and exits non-zero when any required Phase 1 rung fails.
+`tools/forge/src/smoke_ladder.rs` is a non-destructive Linux/CachyOS gate runner for the root Tallow workspace. It continues after failures, writes a machine-readable report, and exits non-zero when any required Phase 1 rung fails.
 
 ## Usage
 
 Normal local run from the workspace root:
 
 ```bash
-python3 scripts/phase1_smoke_ladder.py
+cargo forge phase1-smoke
 ```
 
 Fresh-shell gate run used for Phase 1 evidence:
 
 ```bash
 env -i HOME="$HOME" USER="$USER" PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/bin" SHELL="/bin/bash" TERM="${TERM:-dumb}" \
-  bash --noprofile --norc -lc 'cd ~/Nixe && python3 scripts/phase1_smoke_ladder.py'
+  bash --noprofile --norc -lc 'cd ~/Nixe && cargo forge phase1-smoke'
 ```
 
 The script defaults to:
@@ -29,10 +29,10 @@ report path: artifacts/phase1/phase1_smoke_ladder_report.json
 Options:
 
 ```bash
-python3 scripts/phase1_smoke_ladder.py --tallow-binary ./target/debug/tallow
-python3 scripts/phase1_smoke_ladder.py --report-path artifacts/phase1/custom_report.json
-python3 scripts/phase1_smoke_ladder.py --skip-build
-python3 scripts/phase1_smoke_ladder.py --skip-targeted-tests
+cargo forge phase1-smoke --tallow-binary ./target/debug/tallow
+cargo forge phase1-smoke --report-path artifacts/phase1/custom_report.json
+cargo forge phase1-smoke --skip-build
+cargo forge phase1-smoke --skip-targeted-tests
 ```
 
 ## Required ladder rungs

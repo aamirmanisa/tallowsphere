@@ -6,31 +6,33 @@ result into a gate that fails on a regression.
 
 | File | What |
 |---|---|
-| `run_compiler_parser.py` | The harness (U-C02): warm-up + repeated iterations, records the six fields a publishable row needs (binary sha, corpus sha, kernel, CPU, load average, peak RSS) plus the build profile. |
-| `corpus/` | **The pinned corpus** — the frozen programs the regression gate measures, plus `manifest.json` (per-file + aggregate sha256). Re-pin deliberately with `scripts/pin_perf_corpus.py`. |
+| `cargo forge perf compiler` | The harness (U-C02): warm-up + repeated iterations, records the six fields a publishable row needs (binary sha, corpus sha, kernel, CPU, load average, peak RSS) plus the build profile. |
+| `corpus/` | **The pinned corpus** — the frozen programs the regression gate measures, plus `manifest.json` (per-file + aggregate sha256). Re-pin deliberately with `cargo forge perf pin`. |
 | `targets/v1-targets.json` | **Targets as ranges with a rationale** (U-C03). Not a single value. |
 | `baseline/` | Measured baselines, one per (arch, build profile). The gate selects the capture matching the machine it is running on. |
 | `out/` | Transient run output (git-ignored). |
 
-The gate itself lives at `scripts/no_regression_gate.py` (U-C01) and is wired into CI (U-C08).
+The gate itself lives at `cargo forge perf-gate` (U-C01) and is wired into CI (U-C08).
 
 ## Run it
 
 ```bash
 # measure the pinned corpus (needs a tallow binary; builds one or point --tallow at one)
-python3 benchmarks/run_compiler_parser.py --tallow target/release/tallow \
+cargo forge perf compiler --tallow target/release/tallow \
     --corpus-manifest benchmarks/corpus/manifest.json --out benchmarks/out/current.json
 
 # gate: regression vs the baseline matching this (arch, profile), and inside the ranges
-python3 scripts/no_regression_gate.py --baseline benchmarks/baseline \
+cargo forge perf-gate --baseline benchmarks/baseline \
     --corpus-manifest benchmarks/corpus/manifest.json \
     --current benchmarks/out/current.json
-python3 scripts/no_regression_gate.py --targets benchmarks/targets/v1-targets.json \
+cargo forge perf-gate --targets benchmarks/targets/v1-targets.json \
     --current benchmarks/out/current.json
 
 # the gate's own gate: prove it fails on a seeded regression
-python3 scripts/no_regression_gate.py --self-test
+cargo forge perf-gate --self-test
 ```
+
+Measure the release and max profiles with `cargo forge perf profile-ab`. This builds both profiles and saves the measurements and binary sizes. On Linux, GNU time is required for peak RSS measurements; missing RSS is explicitly recorded.
 
 ## Corpus — pinned, and why
 
@@ -59,8 +61,8 @@ Editing `examples/` no longer moves the measurement identity. Re-pinning is one
 deliberate, reviewable commit:
 
 ```bash
-python3 scripts/pin_perf_corpus.py        # re-copy examples/*.tl and rewrite the manifest
-python3 scripts/pin_perf_corpus.py --check
+cargo forge perf pin        # re-copy examples/*.tl and rewrite the manifest
+cargo forge perf pin --check
 ```
 
 Because the pin then no longer tracks `examples/`, CI measures the live tree as a
