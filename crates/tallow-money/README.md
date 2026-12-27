@@ -5,7 +5,7 @@ half-even (banker's rounding), including on negative ties.
 
 It backs `decimal.decimal_div` and `decimal.decimal_round` in the Tallow
 standard library. The code comes from
-[tallow-ledger](https://github.com/aamirmanisa/tallow-ledger), and
+[tallow-ledger](https://github.com/aamirmanisa/tallowsphere/tree/main/crates/tallow-ledger), and
 `tests/vectors.tsv` holds the decimal vectors from its parity suite.
 
 ```rust

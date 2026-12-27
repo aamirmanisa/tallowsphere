@@ -437,6 +437,15 @@ codegen-units = 1     # Single unit for max speed binary
 lto = "fat"           # Full LTO for smallest/fastest binary
 incremental = false
 
+# Size-optimized build of the standalone `tallow-ledger` binary:
+#   cargo build --profile ledger -p tallow-ledger
+[profile.ledger]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
 [workspace]
 members = [
     "crates/tallow-crypto",
@@ -454,6 +463,7 @@ members = [
     "crates/tallow-abi",
     "crates/tallow-bindgen",
     "crates/tallow-money",
+    "crates/tallow-ledger",
     "crates/tallow-rt-core",
 ]
 # `fuzz/` is a detached crate: cargo-fuzz builds it with nightly and a

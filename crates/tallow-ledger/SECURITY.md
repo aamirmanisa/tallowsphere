@@ -8,7 +8,7 @@
 
 ## Reporting a Vulnerability
 
-Please report suspected security vulnerabilities privately via GitHub Security Advisories on [`aamirmanisa/tallow-ledger`](https://github.com/aamirmanisa/tallow-ledger/security/advisories/new). Do **not** post real financial records, receipts, account numbers, or reproducible exploit details in public issues.
+Please report suspected security vulnerabilities privately via GitHub Security Advisories on [`aamirmanisa/tallowsphere`](https://github.com/aamirmanisa/tallowsphere/security/advisories/new). Do **not** post real financial records, receipts, account numbers, or reproducible exploit details in public issues.
 
 We aim to acknowledge reports within 72 hours and coordinate a fix before public disclosure.
 

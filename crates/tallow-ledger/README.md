@@ -23,12 +23,12 @@
 </p>
 
 <p>
-  <a href="https://github.com/aamirmanisa/tallow-ledger/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-E39B3E?style=flat-square&labelColor=171513" alt="Release v0.2.0"></a>
+  <a href="https://github.com/aamirmanisa/tallowsphere/releases"><img src="https://img.shields.io/badge/version-v0.2.1-E39B3E?style=flat-square&labelColor=171513" alt="Version v0.2.1"></a>
   <img src="https://img.shields.io/badge/binary-1.36%20MiB-E39B3E?style=flat-square&labelColor=171513" alt="1.36 MiB stripped binary">
   <img src="https://img.shields.io/badge/pq--vault-1.49%20MiB-2F7A53?style=flat-square&labelColor=171513" alt="1.49 MiB with pq-vault">
   <img src="https://img.shields.io/badge/hledger-2.0%20compatible-6E675D?style=flat-square&labelColor=171513" alt="hledger 2.0 compatible">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6E675D?style=flat-square&labelColor=171513" alt="MIT License"></a>
-  <a href="https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml"><img src="https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/aamirmanisa/tallowsphere/actions/workflows/tallow-ledger.yml"><img src="https://github.com/aamirmanisa/tallowsphere/actions/workflows/tallow-ledger.yml/badge.svg" alt="CI status"></a>
 </p>
 
 </div>
@@ -117,15 +117,15 @@ my-finances/
 
 ### 1. Install or Build from Source
 
-Release builds for `linux-x86_64`, `linux-aarch64`, `macos-aarch64`, and `macos-x86_64` are produced on `v*` tags by [`.github/workflows/release.yml`](.github/workflows/release.yml) with `.sha256` checksums, embedded `cargo-auditable` SBOM metadata, keyless Sigstore `.sigstore.json` bundles, and GitHub SLSA v1.2 build provenance attestations.
+Release builds for `linux-x86_64`, `linux-aarch64`, `macos-aarch64`, and `macos-x86_64` are produced on `tallow-ledger-v*` tags by [`.github/workflows/tallow-ledger-release.yml`](../../.github/workflows/tallow-ledger-release.yml) with `.sha256` checksums, embedded `cargo-auditable` SBOM metadata, keyless Sigstore `.sigstore.json` bundles, and GitHub SLSA v1.2 build provenance attestations.
 
 Build from source (**Rust 1.88+**, edition 2024):
 
 ```console
-$ git clone https://github.com/aamirmanisa/tallow-ledger.git && cd tallow-ledger
-$ cargo build --release --locked                        # 1.36 MiB default binary
-$ cargo build --release --locked --features pq-vault    # 1.49 MiB with opt-in encryption
-$ ./target/release/tallow-ledger --version
+$ git clone https://github.com/aamirmanisa/tallowsphere.git && cd tallowsphere
+$ cargo build --profile ledger --locked -p tallow-ledger                        # 1.36 MiB default binary
+$ cargo build --profile ledger --locked -p tallow-ledger --features pq-vault    # 1.49 MiB with opt-in encryption
+$ ./target/ledger/tallow-ledger --version
 ```
 
 ### 2. Try the Synthetic Demo Vault (`examples/demo-vault/`)
@@ -133,8 +133,9 @@ $ ./target/release/tallow-ledger --version
 `examples/demo-vault/` contains completely fake accounts, transactions (including FX cost notation, refunds, and recurring tags), monthly rollover budgets, virtual savings goals, merchant rules, a linked HTML receipt (`schema.org/Order` JSON-LD), a quarantined incomplete stub, and sample inbox files:
 
 ```bash
-BIN=./target/release/tallow-ledger
-V=examples/demo-vault
+# Run from the tallowsphere root
+BIN=./target/ledger/tallow-ledger
+V=crates/tallow-ledger/examples/demo-vault
 
 "$BIN" check --vault "$V"
 "$BIN" bal --vault "$V"
@@ -244,7 +245,7 @@ Point compatible coding agents at [`skills/tallow-ledger/SKILL.md`](skills/tallo
 To keep the default binary minimal (`1.36 MiB`), cryptographic vault primitives live behind an **opt-in** pure-Rust feature flag (zero C/OpenSSL dependencies):
 
 ```bash
-cargo build --release --locked --features pq-vault
+cargo build --profile ledger --locked -p tallow-ledger --features pq-vault
 
 # Passphrase is read strictly from TALLOW_LEDGER_PASSPHRASE (never argv)
 TALLOW_LEDGER_PASSPHRASE="correct horse battery staple" \
@@ -287,9 +288,9 @@ Measured directly on `linux-x86_64` (4× Intel Xeon @ 2.30 GHz) with `opt-level 
 Reproduce locally:
 
 ```bash
-cargo build --release --locked
-stat -c%s target/release/tallow-ledger
-cargo test --release --locked --test perf_tests -- --nocapture
+cargo build --profile ledger --locked -p tallow-ledger
+stat -c%s target/ledger/tallow-ledger
+cargo test --profile ledger --locked -p tallow-ledger --test perf_tests -- --nocapture
 ```
 
 ---

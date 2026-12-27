@@ -6,7 +6,7 @@ pub mod extract;
 pub mod journal;
 pub mod link;
 pub mod mcp;
-pub mod money;
+pub use tallow_money as money;
 #[cfg(feature = "pq-vault")]
 pub mod pq_vault;
 pub mod rules;

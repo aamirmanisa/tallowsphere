@@ -4,6 +4,13 @@ All notable changes to `tallow-ledger` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - Unreleased
+
+### Changed
+
+- **Moved into the [tallowsphere](https://github.com/aamirmanisa/tallowsphere) workspace** as `crates/tallow-ledger`, with its git history. It is still a separate binary and is not linked into `tallow`. Releases now use `tallow-ledger-v*` tags.
+- **Money and date code now comes from the shared `tallow-money` crate.** `tallow_ledger::money` re-exports it, so existing paths keep working.
+
 ## [0.2.0] - 2026-12-27
 
 Performance push, zero-dependency read-only MCP server, agent skill & AI disclosure, and opt-in `pq-vault` cryptographic envelope crate feature.
@@ -24,7 +31,7 @@ Performance push, zero-dependency read-only MCP server, agent skill & AI disclos
 
 - Fixed paycheck variation modulo inside `if i % 20 == 0` in `tests/perf_tests.rs`.
 
-## [0.1.0] - 2026-12-27
+## 0.1.0 - 2026-12-27
 
 Initial public release of `tallow-ledger` — an ultra-light, offline-only double-entry ledger, SHA-256 content-addressed receipt vault, and 6-tab `ratatui` TUI compatible with `hledger 2.0`.
 
@@ -43,4 +50,3 @@ Initial public release of `tallow-ledger` — an ultra-light, offline-only doubl
 - **Demo vault, benchmarks & release workflow**: Synthetic `examples/demo-vault/`, 10,000-transaction performance test (`tests/perf_tests.rs`), `CONTRIBUTING.md`, and cross-platform `.github/workflows/release.yml` (`cargo-auditable` SBOM, `.sha256`, keyless Sigstore signing, SLSA v1.2 provenance attestations).
 - **CI & supply-chain policy**: GitHub Actions (`fmt`, `clippy -D warnings`, `cargo test --locked`, `cargo-deny`, `cargo-audit`, `< 8 MB` size gate, 3-way Tallow parity, and schema validation) with SHA-pinned actions.
 
-[0.1.0]: https://github.com/aamirmanisa/tallow-ledger/releases/tag/v0.1.0

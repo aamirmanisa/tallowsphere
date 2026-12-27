@@ -1,10 +1,24 @@
-name: CI
+name: Tallow Ledger
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'crates/tallow-ledger/**'
+      - 'crates/tallow-money/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/tallow-ledger.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'crates/tallow-ledger/**'
+      - 'crates/tallow-money/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/tallow-ledger.yml'
 
 permissions:
   contents: read
@@ -28,35 +42,20 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Install components for the pinned toolchain
+        run: rustup component add rustfmt clippy
+
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt -p tallow-ledger -p tallow-money --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked -p tallow-ledger -p tallow-money --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --locked -p tallow-ledger -p tallow-money
 
-  security:
-    name: Dependency & License Audit
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check
-
-      - name: Run cargo-audit
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run pq-vault tests
+        run: cargo test --locked -p tallow-ledger --features pq-vault --test pq_vault_tests
 
   size:
     name: Release Build Size Gate (< 8 MB)
@@ -72,11 +71,11 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build stripped release binary
-        run: cargo build --release --locked
+        run: cargo build --profile ledger --locked -p tallow-ledger
 
       - name: Verify smoke run and binary size budget
         run: |
-          BIN="target/release/tallow-ledger"
+          BIN="target/ledger/tallow-ledger"
           "$BIN" --version
           SIZE_BYTES=$(stat -c%s "$BIN")
           MAX_BYTES=8388608
@@ -100,13 +99,14 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends libbz2-dev
-          bash .agents/setup.sh
+          bash crates/tallow-ledger/scripts/install-tallow.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Build tallow-core native binary and run 3-way parity
         run: |
           set -euo pipefail
-          cargo build --locked
+          cargo build --locked -p tallow-ledger
+          cd crates/tallow-ledger
           tallow build tallow-core/core.tl
           test -x tallow-core/core
 
@@ -118,7 +118,7 @@ jobs:
           tallow run --interpret tallow-core/core.tl -- --batch < "$TMP_DIR/inputs.tsv" > "$TMP_DIR/interp.txt"
           tallow run --require-native tallow-core/core.tl -- --batch < "$TMP_DIR/inputs.tsv" > "$TMP_DIR/native.txt"
           ./tallow-core/core --batch < "$TMP_DIR/inputs.tsv" > "$TMP_DIR/built.txt"
-          ./target/debug/tallow-ledger --core-selftest tallow-core/vectors.tsv > "$TMP_DIR/rust.txt"
+          ../../target/debug/tallow-ledger --core-selftest tallow-core/vectors.tsv > "$TMP_DIR/rust.txt"
 
           diff -u "$TMP_DIR/expected.txt" "$TMP_DIR/rust.txt"
           diff -u "$TMP_DIR/rust.txt" "$TMP_DIR/interp.txt"
@@ -127,4 +127,4 @@ jobs:
           echo "3-way parity (+ built binary) PASSED: $(wc -l < "$TMP_DIR/expected.txt") vectors"
 
       - name: Validate receipt extraction schema
-        run: tallow schema check schemas/receipt-generic.extraction.schema.json
+        run: tallow schema check crates/tallow-ledger/schemas/receipt-generic.extraction.schema.json

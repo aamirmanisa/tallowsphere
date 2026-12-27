@@ -205,13 +205,14 @@ Three reusable building blocks are published directly on crates.io:
 | [`tallow-rt-core`](https://crates.io/crates/tallow-rt-core) | **`0.1.1`** | Minimal pure-`std`/`libc` runtime staticlib (**22 MB** vs 528 MB `libtallow.a`) |
 
 <details>
-<summary><strong>All 16 workspace crates & repository map</strong></summary>
+<summary><strong>All 17 workspace crates & repository map</strong></summary>
 
 | Crate | What it is |
 |---|---|
 | `tallow-abi` | Stable C ABI contract ([README](crates/tallow-abi/README.md)) |
 | `tallow-bindgen` | C/Rust binding generator ([README](crates/tallow-bindgen/README.md)) |
 | `tallow-money` | Exact half-even decimal arithmetic, amounts and dates ([README](crates/tallow-money/README.md)) |
+| `tallow-ledger` | Offline double-entry ledger, receipt vault and TUI; its own binary, not linked into `tallow` ([README](crates/tallow-ledger/README.md)) |
 | `tallow-rt-core` | Minimal pure-`libc` runtime archive ([README](crates/tallow-rt-core/README.md)) |
 | `tallow-crypto` | PQC, symmetric, hashing, PAKE, ratchets — `TCS-1` suite ([README](crates/tallow-crypto/README.md)) |
 | `tallow-net` | QUIC, TCP+TLS, mDNS, NAT traversal, relay, SOCKS client ([README](crates/tallow-net/README.md)) |
@@ -228,7 +229,7 @@ Three reusable building blocks are published directly on crates.io:
 
 ```text
 src/            compiler, interpreter, stdlib, browser runtime, CLI
-crates/         16 workspace crates (3 published on crates.io)
+crates/         17 workspace crates (3 published on crates.io)
 stdlib/         declared standard-library surface (.tl)
 schemas/        extraction contracts (including product-listing example)
 conformance/    corpus enforced on both execution planes

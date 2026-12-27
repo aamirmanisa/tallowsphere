@@ -10,12 +10,12 @@ Thank you for helping improve `tallow-ledger`! Contributions — bug fixes, pars
 - Optional: **`tallow 1.8.0`** (only needed to run the `tallow-core` dual-plane oracle parity test and `tallow schema check`)
 
 ```bash
-git clone https://github.com/aamirmanisa/tallow-ledger.git
-cd tallow-ledger
+git clone https://github.com/aamirmanisa/tallowsphere.git
+cd tallowsphere/crates/tallow-ledger
 
 # Optional: install pinned tallow 1.8.0 (Linux)
 # sudo apt-get install -y --no-install-recommends libbz2-dev
-# bash .agents/setup.sh
+# bash scripts/install-tallow.sh
 ```
 
 ## Core Invariants
@@ -35,13 +35,13 @@ Please keep these invariants intact in every pull request:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
-cargo build --release --locked
+cargo build --profile ledger --locked -p tallow-ledger
 ```
 
 Check the stripped release binary size and the 10k-transaction benchmark:
 
 ```bash
-stat -c%s target/release/tallow-ledger   # must be < 8388608 bytes
+stat -c%s ../../target/ledger/tallow-ledger   # must be < 8388608 bytes
 cargo test --release --locked --test perf_tests -- --nocapture
 ```
 
