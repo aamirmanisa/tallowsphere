@@ -55,6 +55,8 @@ err:unbalanced:USD:-0.05	check-balance	2	USD=10.00	USD=-10.05
 ok	check-balance	2	EUR=5.00	USD=10.00	EUR=-5.00	USD=-10.00
 err:unbalanced:EUR:0.50	check-balance	2	USD=10.00	EUR=1.00	USD=-10.00	EUR=-0.50
 ok	check-balance	2	12.34	-5.00	-7.34
+err:invalid_args	check-balance	2
+err:invalid_args	check-balance	2	USD=A=10.00
 
 # --- Vendor normalization ---
 trader joe s 123	norm-vendor	TRADER JOE'S #123

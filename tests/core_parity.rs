@@ -2,7 +2,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use tallow_ledger::core_verify::{BalanceCheckItem, run_selftest, verify_balances_via_core};
+use tallow_ledger::core_verify::{
+    BalanceCheckItem, CoreError, eval_vector_line, run_selftest, verify_balances_via_core,
+};
 
 const VECTORS_PATH: &str = "tallow-core/vectors.tsv";
 const CORE_TL_PATH: &str = "tallow-core/core.tl";
@@ -197,4 +199,107 @@ fn verify_balances_via_compiled_core_binary() {
         err.to_string().contains("err:unbalanced:USD:0.01"),
         "unexpected error: {err}"
     );
+
+    let extra_arg = Command::new(core_bin)
+        .args(["--batch", "tallow-core/vectors.tsv"])
+        .output()
+        .expect("run core --batch extra-arg");
+    assert!(
+        !extra_arg.status.success(),
+        "core --batch with extra arg must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&extra_arg.stdout).contains("err:batch_rejects_extra_args"),
+        "unexpected stdout: {}",
+        String::from_utf8_lossy(&extra_arg.stdout)
+    );
+}
+
+#[test]
+fn check_balance_malformed_input_parity() {
+    assert_eq!(
+        eval_vector_line("check-balance").unwrap(),
+        "err:invalid_args"
+    );
+    assert_eq!(
+        eval_vector_line("check-balance\t2").unwrap(),
+        "err:invalid_args"
+    );
+    assert_eq!(
+        eval_vector_line("check-balance\t2\tUSD=A=10.00").unwrap(),
+        "err:invalid_args"
+    );
+}
+
+#[test]
+fn verify_balances_rejects_empty_and_forbidden_delimiters() {
+    let dummy = Path::new("nonexistent-core-bin");
+
+    let empty = [BalanceCheckItem {
+        scale: 2,
+        postings: vec![],
+    }];
+    assert!(matches!(
+        verify_balances_via_core(dummy, &empty),
+        Err(CoreError::InvalidVector { .. })
+    ));
+
+    for bad_comm in ["US\tD", "US\nD", "US\rD", "US=D"] {
+        let items = [BalanceCheckItem {
+            scale: 2,
+            postings: vec![(bad_comm.to_owned(), "1.00".to_owned())],
+        }];
+        assert!(
+            matches!(
+                verify_balances_via_core(dummy, &items),
+                Err(CoreError::InvalidVector { .. })
+            ),
+            "expected InvalidVector for commodity {bad_comm:?}"
+        );
+    }
+
+    for bad_amt in ["1\t00", "1\n00", "1\r00"] {
+        let items = [BalanceCheckItem {
+            scale: 2,
+            postings: vec![("USD".to_owned(), bad_amt.to_owned())],
+        }];
+        assert!(
+            matches!(
+                verify_balances_via_core(dummy, &items),
+                Err(CoreError::InvalidVector { .. })
+            ),
+            "expected InvalidVector for amount {bad_amt:?}"
+        );
+    }
+}
+
+#[test]
+fn core_batch_rejects_extra_args_on_both_planes() {
+    let Some(tallow) = find_tallow_bin() else {
+        eprintln!("skipping --batch extra-arg test: tallow binary not found");
+        return;
+    };
+
+    for mode in ["--interpret", "--require-native"] {
+        let out = Command::new(&tallow)
+            .args([
+                "run",
+                mode,
+                CORE_TL_PATH,
+                "--",
+                "--batch",
+                "tallow-core/vectors.tsv",
+            ])
+            .output()
+            .expect("spawn tallow");
+        assert!(
+            !out.status.success(),
+            "tallow {mode} --batch extra-arg must exit non-zero"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("err:batch_rejects_extra_args"),
+            "tallow {mode} unexpected stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }

@@ -6,9 +6,11 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -82,7 +84,15 @@ pub enum CoreError {
         /// Number of non-empty lines returned.
         got: usize,
     },
+    /// The external `tallow-core` binary exceeded the execution deadline and was killed.
+    #[error("tallow-core timed out after {secs}s")]
+    Timeout {
+        /// Configured deadline in seconds.
+        secs: u64,
+    },
 }
+
+const CORE_VERIFY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Evaluates a single TSV command line (`<op>\t<arg1>[\t...]`, with no expected-output
 /// column) using the Rust core (`Dec128` and `crate::link`).
@@ -169,16 +179,19 @@ pub fn eval_vector_line(line: &str) -> Result<String, CoreError> {
         }
         "check-balance" => {
             let Some((scale_s, postings)) = args.split_first() else {
-                return Err(invalid(
-                    "check-balance expects <scale> and at least one posting".to_owned(),
-                ));
+                return Ok("err:invalid_args".to_owned());
             };
+            if postings.is_empty() {
+                return Ok("err:invalid_args".to_owned());
+            }
             let min_scale = parse_scale(scale_s, 0)?;
             let mut totals: BTreeMap<String, Dec128> = BTreeMap::new();
             for item in postings {
-                let (commodity, amt_s) = match item.split_once('=') {
-                    Some((c, a)) => (c.trim(), a.trim()),
-                    None => ("", item.trim()),
+                let kv: Vec<&str> = item.split('=').collect();
+                let (commodity, amt_s) = match kv.as_slice() {
+                    [amt] => ("", amt.trim()),
+                    [comm, amt] => (comm.trim(), amt.trim()),
+                    _ => return Ok("err:invalid_args".to_owned()),
                 };
                 let amt = Dec128::parse(amt_s)?;
                 let entry = totals.entry(commodity.to_owned()).or_insert(Dec128 {
@@ -283,18 +296,35 @@ pub fn verify_balances_via_core(
     }
 
     let mut payload = String::new();
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
+        let line_no = idx + 1;
+        if item.postings.is_empty() {
+            return Err(CoreError::InvalidVector {
+                line: line_no,
+                reason: "check-balance item has empty postings".to_owned(),
+            });
+        }
         payload.push_str("check-balance\t");
         payload.push_str(&item.scale.to_string());
         for (commodity, amount) in &item.postings {
-            let safe_comm = commodity.replace(['\t', '\n', '\r'], " ");
-            let safe_amt = amount.replace(['\t', '\n', '\r'], " ");
+            if commodity.contains(['\t', '\n', '\r', '=']) {
+                return Err(CoreError::InvalidVector {
+                    line: line_no,
+                    reason: format!("commodity `{commodity}` contains forbidden delimiter"),
+                });
+            }
+            if amount.contains(['\t', '\n', '\r']) {
+                return Err(CoreError::InvalidVector {
+                    line: line_no,
+                    reason: format!("amount `{amount}` contains forbidden delimiter"),
+                });
+            }
             payload.push('\t');
-            if !safe_comm.is_empty() {
-                payload.push_str(&safe_comm);
+            if !commodity.is_empty() {
+                payload.push_str(commodity);
                 payload.push('=');
             }
-            payload.push_str(&safe_amt);
+            payload.push_str(amount);
         }
         payload.push('\n');
     }
@@ -307,24 +337,93 @@ pub fn verify_balances_via_core(
         .spawn()
         .map_err(|e| CoreError::Io(format!("spawn {}: {e}", core_bin.display())))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(payload.as_bytes())
-            .map_err(|e| CoreError::Io(format!("write stdin: {e}")))?;
-    }
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| CoreError::Io("failed to capture child stdin".to_owned()))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| CoreError::Io("failed to capture child stdout".to_owned()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| CoreError::Io("failed to capture child stderr".to_owned()))?;
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| CoreError::Io(format!("wait {}: {e}", core_bin.display())))?;
+    let payload_bytes = payload.into_bytes();
+    let (status, stdout_res, stderr_res, write_err, timed_out) = thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let res = stdin.write_all(&payload_bytes);
+            drop(stdin);
+            match res {
+                Ok(()) => None,
+                Err(e) if e.kind() == ErrorKind::BrokenPipe => None,
+                Err(e) => Some(e),
+            }
+        });
+        let stdout_reader = scope.spawn(move || {
+            let mut buf = Vec::new();
+            stdout.read_to_end(&mut buf).map(|_| buf)
+        });
+        let stderr_reader = scope.spawn(move || {
+            let mut buf = Vec::new();
+            stderr.read_to_end(&mut buf).map(|_| buf)
+        });
 
-    if !output.status.success() {
-        return Err(CoreError::SubprocessFailed {
-            status: output.status.to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        let deadline = Instant::now() + CORE_VERIFY_TIMEOUT;
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        break child.wait();
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(e);
+                }
+            }
+        };
+
+        let write_err = writer.join().ok().flatten();
+        let stdout_res = stdout_reader
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("stdout reader panicked")));
+        let stderr_res = stderr_reader
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("stderr reader panicked")));
+
+        (status, stdout_res, stderr_res, write_err, timed_out)
+    });
+
+    if timed_out {
+        return Err(CoreError::Timeout {
+            secs: CORE_VERIFY_TIMEOUT.as_secs(),
         });
     }
 
-    let stdout = String::from_utf8(output.stdout)
+    let status = status.map_err(|e| CoreError::Io(format!("wait {}: {e}", core_bin.display())))?;
+    let stderr_bytes = stderr_res.map_err(|e| CoreError::Io(format!("read stderr: {e}")))?;
+
+    if !status.success() {
+        return Err(CoreError::SubprocessFailed {
+            status: status.to_string(),
+            stderr: String::from_utf8_lossy(&stderr_bytes).trim().to_owned(),
+        });
+    }
+
+    if let Some(err) = write_err {
+        return Err(CoreError::Io(format!("write stdin: {err}")));
+    }
+
+    let stdout_bytes = stdout_res.map_err(|e| CoreError::Io(format!("read stdout: {e}")))?;
+    let stdout = String::from_utf8(stdout_bytes)
         .map_err(|e| CoreError::Io(format!("non-UTF-8 stdout: {e}")))?;
     let lines: Vec<&str> = stdout.lines().collect();
     if lines.len() != items.len() {

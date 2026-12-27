@@ -499,9 +499,11 @@ fn eval_check_balance(fields: []String) -> String {
         let kv = item.split("=")
         var comm = ""
         var amt = item.trim()
-        if kv.len() >= 2 {
+        if kv.len() == 2 {
             comm = kv[0].trim()
             amt = kv[1].trim()
+        } else if kv.len() > 2 {
+            return "err:invalid_args"
         }
         var found: i64 = -1
         var j: i64 = 0
@@ -967,8 +969,11 @@ fn main() {
         return
     }
     if args[0] == "--batch" {
-        let src = if args.len() >= 2 { args[1] } else { "/dev/stdin" }
-        let lines = fs.read_lines(src)
+        if args.len() != 1 {
+            print("err:batch_rejects_extra_args")
+            exit(2)
+        }
+        let lines = fs.read_lines("/dev/stdin")
         for line in lines {
             if line != "" && !line.starts_with("#") {
                 print(eval_fields(line.split("\t")))
