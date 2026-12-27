@@ -12,7 +12,7 @@ use tallow_ledger::journal::{
     Posting, Tag, Transaction, TxnStatus, VirtualKind, append_transaction_atomic,
 };
 use tallow_ledger::money::{Amount, Date, Dec128};
-use tallow_ledger::tui::{App, Modal, Tab, ThemeKind};
+use tallow_ledger::tui::{App, BudgetsFocus, Modal, Tab, ThemeKind};
 use tallow_ledger::vault::{DocStatus, Vault};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -656,5 +656,211 @@ fn test_ingest_inbox_and_integrity_check_keys() {
     assert!(
         screen.contains("OK") || screen.contains("ok"),
         "expected integrity OK status on dashboard:\n{screen}"
+    );
+}
+
+#[test]
+fn test_inbox_ingest_skips_symlinks_and_subdirs() {
+    let dir = TempDir::new("inbox_symlinks");
+    let vault = Vault::init(&dir.path).expect("init vault");
+
+    let inbox = vault.root.join("inbox");
+    let regular = inbox.join("real_receipt.txt");
+    fs::write(&regular, "Real Shop\n2026-06-01\nTOTAL: $11.00\n").expect("write real receipt");
+
+    let subdir = inbox.join("nested_dir");
+    fs::create_dir_all(&subdir).expect("create subdir");
+    fs::write(
+        subdir.join("inside.txt"),
+        "Hidden Shop\n2026-06-01\nTOTAL: $99.00\n",
+    )
+    .expect("write nested file");
+
+    #[cfg(unix)]
+    {
+        let secret = dir.path.join("outside_secret.txt");
+        fs::write(&secret, "Secret Vendor\n2026-06-01\nTOTAL: $500.00\n")
+            .expect("write outside secret");
+        std::os::unix::fs::symlink(&secret, inbox.join("evil_link.txt"))
+            .expect("create symlink in inbox");
+    }
+
+    let mut app = App::new(vault.clone());
+    assert_eq!(
+        app.inbox_files.len(),
+        1,
+        "only the real regular file should be listed in inbox_files"
+    );
+
+    app.handle_key(key_char('i'));
+    let docs = vault.list_docs().expect("list docs");
+    assert_eq!(
+        docs.len(),
+        1,
+        "symlinks and subdirectories must be skipped by inbox ingest"
+    );
+    assert_eq!(docs[0].orig_name, "real_receipt.txt");
+}
+
+#[test]
+fn test_modal_typing_q_and_t_does_not_quit_or_cycle_theme() {
+    let dir = TempDir::new("modal_qt");
+    let vault = Vault::init(&dir.path).expect("init vault");
+    let mut app = App::new(vault);
+
+    assert_eq!(app.theme_kind(), ThemeKind::Dark);
+    assert!(!app.should_quit());
+
+    // Search modal accepts 'q' and 't' as literal characters
+    app.handle_key(key_char('/'));
+    type_text(&mut app, "qt");
+    assert!(!app.should_quit());
+    assert_eq!(app.theme_kind(), ThemeKind::Dark);
+    assert_eq!(app.search_query(), "qt");
+    app.handle_key(key(KeyCode::Esc));
+
+    // AddTxn modal accepts 'q' and 't' in description field
+    app.handle_key(key_char('a'));
+    app.handle_key(key(KeyCode::Tab)); // move to desc
+    type_text(&mut app, "quote");
+    assert!(!app.should_quit());
+    assert_eq!(app.theme_kind(), ThemeKind::Dark);
+    match app.modal() {
+        Some(Modal::AddTxn(form)) => assert_eq!(form.description, "quote"),
+        other => panic!("expected Modal::AddTxn, got {other:?}"),
+    }
+    app.handle_key(key(KeyCode::Esc));
+    assert!(!app.should_quit());
+}
+
+#[test]
+fn test_link_modal_and_budgets_recurring_scrolling_and_focus() {
+    let dir = TempDir::new("scrolling_focus");
+    let vault = Vault::init(&dir.path).expect("init vault");
+    let ledger = vault.root.join("ledger.journal");
+
+    // Seed 10 transactions so Link modal overflows its 7-row window
+    for i in 0..10 {
+        append_transaction_atomic(
+            &ledger,
+            &make_balanced_txn(
+                &format!("tx-{i:02}"),
+                &format!("2026-05-{:02}", i + 1),
+                &format!("Vendor-{i:02}"),
+                "Expenses:Misc",
+                "Assets:Checking",
+                &format!("{}.00", i + 10),
+                "USD",
+            ),
+        )
+        .expect("append txn");
+    }
+
+    let r_path = dir.path.join("r.txt");
+    fs::write(&r_path, "Unmatched\nTOTAL 999.00 USD\n").expect("write receipt");
+    vault
+        .ingest_file(
+            &r_path,
+            extracted_receipt("Unmatched", "2026-06-01", "999.00", "USD", 9000, vec![]),
+        )
+        .expect("ingest receipt");
+
+    // Configure 2 budgets and 6 recurring templates so Recurring overflows its 4-row window
+    fs::write(
+        vault.root.join("budgets.toml"),
+        r#"
+[[budgets]]
+account = "Expenses:Food"
+monthly_limit = "300.00"
+commodity = "USD"
+
+[[budgets]]
+account = "Expenses:Misc"
+monthly_limit = "500.00"
+commodity = "USD"
+"#,
+    )
+    .expect("write budgets.toml");
+
+    let mut rec_toml = String::new();
+    for i in 0..6 {
+        rec_toml.push_str(&format!(
+            r#"
+[[recurring]]
+id = "sub-{i:02}"
+description = "Subscription {i:02}"
+debit_account = "Expenses:Misc"
+credit_account = "Assets:Checking"
+amount = "{}.00"
+commodity = "USD"
+day_of_month = 1
+start_month = "2026-12"
+"#,
+            i + 5
+        ));
+    }
+    fs::write(vault.root.join("recurring.toml"), rec_toml).expect("write recurring.toml");
+
+    let mut app = App::new(vault);
+    app.today = Date::parse("2026-12-15").expect("parse today");
+    app.reload().expect("reload with fixed today");
+
+    // 1. Link modal sliding window past row 7 (index 9)
+    app.handle_key(key_char('3')); // Inbox
+    app.handle_key(key_char('l')); // Open Link modal
+    let last_label = match app.modal() {
+        Some(Modal::Link(form)) => {
+            assert_eq!(form.candidates.len(), 10);
+            form.candidates[9].label.clone()
+        }
+        other => panic!("expected Modal::Link, got {other:?}"),
+    };
+    let last_vendor = last_label
+        .split('|')
+        .nth(1)
+        .map(str::trim)
+        .expect("vendor token");
+    for _ in 0..9 {
+        app.handle_key(key_char('j'));
+    }
+    let link_screen = render_to_string(&app, 80, 24);
+    assert!(
+        link_screen.contains(last_vendor),
+        "scrolled Link modal should keep candidate 9 ({last_vendor}) visible:\n{link_screen}"
+    );
+    app.handle_key(key(KeyCode::Esc));
+
+    // 2. Tab::Budgets Space focus toggle & independent selection + Recurring sliding window
+    app.handle_key(key_char('5')); // Budgets
+    assert_eq!(app.budgets_focus(), BudgetsFocus::Budgets);
+    app.handle_key(key_char('j')); // move Budgets selection to index 1
+    assert_eq!(app.budgets_selected(), 1);
+    assert_eq!(app.recurring_selected(), 0);
+
+    // Space switches focus to Recurring; moving down scrolls past row 4 without touching Budgets
+    app.handle_key(key_char(' '));
+    assert_eq!(app.budgets_focus(), BudgetsFocus::Recurring);
+    for _ in 0..5 {
+        app.handle_key(key_char('j'));
+    }
+    assert_eq!(app.recurring_selected(), 5);
+    assert_eq!(app.budgets_selected(), 1);
+
+    let budgets_screen = render_to_string(&app, 80, 24);
+    assert!(
+        budgets_screen.contains("sub-05:2026-12"),
+        "scrolled Recurring pane should keep item 5 visible:\n{budgets_screen}"
+    );
+    assert!(
+        budgets_screen.contains("Expenses:Misc"),
+        "Budgets breakdown should still reflect budgets_selected == 1:\n{budgets_screen}"
+    );
+
+    // Confirming posts sub-05 (the independently selected recurring item)
+    app.handle_key(key(KeyCode::Enter));
+    let journal_text = fs::read_to_string(&ledger).expect("read journal");
+    assert!(
+        journal_text.contains("recurring:sub-05:2026-12"),
+        "expected Enter to confirm sub-05:\n{journal_text}"
     );
 }

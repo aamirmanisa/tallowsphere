@@ -364,6 +364,16 @@ impl WatchStamp {
     }
 }
 
+/// Active pane focus on the `Budgets` tab (`Space` toggles between them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BudgetsFocus {
+    /// Monthly budget lines table.
+    #[default]
+    Budgets,
+    /// Pending recurring items queue.
+    Recurring,
+}
+
 /// Complete headless TUI application state.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -399,6 +409,10 @@ pub struct App {
     theme_kind: ThemeKind,
     /// Per-tab selected row index.
     selected: [usize; 6],
+    /// Independent selected row index for the pending recurring queue on `Tab::Budgets`.
+    recurring_selected: usize,
+    /// Active pane focus when `active_tab == Tab::Budgets`.
+    budgets_focus: BudgetsFocus,
     /// Live case-insensitive substring search filter.
     search_query: String,
     /// Active modal overlay, if any.
@@ -439,6 +453,8 @@ impl App {
             active_tab: Tab::Dashboard,
             theme_kind,
             selected: [0; 6],
+            recurring_selected: 0,
+            budgets_focus: BudgetsFocus::Budgets,
             search_query: String::new(),
             modal: None,
             status: StatusMessage {
@@ -499,10 +515,34 @@ impl App {
         self.load_error.as_deref()
     }
 
-    /// Returns the selected row index for the currently active tab.
+    /// Returns the selected row index for the currently active tab (or focused Budgets pane).
     #[must_use]
     pub const fn selected_index(&self) -> usize {
-        self.selected[self.active_tab.index()]
+        if matches!(self.active_tab, Tab::Budgets)
+            && matches!(self.budgets_focus, BudgetsFocus::Recurring)
+        {
+            self.recurring_selected
+        } else {
+            self.selected[self.active_tab.index()]
+        }
+    }
+
+    /// Returns which pane currently has focus on `Tab::Budgets`.
+    #[must_use]
+    pub const fn budgets_focus(&self) -> BudgetsFocus {
+        self.budgets_focus
+    }
+
+    /// Returns the selected row index of the monthly budget table on `Tab::Budgets`.
+    #[must_use]
+    pub const fn budgets_selected(&self) -> usize {
+        self.selected[Tab::Budgets.index()]
+    }
+
+    /// Returns the selected row index of the pending recurring queue on `Tab::Budgets`.
+    #[must_use]
+    pub const fn recurring_selected(&self) -> usize {
+        self.recurring_selected
     }
 
     /// Returns `true` when the application should exit the event loop.
@@ -723,10 +763,30 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
-            KeyCode::Char('g') | KeyCode::Home => self.selected[self.active_tab.index()] = 0,
+            KeyCode::Char('g') | KeyCode::Home => {
+                if self.active_tab == Tab::Budgets && self.budgets_focus == BudgetsFocus::Recurring
+                {
+                    self.recurring_selected = 0;
+                } else {
+                    self.selected[self.active_tab.index()] = 0;
+                }
+            }
             KeyCode::Char('G') | KeyCode::End => {
                 let len = self.active_list_len();
-                self.selected[self.active_tab.index()] = len.saturating_sub(1);
+                let target = len.saturating_sub(1);
+                if self.active_tab == Tab::Budgets && self.budgets_focus == BudgetsFocus::Recurring
+                {
+                    self.recurring_selected = target;
+                } else {
+                    self.selected[self.active_tab.index()] = target;
+                }
+            }
+            KeyCode::Char(' ') if self.active_tab == Tab::Budgets => {
+                self.budgets_focus = match self.budgets_focus {
+                    BudgetsFocus::Budgets => BudgetsFocus::Recurring,
+                    BudgetsFocus::Recurring => BudgetsFocus::Budgets,
+                };
+                self.clamp_active_selection();
             }
             KeyCode::Char('/') => {
                 self.modal = Some(Modal::Search {
@@ -840,7 +900,7 @@ impl App {
                 .iter()
                 .map(|doc| {
                     let (score_bp, verdict) = score_pair(doc, txn_row);
-                    let short_sha = &doc.sha256[..10.min(doc.sha256.len())];
+                    let short_sha = sha_prefix(&doc.sha256, 10);
                     let total = doc
                         .total
                         .as_ref()
@@ -933,7 +993,7 @@ impl App {
             .map(|c| c.txn_id.clone())
             .unwrap_or_default();
         let manual_mode = candidates.is_empty();
-        let short_sha = &doc.sha256[..10.min(doc.sha256.len())];
+        let short_sha = sha_prefix(&doc.sha256, 10);
         self.modal = Some(Modal::Link(LinkForm {
             origin: LinkOrigin::FromReceipt,
             sha256: doc.sha256.clone(),
@@ -1016,14 +1076,15 @@ impl App {
 
     /// Confirms the selected pending recurring item on the Budgets tab.
     pub fn confirm_selected_recurring(&mut self) {
-        let Some(item) = self
-            .pending_recurring
-            .get(self.selected[Tab::Budgets.index()])
-            .cloned()
-        else {
+        if self.pending_recurring.is_empty() {
             self.set_status(StatusKind::Info, "No pending recurring item selected.");
             return;
-        };
+        }
+        let idx = self
+            .recurring_selected
+            .min(self.pending_recurring.len().saturating_sub(1));
+        self.recurring_selected = idx;
+        let item = self.pending_recurring[idx].clone();
         let recurring_path = self.vault.root.join("recurring.toml");
         let ledger_path = self.vault.root.join("ledger.journal");
         let templates = match load_recurring_file(&recurring_path) {
@@ -1049,14 +1110,15 @@ impl App {
 
     /// Skips the selected pending recurring item on the Budgets tab.
     pub fn skip_selected_recurring(&mut self) {
-        let Some(item) = self
-            .pending_recurring
-            .get(self.selected[Tab::Budgets.index()])
-            .cloned()
-        else {
+        if self.pending_recurring.is_empty() {
             self.set_status(StatusKind::Info, "No pending recurring item selected.");
             return;
-        };
+        }
+        let idx = self
+            .recurring_selected
+            .min(self.pending_recurring.len().saturating_sub(1));
+        self.recurring_selected = idx;
+        let item = self.pending_recurring[idx].clone();
         let recurring_path = self.vault.root.join("recurring.toml");
         match skip_recurring_period(&recurring_path, &item.id, &item.period) {
             Ok(_) => {
@@ -1173,7 +1235,7 @@ impl App {
                         &form.offset_account,
                     ) {
                         Ok(_) => {
-                            let short = &form.sha256[..10.min(form.sha256.len())];
+                            let short = sha_prefix(&form.sha256, 10);
                             let _ = self.reload();
                             self.set_status(
                                 StatusKind::Ok,
@@ -1264,7 +1326,7 @@ impl App {
                     } else {
                         match self.vault.link_receipt_to_txn(&sha, &txn_id) {
                             Ok(()) => {
-                                let short = &sha[..10.min(sha.len())];
+                                let short = sha_prefix(&sha, 10);
                                 let _ = self.reload();
                                 self.set_status(
                                     StatusKind::Ok,
@@ -1389,18 +1451,26 @@ impl App {
             Tab::Register => self.filtered_txns().len(),
             Tab::Inbox => self.filtered_inbox_docs().len(),
             Tab::Vault => self.filtered_vault_docs().len(),
-            Tab::Budgets => self.budgets.len().max(self.pending_recurring.len()),
+            Tab::Budgets => match self.budgets_focus {
+                BudgetsFocus::Budgets => self.budgets.len(),
+                BudgetsFocus::Recurring => self.pending_recurring.len(),
+            },
             Tab::NetWorth => self.balances.len(),
         }
     }
 
     fn move_selection(&mut self, delta: isize) {
         let len = self.active_list_len();
+        let slot =
+            if self.active_tab == Tab::Budgets && self.budgets_focus == BudgetsFocus::Recurring {
+                &mut self.recurring_selected
+            } else {
+                &mut self.selected[self.active_tab.index()]
+            };
         if len == 0 {
-            self.selected[self.active_tab.index()] = 0;
+            *slot = 0;
             return;
         }
-        let slot = &mut self.selected[self.active_tab.index()];
         if delta > 0 {
             *slot = (*slot).saturating_add(delta as usize).min(len - 1);
         } else {
@@ -1410,7 +1480,12 @@ impl App {
 
     fn clamp_active_selection(&mut self) {
         let len = self.active_list_len();
-        let slot = &mut self.selected[self.active_tab.index()];
+        let slot =
+            if self.active_tab == Tab::Budgets && self.budgets_focus == BudgetsFocus::Recurring {
+                &mut self.recurring_selected
+            } else {
+                &mut self.selected[self.active_tab.index()]
+            };
         if len == 0 {
             *slot = 0;
         } else if *slot >= len {
@@ -1424,7 +1499,7 @@ impl App {
             self.filtered_txns().len(),
             self.filtered_inbox_docs().len(),
             self.filtered_vault_docs().len(),
-            self.budgets.len().max(self.pending_recurring.len()),
+            self.budgets.len(),
             self.balances.len(),
         ];
         for (slot, len) in self.selected.iter_mut().zip(lens) {
@@ -1433,6 +1508,12 @@ impl App {
             } else if *slot >= len {
                 *slot = len - 1;
             }
+        }
+        let rec_len = self.pending_recurring.len();
+        if rec_len == 0 {
+            self.recurring_selected = 0;
+        } else if self.recurring_selected >= rec_len {
+            self.recurring_selected = rec_len - 1;
         }
     }
 }
@@ -1529,14 +1610,18 @@ fn build_txn_rows(journal: &Journal) -> Vec<TxnRow> {
     rows
 }
 
+fn sha_prefix(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
 fn list_inbox_files(inbox_dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(inbox_dir) else {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_file()))
+        .map(|entry| entry.path())
         .collect();
     files.sort();
     files

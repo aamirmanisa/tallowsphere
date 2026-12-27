@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::vault::Vault;
 
-pub use app::{App, Modal, StatusKind, StatusMessage, Tab};
+pub use app::{App, BudgetsFocus, Modal, StatusKind, StatusMessage, Tab};
 pub use theme::{Theme, ThemeKind};
 
 /// Interval between automatic `mtime` reload checks.

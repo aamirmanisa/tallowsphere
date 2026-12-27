@@ -14,7 +14,8 @@ use ratatui::widgets::{
 use crate::budget::format_year_month;
 use crate::money::Dec128;
 use crate::tui::app::{
-    AddTxnForm, App, ApproveForm, LinkForm, LinkOrigin, Modal, StatusKind, Tab, doc_display_name,
+    AddTxnForm, App, ApproveForm, BudgetsFocus, LinkForm, LinkOrigin, Modal, StatusKind, Tab,
+    doc_display_name,
 };
 use crate::tui::theme::Theme;
 use crate::vault::DocStatus;
@@ -682,19 +683,22 @@ fn render_budgets(app: &App, frame: &mut Frame, area: Rect, theme: Theme) {
         .constraints([Constraint::Min(6), Constraint::Length(6)])
         .split(left);
 
+    let budgets_focused = app.budgets_focus() == BudgetsFocus::Budgets;
+    let recurring_focused = app.budgets_focus() == BudgetsFocus::Recurring;
+    let budgets_sel = app
+        .budgets_selected()
+        .min(app.budgets.len().saturating_sub(1));
+
     if app.budgets.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),
                 Line::from(Span::styled("  No budgets in budgets.toml.", theme.muted())),
             ])
-            .block(pane_block(title, theme, true)),
+            .block(pane_block(title, theme, budgets_focused)),
             left_split[0],
         );
     } else {
-        let sel = app
-            .selected_index()
-            .min(app.budgets.len().saturating_sub(1));
         let header = Row::new(["Account", "Spent/Avail", "Bar"])
             .style(theme.accent())
             .bottom_margin(0);
@@ -731,15 +735,15 @@ fn render_budgets(app: &App, frame: &mut Frame, area: Rect, theme: Theme) {
             ],
         )
         .header(header)
-        .block(pane_block(title, theme, true))
+        .block(pane_block(title, theme, budgets_focused))
         .row_highlight_style(theme.selected());
 
         let mut state = TableState::default();
-        state.select(Some(sel));
+        state.select(Some(budgets_sel));
         frame.render_stateful_widget(table, left_split[0], &mut state);
     }
 
-    // Bottom-left: Pending Recurring queue
+    // Bottom-left: Pending Recurring queue (sliding window of 4 visible rows)
     let mut rec_lines = Vec::new();
     if app.pending_recurring.is_empty() {
         rec_lines.push(Line::from(Span::styled(
@@ -747,21 +751,23 @@ fn render_budgets(app: &App, frame: &mut Frame, area: Rect, theme: Theme) {
             theme.muted(),
         )));
     } else {
-        for (idx, p) in app.pending_recurring.iter().take(4).enumerate() {
-            let prefix = if idx == app.selected_index() {
-                "> "
+        let rec_sel = app
+            .recurring_selected()
+            .min(app.pending_recurring.len().saturating_sub(1));
+        let (start, end) = sliding_window(rec_sel, app.pending_recurring.len(), 4);
+        for (offset, p) in app.pending_recurring[start..end].iter().enumerate() {
+            let abs_idx = start + offset;
+            let is_sel = abs_idx == rec_sel;
+            let prefix = if is_sel { "> " } else { "  " };
+            let label_style = if is_sel && recurring_focused {
+                theme.selected()
+            } else if is_sel {
+                theme.accent()
             } else {
-                "  "
+                theme.muted()
             };
             rec_lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{prefix}{}:{} ", p.id, p.period),
-                    if idx == app.selected_index() {
-                        theme.accent()
-                    } else {
-                        theme.muted()
-                    },
-                ),
+                Span::styled(format!("{prefix}{}:{} ", p.id, p.period), label_style),
                 Span::styled(
                     format!("{} {}", p.amount.format_fixed(), p.commodity),
                     theme.info(),
@@ -771,9 +777,9 @@ fn render_budgets(app: &App, frame: &mut Frame, area: Rect, theme: Theme) {
     }
     frame.render_widget(
         Paragraph::new(rec_lines).block(pane_block(
-            format!("Recurring ({}) Enter/x", app.pending_recurring.len()),
+            format!("Recurring ({}) Space/Enter/x", app.pending_recurring.len()),
             theme,
-            false,
+            recurring_focused,
         )),
         left_split[1],
     );
@@ -781,10 +787,7 @@ fn render_budgets(app: &App, frame: &mut Frame, area: Rect, theme: Theme) {
     // Right pane: Selected budget breakdown + Virtual Savings Goals
     if let Some(right_area) = right {
         let mut lines = Vec::new();
-        if let Some(b) = app.budgets.get(
-            app.selected_index()
-                .min(app.budgets.len().saturating_sub(1)),
-        ) {
+        if let Some(b) = app.budgets.get(budgets_sel) {
             lines.push(Line::from(Span::styled(
                 truncate_chars(&b.account, 28),
                 theme.accent(),
@@ -1296,8 +1299,11 @@ fn render_link_modal(form: &LinkForm, frame: &mut Frame, area: Rect, theme: Them
             theme.muted(),
         )));
     } else {
-        for (idx, cand) in form.candidates.iter().take(7).enumerate() {
-            let selected = idx == form.selected;
+        let sel = form.selected.min(form.candidates.len().saturating_sub(1));
+        let (start, end) = sliding_window(sel, form.candidates.len(), 7);
+        for (offset, cand) in form.candidates[start..end].iter().enumerate() {
+            let abs_idx = start + offset;
+            let selected = abs_idx == sel;
             let score_pct = cand.score_bp / 100;
             let line_style = if selected {
                 theme.selected()
@@ -1348,6 +1354,17 @@ fn render_link_modal(form: &LinkForm, frame: &mut Frame, area: Rect, theme: Them
             .wrap(Wrap { trim: false }),
         popup,
     );
+}
+
+fn sliding_window(selected: usize, total: usize, window: usize) -> (usize, usize) {
+    if total <= window {
+        return (0, total);
+    }
+    let max_start = total.saturating_sub(window);
+    let start = selected
+        .saturating_sub(window.saturating_sub(1))
+        .min(max_start);
+    (start, start + window)
 }
 
 fn centered_rect(max_width: u16, max_height: u16, area: Rect) -> Rect {
