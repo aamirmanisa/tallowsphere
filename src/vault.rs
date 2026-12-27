@@ -773,6 +773,38 @@ impl Vault {
         find_blob_in_shard(&shard_dir, sha256)
     }
 
+    /// Loads and returns all document metadata sidecars under `docs/meta/`, sorted by SHA-256.
+    pub fn list_docs(&self) -> Result<Vec<DocMeta>, VaultError> {
+        let meta_dir = self.root.join("docs/meta");
+        if !meta_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let entries = fs::read_dir(&meta_dir).map_err(|e| VaultError::Io {
+            path: meta_dir.clone(),
+            message: e.to_string(),
+        })?;
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| VaultError::Io {
+                path: meta_dir.clone(),
+                message: e.to_string(),
+            })?;
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if let Some(stem) = name.strip_suffix(".toml")
+                && is_valid_sha256(stem)
+            {
+                paths.push((stem.to_owned(), entry.path()));
+            }
+        }
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut docs = Vec::with_capacity(paths.len());
+        for (_, path) in paths {
+            docs.push(load_doc_meta(&path)?);
+        }
+        Ok(docs)
+    }
+
     fn ensure_shard_dir(&self, sha256: &str) -> Result<PathBuf, VaultError> {
         ensure_valid_sha256(sha256)?;
         let sha_root = self.root.join("docs/sha256");

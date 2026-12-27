@@ -5,6 +5,7 @@ pub mod extract;
 pub mod journal;
 pub mod link;
 pub mod money;
+pub mod rules;
 pub mod vault;
 
 use std::path::PathBuf;
@@ -41,6 +42,10 @@ COMMANDS:
         --amount <amt> [--commodity <code>]
         [--receipt <sha256>] [--vault <dir>]
         [--json]                                Append a balanced transaction
+    import <file.csv> --account <acct>
+        [--map <profile.toml>] [--vault <dir>]
+        [--auto-attach-exact] [--dry-run]
+        [--json]                                Import bank CSV rows with dedup & rules
     check [--vault <dir>] [--verify-core <bin>]
           [--json]                              Verify balances, blob hashes, and perms
     bal [--vault <dir>] [--json]                Show account balances
@@ -78,6 +83,25 @@ pub struct AddArgs {
     pub json: bool,
 }
 
+/// Parsed arguments for the `import` CLI subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportArgs {
+    /// Path to the bank CSV file to import.
+    pub file: PathBuf,
+    /// Target bank/card account receiving the signed CSV row amounts.
+    pub account: String,
+    /// Optional path to a TOML [`rules::CsvProfile`] mapping file.
+    pub map: Option<PathBuf>,
+    /// Vault root directory (defaults to `.`).
+    pub vault: PathBuf,
+    /// Automatically attach exact receipt matches within 3 days (`vendor >= 9000 bp`).
+    pub auto_attach_exact: bool,
+    /// Preview import plan without appending to `ledger.journal`.
+    pub dry_run: bool,
+    /// Emit machine-readable JSON envelope on stdout.
+    pub json: bool,
+}
+
 /// Parsed top-level CLI action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -97,6 +121,8 @@ pub enum CliAction {
     },
     /// Append a balanced double-entry transaction.
     Add(AddArgs),
+    /// Import bank CSV rows using merchant rules, dedup fingerprints, and receipt matching.
+    Import(ImportArgs),
     /// Run vault & journal integrity checks (optionally cross-checking via `tallow-core`).
     Check {
         vault: PathBuf,
@@ -136,6 +162,7 @@ where
         "init" => parse_init(&rest),
         "ingest" => parse_ingest(&rest),
         "add" => parse_add(&rest),
+        "import" => parse_import(&rest),
         "check" => parse_check(&rest),
         "bal" => parse_vault_only(&rest, |vault, json| CliAction::Bal { vault, json }),
         "reg" => parse_vault_only(&rest, |vault, json| CliAction::Reg { vault, json }),
@@ -276,6 +303,82 @@ fn parse_add(args: &[String]) -> CliAction {
         amount,
         commodity,
         receipt,
+        json,
+    })
+}
+
+fn parse_import(args: &[String]) -> CliAction {
+    let mut file: Option<PathBuf> = None;
+    let mut account: Option<String> = None;
+    let mut map: Option<PathBuf> = None;
+    let mut vault = PathBuf::from(".");
+    let mut auto_attach_exact = false;
+    let mut dry_run = false;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "--auto-attach-exact" => {
+                auto_attach_exact = true;
+                i += 1;
+            }
+            "--dry-run" => {
+                dry_run = true;
+                i += 1;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--account" => {
+                i += 1;
+                let Some(v) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--account (missing value)".to_owned());
+                };
+                account = Some(v.clone());
+                i += 1;
+            }
+            "--map" => {
+                i += 1;
+                let Some(v) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--map (missing path)".to_owned());
+                };
+                map = Some(PathBuf::from(v));
+                i += 1;
+            }
+            "--vault" => {
+                i += 1;
+                let Some(v) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--vault (missing path)".to_owned());
+                };
+                vault = PathBuf::from(v);
+                i += 1;
+            }
+            other if other.starts_with('-') => return CliAction::Unknown(other.to_owned()),
+            val if file.is_none() => {
+                file = Some(PathBuf::from(val));
+                i += 1;
+            }
+            extra => return CliAction::Unknown(extra.to_owned()),
+        }
+    }
+
+    let Some(file) = file else {
+        return CliAction::Unknown("import (missing CSV file path)".to_owned());
+    };
+    let Some(account) = account else {
+        return CliAction::Unknown("import (missing --account)".to_owned());
+    };
+
+    CliAction::Import(ImportArgs {
+        file,
+        account,
+        map,
+        vault,
+        auto_attach_exact,
+        dry_run,
         json,
     })
 }

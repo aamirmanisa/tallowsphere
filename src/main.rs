@@ -9,9 +9,12 @@ use tallow_ledger::journal::{
     load_with_includes, net_worth, validate_transaction,
 };
 use tallow_ledger::money::{Amount, Date, Dec128};
+use tallow_ledger::rules::{
+    CsvProfile, existing_fingerprints, import_csv, load_csv_profile_file, load_rules_file,
+};
 use tallow_ledger::vault::{DocStatus, Vault, is_valid_sha256, sha256_hex};
 use tallow_ledger::{
-    AddArgs, CliAction, disable_core_dumps, help_text, parse_args, version_string,
+    AddArgs, CliAction, ImportArgs, disable_core_dumps, help_text, parse_args, version_string,
 };
 
 fn main() -> ExitCode {
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
         CliAction::Init { dir, json } => run_init(&dir, json),
         CliAction::Ingest { file, vault, json } => run_ingest(&file, &vault, json),
         CliAction::Add(args) => run_add(&args),
+        CliAction::Import(args) => run_import(&args),
         CliAction::Check {
             vault,
             verify_core,
@@ -326,6 +330,199 @@ fn run_add(args: &AddArgs) -> ExitCode {
             args.credit,
             args.debit
         );
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_import(args: &ImportArgs) -> ExitCode {
+    let vault = match Vault::open(&args.vault) {
+        Ok(v) => v,
+        Err(err) => return print_err("import", &err.to_string(), args.json),
+    };
+    let ledger_path = vault.root.join("ledger.journal");
+    let journal = match load_with_includes(&ledger_path) {
+        Ok(j) => j,
+        Err(err) => return print_err("import", &err.to_string(), args.json),
+    };
+    let existing_fps = existing_fingerprints(&journal);
+
+    let rules_path = vault.root.join("rules/merchants.toml");
+    let rules = if rules_path.is_file() {
+        match load_rules_file(&rules_path) {
+            Ok(r) => r,
+            Err(err) => return print_err("import", &err.to_string(), args.json),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let profile = match &args.map {
+        Some(path) => match load_csv_profile_file(path) {
+            Ok(p) => p,
+            Err(err) => return print_err("import", &err.to_string(), args.json),
+        },
+        None => CsvProfile {
+            commodity: vault.config.default_commodity.clone(),
+            ..CsvProfile::default()
+        },
+    };
+
+    let docs = match vault.list_docs() {
+        Ok(d) => d,
+        Err(err) => return print_err("import", &err.to_string(), args.json),
+    };
+
+    let csv_str = match std::fs::read_to_string(&args.file) {
+        Ok(s) => s,
+        Err(err) => {
+            return print_err(
+                "import",
+                &format!("failed to read `{}`: {err}", args.file.display()),
+                args.json,
+            );
+        }
+    };
+
+    let plan = match import_csv(
+        &csv_str,
+        &args.account,
+        &profile,
+        &rules,
+        &existing_fps,
+        &docs,
+        args.auto_attach_exact,
+    ) {
+        Ok(p) => p,
+        Err(err) => return print_err("import", &err.to_string(), args.json),
+    };
+
+    // Validate all transactions before writing any so failures never leave partial imports.
+    for txn in &plan.transactions {
+        if let Err(err) = validate_transaction(txn, &journal.commodities) {
+            return print_err("import", &err.to_string(), args.json);
+        }
+    }
+
+    if !args.dry_run {
+        for txn in &plan.transactions {
+            if let Err(err) = append_transaction_atomic(&ledger_path, txn) {
+                return print_err("import", &err.to_string(), args.json);
+            }
+        }
+    }
+
+    if args.json {
+        let sug_items: Vec<String> = plan
+            .suggested_matches
+            .iter()
+            .map(|s| {
+                let vendor_json = match &s.doc_vendor {
+                    Some(v) => json_escape(v),
+                    None => "null".to_owned(),
+                };
+                format!(
+                    "{{\"fingerprint\":{},\"date\":{},\"description\":{},\"amount\":{},\"commodity\":{},\"doc_sha256\":{},\"doc_vendor\":{vendor_json},\"doc_date\":{},\"doc_total\":{},\"day_diff\":{},\"vendor_score_bp\":{},\"combined_bp\":{},\"verdict\":{},\"auto_attached\":{}}}",
+                    json_escape(&s.fingerprint),
+                    json_escape(&s.date.to_string()),
+                    json_escape(&s.description),
+                    json_escape(&s.amount.qty.format_fixed()),
+                    json_escape(&s.amount.commodity),
+                    json_escape(&s.doc_sha256),
+                    json_escape(&s.doc_date.to_string()),
+                    json_escape(&s.doc_total.qty.format_fixed()),
+                    s.day_diff,
+                    s.score.vendor_score_bp,
+                    s.score.combined_bp,
+                    json_escape(s.score.verdict.as_str()),
+                    s.auto_attached,
+                )
+            })
+            .collect();
+        let txn_items: Vec<String> = plan
+            .transactions
+            .iter()
+            .map(|txn| {
+                let fp = txn
+                    .tags
+                    .iter()
+                    .find(|t| t.key == "fp")
+                    .map(|t| t.value.as_str())
+                    .unwrap_or("");
+                let receipt = txn
+                    .tags
+                    .iter()
+                    .find(|t| t.key == "receipt")
+                    .map(|t| json_escape(&t.value))
+                    .unwrap_or_else(|| "null".to_owned());
+                let acct = txn
+                    .postings
+                    .get(1)
+                    .map(|p| p.account.as_str())
+                    .unwrap_or("");
+                let amt = txn
+                    .postings
+                    .first()
+                    .and_then(|p| p.amount.as_ref())
+                    .map(|a| a.qty.format_fixed())
+                    .unwrap_or_default();
+                format!(
+                    "{{\"fingerprint\":{},\"date\":{},\"description\":{},\"account\":{},\"amount\":{},\"receipt\":{receipt}}}",
+                    json_escape(fp),
+                    json_escape(&txn.date.to_string()),
+                    json_escape(&txn.description),
+                    json_escape(acct),
+                    json_escape(&amt),
+                )
+            })
+            .collect();
+        let data = format!(
+            "{{\"dry_run\":{},\"imported_count\":{},\"skipped_count\":{},\"auto_attached_count\":{},\"suggested_matches\":[{}],\"transactions\":[{}]}}",
+            args.dry_run,
+            plan.transactions.len(),
+            plan.skipped_fingerprints.len(),
+            plan.auto_attached_count,
+            sug_items.join(","),
+            txn_items.join(","),
+        );
+        print_json_ok("import", &data);
+    } else {
+        let mode = if args.dry_run { "preview" } else { "imported" };
+        println!(
+            "{mode}: {} transaction(s), {} skipped, {} auto-attached, {} suggested match(es)",
+            plan.transactions.len(),
+            plan.skipped_fingerprints.len(),
+            plan.auto_attached_count,
+            plan.suggested_matches.len(),
+        );
+        for txn in &plan.transactions {
+            let counter = txn
+                .postings
+                .get(1)
+                .map(|p| p.account.as_str())
+                .unwrap_or("");
+            let amt = txn
+                .postings
+                .first()
+                .and_then(|p| p.amount.as_ref())
+                .map(|a| format!("{} {}", a.qty.format_fixed(), a.commodity))
+                .unwrap_or_default();
+            println!(
+                "  {}  {}  {} -> {}",
+                txn.date, amt, txn.description, counter
+            );
+        }
+        for s in &plan.suggested_matches {
+            println!(
+                "  suggest [{} {}bp] {} ({}) <-> {} ({} {})",
+                s.score.verdict,
+                s.score.vendor_score_bp,
+                s.description,
+                s.fingerprint,
+                &s.doc_sha256[..12.min(s.doc_sha256.len())],
+                s.doc_total.qty.format_fixed(),
+                s.doc_total.commodity,
+            );
+        }
     }
     ExitCode::SUCCESS
 }
