@@ -1,6 +1,6 @@
 # Protocol inventory
 
-7 registered Tallowsphere families. Markers identify exchanges without a single version constant.
+8 registered Tallowsphere families. Markers identify exchanges without a single version constant.
 External transports and file formats are excluded.
 
 | Family | Versions or markers | Scope |
@@ -11,6 +11,7 @@ External transports and file formats are excluded.
 | [Daemon IPC](crates/tallow-daemon/src/ipc_auth.rs) | PROTOCOL_LABEL = "tallow-ipc-auth-v1" | Local client and daemon authentication |
 | [Mesh](src/mesh/wire.rs) | WIRE_VERSION = 1 | Coordinator and worker frames |
 | [SVID](crates/tallow-svid/src/wire.rs) | WIRE_VERSION = 1<br>KT_BINDING_VERSION = 1 | Identity metadata and transparency binding |
+| [Ledger MCP](crates/tallow-ledger/src/mcp.rs) | MCP_PROTOCOL_VERSION = "2024-11-05" | Read-only stdio server for a local ledger vault. Versioned by MCP |
 | [Transfer commands](src/stdlib/transfer_net.rs) | TALLOW-SEND<br>TALLOW-RECV | Standard library sender and receiver commands |
 
 ## Tallow-Copy

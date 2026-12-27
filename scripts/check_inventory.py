@@ -62,6 +62,7 @@ registry = [
     ("Daemon IPC", "crates/tallow-daemon/src/ipc_auth.rs", "PROTOCOL_LABEL", "Local client and daemon authentication"),
     ("Mesh", "src/mesh/wire.rs", "WIRE_VERSION", "Coordinator and worker frames"),
     ("SVID", "crates/tallow-svid/src/wire.rs", "WIRE_VERSION KT_BINDING_VERSION", "Identity metadata and transparency binding"),
+    ("Ledger MCP", "crates/tallow-ledger/src/mcp.rs", "MCP_PROTOCOL_VERSION", "Read-only stdio server for a local ledger vault. Versioned by MCP"),
     ("Transfer commands", "src/stdlib/transfer_net.rs", "@TALLOW-SEND @TALLOW-RECV", "Standard library sender and receiver commands"),
 ]
 
