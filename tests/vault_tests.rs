@@ -9,7 +9,7 @@ use tallow_ledger::journal::{
     load_with_includes,
 };
 use tallow_ledger::money::{Amount, Date, Dec128};
-use tallow_ledger::vault::{DocStatus, Vault, VaultError, is_valid_sha256};
+use tallow_ledger::vault::{DocStatus, Vault, VaultError, is_valid_sha256, sha256_hex};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -742,4 +742,123 @@ fn test_cli_m1_json_smoke() {
             && stdout.contains("\"orphan_docs\":[]"),
         "got: {stdout}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ingest_rejects_symlink_shard_dir_without_modifying_target() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tmp = TempDir::new("symlink-shard");
+    let vault = Vault::init(&tmp.path().join("vault")).expect("init vault");
+
+    let outside = tmp.path().join("outside-target");
+    fs::create_dir_all(&outside).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    let sentinel = outside.join("keep.txt");
+    fs::write(&sentinel, b"untouched").unwrap();
+    let mode_before = mode_bits(&outside);
+
+    let receipt = tmp.path().join("receipt.txt");
+    let payload = b"Symlink guard test receipt";
+    fs::write(&receipt, payload).unwrap();
+    let sha = sha256_hex(payload);
+
+    let l1_link = vault.root.join("docs/sha256").join(&sha[0..2]);
+    symlink(&outside, &l1_link).expect("create l1 symlink");
+
+    let err = vault
+        .ingest_file(
+            &receipt,
+            sample_ready_receipt("Test Vendor", "2026-12-11", "12.00", "USD"),
+        )
+        .expect_err("symlink shard dir must be rejected");
+    assert!(
+        matches!(err, VaultError::PathTraversal(_)),
+        "expected PathTraversal, got {err:?}"
+    );
+
+    assert_eq!(
+        mode_bits(&outside),
+        mode_before,
+        "target dir permissions must not be modified"
+    );
+    let entries: Vec<_> = fs::read_dir(&outside)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        entries,
+        vec![std::ffi::OsString::from("keep.txt")],
+        "target dir contents must not be modified"
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+}
+
+#[test]
+fn test_approve_draft_rejects_double_approval() {
+    let tmp = TempDir::new("double-approve");
+    let vault = Vault::init(&tmp.path().join("vault")).expect("init vault");
+
+    let receipt = tmp.path().join("once.txt");
+    fs::write(&receipt, b"One-time receipt").unwrap();
+    let res = vault
+        .ingest_file(
+            &receipt,
+            sample_ready_receipt("Bakery", "2026-12-12", "8.50", "USD"),
+        )
+        .unwrap();
+
+    vault
+        .approve_draft(&res.sha256, "Expenses:Food", "Assets:Checking")
+        .expect("first approval should succeed");
+    let ledger_after_first = fs::read_to_string(vault.root.join("ledger.journal")).unwrap();
+
+    let err = vault
+        .approve_draft(&res.sha256, "Expenses:Food", "Assets:Checking")
+        .expect_err("second approval must fail");
+    assert!(
+        matches!(err, VaultError::InvalidInput(_)),
+        "expected InvalidInput, got {err:?}"
+    );
+
+    let ledger_after_second = fs::read_to_string(vault.root.join("ledger.journal")).unwrap();
+    assert_eq!(ledger_after_second, ledger_after_first);
+
+    let journal = load_with_includes(&vault.root.join("ledger.journal")).unwrap();
+    let txn_count = journal
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Transaction(_)))
+        .count();
+    assert_eq!(txn_count, 1);
+}
+
+#[test]
+fn test_approve_draft_rejects_missing_blob() {
+    let tmp = TempDir::new("missing-blob-approve");
+    let vault = Vault::init(&tmp.path().join("vault")).expect("init vault");
+
+    let receipt = tmp.path().join("vanished.txt");
+    fs::write(&receipt, b"Vanishing receipt").unwrap();
+    let res = vault
+        .ingest_file(
+            &receipt,
+            sample_ready_receipt("Bookstore", "2026-12-13", "19.99", "USD"),
+        )
+        .unwrap();
+
+    fs::remove_file(&res.blob_path).unwrap();
+    let ledger_before = fs::read_to_string(vault.root.join("ledger.journal")).unwrap();
+
+    let err = vault
+        .approve_draft(&res.sha256, "Expenses:Books", "Assets:Checking")
+        .expect_err("approving doc with missing blob must fail");
+    assert!(
+        matches!(err, VaultError::MissingDoc(_)),
+        "expected MissingDoc, got {err:?}"
+    );
+
+    let ledger_after = fs::read_to_string(vault.root.join("ledger.journal")).unwrap();
+    assert_eq!(ledger_after, ledger_before);
 }

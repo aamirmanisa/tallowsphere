@@ -454,6 +454,14 @@ impl Vault {
             return Err(VaultError::MissingDoc(sha256.to_owned()));
         }
         let mut meta = load_doc_meta(&meta_path)?;
+        if meta.status == DocStatus::Approved {
+            return Err(VaultError::InvalidInput(format!(
+                "document `{sha256}` is already approved"
+            )));
+        }
+        if self.find_blob_by_sha(sha256)?.is_none() {
+            return Err(VaultError::MissingDoc(sha256.to_owned()));
+        }
 
         let mut missing = Vec::new();
         let vendor = match meta.vendor.as_deref().map(str::trim) {
@@ -562,8 +570,15 @@ impl Vault {
         write_doc_meta(&meta_path, &meta)?;
 
         let q_path = safe_child_path(&self.root.join("quarantine"), &format!("{sha256}.toml"))?;
-        if q_path.exists() {
-            let _ = fs::remove_file(&q_path);
+        match fs::remove_file(&q_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(VaultError::Io {
+                    path: q_path,
+                    message: e.to_string(),
+                });
+            }
         }
 
         Ok(txn)
@@ -761,12 +776,21 @@ impl Vault {
     fn ensure_shard_dir(&self, sha256: &str) -> Result<PathBuf, VaultError> {
         ensure_valid_sha256(sha256)?;
         let sha_root = self.root.join("docs/sha256");
-        create_dir_owner_only(&sha_root)?;
+        if !reject_if_symlink(&sha_root)? {
+            fs::create_dir_all(&sha_root).map_err(|e| VaultError::Io {
+                path: sha_root.clone(),
+                message: e.to_string(),
+            })?;
+            reject_if_symlink(&sha_root)?;
+        }
+        enforce_dir_mode(&sha_root)?;
+
         let l1 = sha_root.join(&sha256[0..2]);
-        create_dir_owner_only(&l1)?;
+        ensure_shard_level(&sha_root, &l1)?;
+
         let l2 = l1.join(&sha256[2..4]);
-        create_dir_owner_only(&l2)?;
-        verify_inside_sha_root(&sha_root, &l2)?;
+        ensure_shard_level(&sha_root, &l2)?;
+
         Ok(l2)
     }
 
@@ -991,11 +1015,54 @@ fn find_blob_in_shard(shard_dir: &Path, sha256: &str) -> Result<Option<PathBuf>,
     Ok(matches.into_iter().next())
 }
 
+fn reject_if_symlink(path: &Path) -> Result<bool, VaultError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(VaultError::PathTraversal(format!(
+                    "symlink rejected at {}",
+                    path.display()
+                )));
+            }
+            if !meta.file_type().is_dir() {
+                return Err(VaultError::PathTraversal(format!(
+                    "expected directory at {}",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(VaultError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        }),
+    }
+}
+
+fn ensure_shard_level(sha_root: &Path, dir: &Path) -> Result<(), VaultError> {
+    if reject_if_symlink(dir)? {
+        verify_inside_sha_root(sha_root, dir)?;
+    } else {
+        fs::create_dir(dir).map_err(|e| VaultError::Io {
+            path: dir.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        reject_if_symlink(dir)?;
+        verify_inside_sha_root(sha_root, dir)?;
+    }
+    enforce_dir_mode(dir)
+}
+
 fn create_dir_owner_only(dir: &Path) -> Result<(), VaultError> {
     fs::create_dir_all(dir).map_err(|e| VaultError::Io {
         path: dir.to_path_buf(),
         message: e.to_string(),
     })?;
+    enforce_dir_mode(dir)
+}
+
+fn enforce_dir_mode(dir: &Path) -> Result<(), VaultError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
