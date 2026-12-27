@@ -94,6 +94,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rustc --edition=2021 scripts/release_tools.rs -o "$RUNNER_TEMP/release-tools"
           python3 scripts/panic_policy_check.py
           set +e
           python3 scripts/claims_ledger_check.py --format text
@@ -107,7 +108,7 @@ jobs:
           rustc --edition=2021 scripts/check_deny_expiry.rs -o "$RUNNER_TEMP/expiry"
           "$RUNNER_TEMP/expiry"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            python3 scripts/release_body.py "${GITHUB_REF_NAME}" --check
+            "$RUNNER_TEMP/release-tools" release-body "${GITHUB_REF_NAME}" --check
           fi
 
       - name: SBOM drift (blocking)
@@ -208,7 +209,7 @@ jobs:
         # built it. The script fails if either log lacks a result line.
         shell: bash
         run: |
-          python3 scripts/test_summary.py --lib lib.log --conformance conformance.log \
+          "$RUNNER_TEMP/release-tools" test-summary --lib lib.log --conformance conformance.log \
             --sha "${{ github.sha }}" > summary.md
           cat summary.md
 
@@ -622,9 +623,14 @@ jobs:
       # carry the numbers this run measured. The body is generated from
       # CHANGELOG.md; this step fails when the section for the tag is missing,
       # lacks either heading, or the Verified summary is absent.
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.98.1
+
       - name: Build release body from the changelog
         run: |
-          python3 scripts/release_body.py "${{ github.ref_name }}" \
+          rustc --edition=2021 scripts/release_tools.rs -o "$RUNNER_TEMP/release-tools"
+          "$RUNNER_TEMP/release-tools" release-body "${{ github.ref_name }}" \
             --verified test-summary/summary.md > release_body.md
           test -s release_body.md
           # release_body.py emits the CHANGELOG's own heading level (###), so
