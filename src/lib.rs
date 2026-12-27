@@ -1,5 +1,6 @@
 //! Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault.
 
+pub mod budget;
 pub mod core_verify;
 pub mod extract;
 pub mod journal;
@@ -51,6 +52,13 @@ COMMANDS:
     bal [--vault <dir>] [--json]                Show account balances
     reg [--vault <dir>] [--json]                Show transaction register
     networth [--vault <dir>] [--json]           Show per-commodity net worth
+    budget [--month YYYY-MM] [--vault <dir>]
+           [--json]                             Show monthly budget status with rollover
+    goals [--vault <dir>] [--json]              Show virtual savings goal progress
+    recurring [--vault <dir>]
+              [--confirm <id:YYYY-MM>]
+              [--skip <id:YYYY-MM>]
+              [--today YYYY-MM-DD] [--json]     List, confirm, or skip recurring items
 
 OPTIONS:
     --core-selftest <PATH>                      Run parity vectors TSV and print outputs
@@ -102,6 +110,21 @@ pub struct ImportArgs {
     pub json: bool,
 }
 
+/// Parsed arguments for the `recurring` CLI subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecurringArgs {
+    /// Vault root directory (defaults to `.`).
+    pub vault: PathBuf,
+    /// Optional `<id>:<YYYY-MM>` period to confirm and post to `ledger.journal`.
+    pub confirm: Option<String>,
+    /// Optional `<id>:<YYYY-MM>` period to record as skipped in `recurring.toml`.
+    pub skip: Option<String>,
+    /// Optional override for today's date (`YYYY-MM-DD`).
+    pub today: Option<String>,
+    /// Emit machine-readable JSON envelope on stdout.
+    pub json: bool,
+}
+
 /// Parsed top-level CLI action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -135,6 +158,16 @@ pub enum CliAction {
     Reg { vault: PathBuf, json: bool },
     /// Print per-commodity net worth.
     NetWorth { vault: PathBuf, json: bool },
+    /// Print monthly budget status with rollover.
+    Budget {
+        vault: PathBuf,
+        month: Option<String>,
+        json: bool,
+    },
+    /// Print derived virtual savings goals progress.
+    Goals { vault: PathBuf, json: bool },
+    /// List pending recurring items, confirm one into the journal, or skip one.
+    Recurring(RecurringArgs),
     /// Unknown or malformed argument supplied; print error and exit 2.
     Unknown(String),
 }
@@ -167,6 +200,9 @@ where
         "bal" => parse_vault_only(&rest, |vault, json| CliAction::Bal { vault, json }),
         "reg" => parse_vault_only(&rest, |vault, json| CliAction::Reg { vault, json }),
         "networth" => parse_vault_only(&rest, |vault, json| CliAction::NetWorth { vault, json }),
+        "budget" => parse_budget(&rest),
+        "goals" => parse_vault_only(&rest, |vault, json| CliAction::Goals { vault, json }),
+        "recurring" => parse_recurring(&rest),
         _ => CliAction::Unknown(first),
     }
 }
@@ -438,6 +474,91 @@ where
         i += 1;
     }
     build(vault, json)
+}
+
+fn parse_budget(args: &[String]) -> CliAction {
+    let mut vault = PathBuf::from(".");
+    let mut month: Option<String> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--vault" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--vault (missing path)".to_owned());
+                };
+                vault = PathBuf::from(val);
+            }
+            "--month" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--month (missing YYYY-MM)".to_owned());
+                };
+                month = Some(val.clone());
+            }
+            other => return CliAction::Unknown(other.to_owned()),
+        }
+        i += 1;
+    }
+    CliAction::Budget { vault, month, json }
+}
+
+fn parse_recurring(args: &[String]) -> CliAction {
+    let mut vault = PathBuf::from(".");
+    let mut confirm: Option<String> = None;
+    let mut skip: Option<String> = None;
+    let mut today: Option<String> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--vault" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--vault (missing path)".to_owned());
+                };
+                vault = PathBuf::from(val);
+            }
+            "--confirm" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--confirm (missing id:YYYY-MM)".to_owned());
+                };
+                confirm = Some(val.clone());
+            }
+            "--skip" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--skip (missing id:YYYY-MM)".to_owned());
+                };
+                skip = Some(val.clone());
+            }
+            "--today" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--today (missing YYYY-MM-DD)".to_owned());
+                };
+                today = Some(val.clone());
+            }
+            other => return CliAction::Unknown(other.to_owned()),
+        }
+        i += 1;
+    }
+    if confirm.is_some() && skip.is_some() {
+        return CliAction::Unknown(
+            "recurring (--confirm and --skip are mutually exclusive)".to_owned(),
+        );
+    }
+    CliAction::Recurring(RecurringArgs {
+        vault,
+        confirm,
+        skip,
+        today,
+        json,
+    })
 }
 
 /// Disables OS core dumps on supported 64-bit Unix targets (`RLIMIT_CORE = 0`).

@@ -2,6 +2,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tallow_ledger::budget::{
+    BudgetsConfig, compute_budget_status, compute_goals, confirm_recurring_period,
+    format_year_month, load_budgets_file, load_recurring_file, parse_id_period, parse_year_month,
+    pending_recurring, skip_recurring_period, today_utc,
+};
 use tallow_ledger::core_verify::{run_selftest_outputs, verify_balances_via_core};
 use tallow_ledger::extract::stub_from_file;
 use tallow_ledger::journal::{
@@ -15,7 +20,8 @@ use tallow_ledger::rules::{
 };
 use tallow_ledger::vault::{DocStatus, Vault, is_valid_sha256, sha256_hex};
 use tallow_ledger::{
-    AddArgs, CliAction, ImportArgs, disable_core_dumps, help_text, parse_args, version_string,
+    AddArgs, CliAction, ImportArgs, RecurringArgs, disable_core_dumps, help_text, parse_args,
+    version_string,
 };
 
 fn main() -> ExitCode {
@@ -43,6 +49,9 @@ fn main() -> ExitCode {
         CliAction::Bal { vault, json } => run_bal(&vault, json),
         CliAction::Reg { vault, json } => run_reg(&vault, json),
         CliAction::NetWorth { vault, json } => run_networth(&vault, json),
+        CliAction::Budget { vault, month, json } => run_budget(&vault, month.as_deref(), json),
+        CliAction::Goals { vault, json } => run_goals(&vault, json),
+        CliAction::Recurring(args) => run_recurring(&args),
         CliAction::Unknown(arg) => {
             eprintln!("error: unknown argument `{arg}`");
             eprint!("{}", help_text());
@@ -778,6 +787,260 @@ fn run_networth(vault_dir: &Path, json: bool) -> ExitCode {
     } else {
         for (comm, qty) in &nw {
             println!("{:>14} {comm}", qty.format_fixed());
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn load_budgets_or_empty(vault_dir: &Path) -> Result<BudgetsConfig, String> {
+    let path = vault_dir.join("budgets.toml");
+    if path.is_file() {
+        load_budgets_file(&path).map_err(|e| e.to_string())
+    } else {
+        Ok(BudgetsConfig::default())
+    }
+}
+
+fn run_budget(vault_dir: &Path, month_arg: Option<&str>, json: bool) -> ExitCode {
+    let target_ym = match month_arg {
+        Some(raw) => match parse_year_month(raw) {
+            Ok(ym) => ym,
+            Err(err) => return print_err("budget", &err.to_string(), json),
+        },
+        None => today_utc().ym(),
+    };
+    let cfg = match load_budgets_or_empty(vault_dir) {
+        Ok(c) => c,
+        Err(msg) => return print_err("budget", &msg, json),
+    };
+    let journal = match load_with_includes(&vault_dir.join("ledger.journal")) {
+        Ok(j) => j,
+        Err(err) => return print_err("budget", &err.to_string(), json),
+    };
+
+    let statuses = compute_budget_status(&cfg.budgets, &journal, target_ym);
+    let month_str = format_year_month(target_ym);
+    if json {
+        let items: Vec<String> = statuses
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"account\":{},\"commodity\":{},\"month\":{},\"monthly_limit\":{},\"carried_in\":{},\"available\":{},\"spent\":{},\"remaining\":{},\"carry_out\":{},\"rollover\":{}}}",
+                    json_escape(&s.account),
+                    json_escape(&s.commodity),
+                    json_escape(&month_str),
+                    json_escape(&s.monthly_limit.format_fixed()),
+                    json_escape(&s.carried_in.format_fixed()),
+                    json_escape(&s.available.format_fixed()),
+                    json_escape(&s.spent.format_fixed()),
+                    json_escape(&s.remaining.format_fixed()),
+                    json_escape(&s.carry_out.format_fixed()),
+                    json_escape(s.rollover.as_str()),
+                )
+            })
+            .collect();
+        print_json_ok(
+            "budget",
+            &format!(
+                "{{\"month\":{},\"budgets\":[{}]}}",
+                json_escape(&month_str),
+                items.join(",")
+            ),
+        );
+    } else if statuses.is_empty() {
+        println!("no budgets configured for {month_str}");
+    } else {
+        println!("budgets for {month_str}:");
+        for s in &statuses {
+            println!(
+                "  {:<28} {:>10} / {:>10} {:<4} (carried {:>10}, rem {:>10}, {})",
+                s.account,
+                s.spent.format_fixed(),
+                s.available.format_fixed(),
+                s.commodity,
+                s.carried_in.format_fixed(),
+                s.remaining.format_fixed(),
+                s.rollover.as_str(),
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_goals(vault_dir: &Path, json: bool) -> ExitCode {
+    let cfg = match load_budgets_or_empty(vault_dir) {
+        Ok(c) => c,
+        Err(msg) => return print_err("goals", &msg, json),
+    };
+    let journal = match load_with_includes(&vault_dir.join("ledger.journal")) {
+        Ok(j) => j,
+        Err(err) => return print_err("goals", &err.to_string(), json),
+    };
+
+    let statuses = compute_goals(&cfg.goals, &journal);
+    if json {
+        let items: Vec<String> = statuses
+            .iter()
+            .map(|g| {
+                format!(
+                    "{{\"name\":{},\"account_prefix\":{},\"commodity\":{},\"current\":{},\"target\":{},\"remaining\":{},\"progress_bp\":{}}}",
+                    json_escape(&g.name),
+                    json_escape(&g.account_prefix),
+                    json_escape(&g.commodity),
+                    json_escape(&g.current.format_fixed()),
+                    json_escape(&g.target.format_fixed()),
+                    json_escape(&g.remaining.format_fixed()),
+                    g.progress_bp,
+                )
+            })
+            .collect();
+        print_json_ok("goals", &format!("{{\"goals\":[{}]}}", items.join(",")));
+    } else if statuses.is_empty() {
+        println!("no savings goals configured");
+    } else {
+        for g in &statuses {
+            let pct_whole = g.progress_bp / 100;
+            let pct_frac = g.progress_bp % 100;
+            println!(
+                "  {:<24} {:>10} / {:>10} {:<4} ({pct_whole}.{pct_frac:02}%, rem {})",
+                g.name,
+                g.current.format_fixed(),
+                g.target.format_fixed(),
+                g.commodity,
+                g.remaining.format_fixed(),
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_recurring(args: &RecurringArgs) -> ExitCode {
+    let recurring_path = args.vault.join("recurring.toml");
+    let ledger_path = args.vault.join("ledger.journal");
+
+    if let Some(ref spec) = args.skip {
+        let (id, period) = match parse_id_period(spec) {
+            Ok(pair) => pair,
+            Err(err) => return print_err("recurring", &err.to_string(), args.json),
+        };
+        let skipped = match skip_recurring_period(&recurring_path, &id, &period) {
+            Ok(added) => added,
+            Err(err) => return print_err("recurring", &err.to_string(), args.json),
+        };
+        if args.json {
+            let data = format!(
+                "{{\"action\":\"skip\",\"id\":{},\"period\":{},\"skipped\":{skipped}}}",
+                json_escape(&id),
+                json_escape(&period),
+            );
+            print_json_ok("recurring", &data);
+        } else if skipped {
+            println!("skipped recurring {id}:{period}");
+        } else {
+            println!("recurring {id}:{period} was already skipped");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let templates = if recurring_path.is_file() {
+        match load_recurring_file(&recurring_path) {
+            Ok(t) => t,
+            Err(err) => return print_err("recurring", &err.to_string(), args.json),
+        }
+    } else {
+        Vec::new()
+    };
+
+    if let Some(ref spec) = args.confirm {
+        let (id, period) = match parse_id_period(spec) {
+            Ok(pair) => pair,
+            Err(err) => return print_err("recurring", &err.to_string(), args.json),
+        };
+        let txn = match confirm_recurring_period(&ledger_path, &templates, &id, &period) {
+            Ok(t) => t,
+            Err(err) => return print_err("recurring", &err.to_string(), args.json),
+        };
+        let rec_tag = format!("recurring:{id}:{period}");
+        let amt = txn
+            .postings
+            .first()
+            .and_then(|p| p.amount.as_ref())
+            .map(|a| (a.qty.format_fixed(), a.commodity.clone()))
+            .unwrap_or_default();
+        if args.json {
+            let data = format!(
+                "{{\"action\":\"confirm\",\"id\":{},\"period\":{},\"date\":{},\"description\":{},\"amount\":{},\"commodity\":{},\"tag\":{}}}",
+                json_escape(&id),
+                json_escape(&period),
+                json_escape(&txn.date.to_string()),
+                json_escape(&txn.description),
+                json_escape(&amt.0),
+                json_escape(&amt.1),
+                json_escape(&rec_tag),
+            );
+            print_json_ok("recurring", &data);
+        } else {
+            println!(
+                "confirmed {id}:{period} on {} ({} {} {})",
+                txn.date, txn.description, amt.0, amt.1
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let today = match &args.today {
+        Some(raw) => match Date::parse(raw) {
+            Ok(d) => d,
+            Err(err) => return print_err("recurring", &err.to_string(), args.json),
+        },
+        None => today_utc(),
+    };
+    let journal = match load_with_includes(&ledger_path) {
+        Ok(j) => j,
+        Err(err) => return print_err("recurring", &err.to_string(), args.json),
+    };
+    let pending = pending_recurring(&templates, &journal, today);
+    if args.json {
+        let items: Vec<String> = pending
+            .iter()
+            .map(|p| {
+                format!(
+                    "{{\"id\":{},\"period\":{},\"due_date\":{},\"description\":{},\"debit_account\":{},\"credit_account\":{},\"amount\":{},\"commodity\":{}}}",
+                    json_escape(&p.id),
+                    json_escape(&p.period),
+                    json_escape(&p.due_date.to_string()),
+                    json_escape(&p.description),
+                    json_escape(&p.debit_account),
+                    json_escape(&p.credit_account),
+                    json_escape(&p.amount.format_fixed()),
+                    json_escape(&p.commodity),
+                )
+            })
+            .collect();
+        print_json_ok(
+            "recurring",
+            &format!(
+                "{{\"today\":{},\"pending\":[{}]}}",
+                json_escape(&today.to_string()),
+                items.join(",")
+            ),
+        );
+    } else if pending.is_empty() {
+        println!("no pending recurring items as of {today}");
+    } else {
+        println!("pending recurring items as of {today}:");
+        for p in &pending {
+            println!(
+                "  {}:{}  due {}  {} {:>10} {} ({} -> {})",
+                p.id,
+                p.period,
+                p.due_date,
+                p.description,
+                p.amount.format_fixed(),
+                p.commodity,
+                p.credit_account,
+                p.debit_account,
+            );
         }
     }
     ExitCode::SUCCESS
