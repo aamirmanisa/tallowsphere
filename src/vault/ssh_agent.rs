@@ -291,6 +291,8 @@ pub fn generate_ed25519_keypair() -> Result<SSHKeyData, String> {
 ///
 /// # Example
 /// ```rust,no_run
+/// use tallow::vault::ssh_agent::generate_ed25519_key;
+///
 /// let (secret, public) = generate_ed25519_key().unwrap();
 /// assert_eq!(secret.len(), 32);
 /// assert_eq!(public.len(), 32);
