@@ -196,31 +196,30 @@ Launch with `tallow-ledger tui --vault <dir>` (or simply `tallow-ledger` inside 
 
 Measured directly on `linux-x86_64` (4× Intel Xeon @ 2.30 GHz) using the shipped release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
 
-- **Binary size:** `1.32 MiB` (`1,382,104` bytes) — well under the `< 8 MB` target.
-- **CLI startup (`--version`):** `3.11 ms` median.
-- **Typical personal vault (1k–2k txns/year):** completes in **< 15 ms**.
-- **Heavy stress test (10,000 txns):** `70.13 ms` in-process / `75.04 ms` CLI cold start.
+- **Binary size:** `1.36 MiB` (`1,422,992` bytes) default · **`1.49 MiB`** (`1,565,792` bytes) with `--features pq-vault`.
+- **CLI startup (`--version`):** `3.11 ms` median *(measured in v0.1.0)*.
+- **Typical personal vault (1k–2k txns/year):** completes in **< 10 ms**.
+- **Heavy stress test (10,000 txns):** **`42.531 ms`** in-process (**−39.4%** vs v0.1.0 `70.134 ms`).
 - **Tallow oracle parity:** `57 / 57` golden vectors (100% 3-way match).
 
 <details>
-<summary><strong>View full v0.1.0 benchmark table, 5 ms target note &amp; reproduce commands</strong></summary>
+<summary><strong>View full v0.2.0 benchmark table, 5 ms target note &amp; reproduce commands</strong></summary>
 
 <br>
 
-| Metric | Measured Value | Design Target | Notes |
-| :--- | ---: | :---: | :--- |
-| Stripped release binary size | `1,382,104 B` (**1.32 MiB**) | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
-| CLI startup floor (`--version`) | **3.11 ms** median | — | 10 runs (`3.03–3.77 ms`) |
-| 10,000-txn `parse_journal` | **51.933 ms** | — | `866,591 B`, `tests/perf_tests.rs` |
-| 10,000-txn `validate_transaction` | **7.592 ms** | — | All 10,000 balanced transactions |
-| 10,000-txn `balances` | **10.609 ms** | — | Exact `Dec128` aggregation |
-| 10,000-txn parse + validate + balances | **70.134 ms** | `< 5 ms` *(aspirational)* | See honest note below |
-| 10,000-txn `net_worth` (standalone) | **10.040 ms** | — | Includes balances pass |
-| CLI cold-start (`bal` on 10k-txn vault) | **75.04 ms** median | — | 10 runs (`70.78–84.24 ms`), includes spawn + disk read |
-| `tallow-core` 3-way parity | **57 / 57 vectors** | `100%` | `--interpret == --require-native == built == Rust` |
-| Extraction schema check | **5 fields valid** | Pass | `schemas/receipt-generic.extraction.schema.json` |
+| Metric | Measured Value (`v0.2.0`) | `v0.1.0` | Target | Notes |
+| :--- | ---: | ---: | :---: | :--- |
+| Stripped binary (default) | `1,422,992 B` (**1.36 MiB**) | `1.32 MiB` | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
+| Stripped binary (`--features pq-vault`) | `1,565,792 B` (**1.49 MiB**) | — | `< 8 MB` | Adds `XChaCha20-Poly1305` + `Argon2id` + `BLAKE3` |
+| 10,000-txn `parse_journal` | **37.585 ms** | 51.933 ms | — | `866,591 B`, `tests/perf_tests.rs` (−27.6%) |
+| 10,000-txn `validate_transaction` | **1.376 ms** | 7.592 ms | — | Inline single-commodity totals (−81.9%) |
+| 10,000-txn `balances` | **3.570 ms** | 10.609 ms | — | `Cow` key lookup (−66.3%) |
+| 10,000-txn parse + validate + balances | **42.531 ms** | 70.134 ms | `< 5 ms` *(asp.)* | **−39.4%** total speedup |
+| 10,000-txn `net_worth` (standalone) | **3.576 ms** | 10.040 ms | — | Includes balances pass (−64.4%) |
+| `tallow-core` 3-way parity | **57 / 57 vectors** | 57 / 57 | `100%` | `--interpret == --require-native == built == Rust` |
+| Extraction schema check | **5 fields valid** | 5 fields | Pass | `schemas/receipt-generic.extraction.schema.json` |
 
-**Honest note on the `< 5 ms` target:** The initial design doc set an aspirational `< 5 ms` target for 10,000 transactions. v0.1.0 prioritizes binary lightness (`opt-level = "z"` → 1.32 MiB), code clarity, and exactness over zero-copy arena parsing. Zero-copy borrowing and `opt-level = 3` benchmarks are tracked as future optimizations.
+**Honest note on the `< 5 ms` target:** `v0.2.0` prioritizes binary lightness (`opt-level = "z"` → 1.36 MiB), code clarity, and exactness over zero-copy arena parsing, cutting 10k-txn total time from `70.1 ms` to **`42.5 ms`** (validation + balance math together take under **`5 ms`**!). Zero-copy parsing and `opt-level = 3` benchmarks remain future options.
 
 ```bash
 cargo build --release --locked
