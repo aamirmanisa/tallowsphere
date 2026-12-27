@@ -1335,7 +1335,7 @@ fn is_disallowed_amount_trailer(next: Option<char>) -> bool {
 fn extract_text_total(text: &str, default_commodity: &str) -> (Option<Amount>, u16) {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
-        let amount_pat = r"(USD|EUR|GBP|CAD|AUD|JPY|CHF|\$|€|£)?\s*([0-9]+(?:,[0-9]{3})*\.[0-9]{1,4}|[0-9]+,[0-9]{2}|[0-9]+(?:,[0-9]{3})*)\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF)?";
+        let amount_pat = r"(USD|EUR|GBP|CAD|AUD|JPY|CHF|\$|€|£)?\s*([0-9]+(?:,[0-9]{3})*\.[0-9]{1,4}|[0-9]+(?:,[0-9]{3})+|[0-9]+,[0-9]{2}|[0-9]+)\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF)?";
         vec![
             Regex::new(&format!(r"(?im)\bgrand\s+total\b\s*[:\s]\s*{amount_pat}"))
                 .expect("grand total regex"),

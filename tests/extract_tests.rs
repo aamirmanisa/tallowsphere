@@ -516,6 +516,25 @@ fn test_total_decimal_comma_and_rejects_truncated_candidates() {
     assert!(res2.confidence_bp >= 8500);
     assert!(res2.reasons.is_empty());
 
+    // Comma-grouped integers must match before 2-digit decimal-comma alternation.
+    let usd_grouped = tmp.path().join("usd-grouped.txt");
+    fs::write(&usd_grouped, "Hardware Supply\n2026-12-08\nTotal: $1,234\n").unwrap();
+    let res3 = extract_receipt(&usd_grouped, "USD");
+    let t3 = res3.total.expect("expected $1,234 total");
+    assert_eq!(t3.qty, Dec128::parse("1234").unwrap());
+    assert_eq!(t3.commodity, "USD");
+    assert!(res3.confidence_bp >= 8500);
+    assert!(res3.reasons.is_empty());
+
+    let jpy_grouped = tmp.path().join("jpy-grouped.txt");
+    fs::write(&jpy_grouped, "Tokyo Inn\n2026-12-08\nTotal: JPY 10,000\n").unwrap();
+    let res4 = extract_receipt(&jpy_grouped, "USD");
+    let t4 = res4.total.expect("expected JPY 10,000 total");
+    assert_eq!(t4.qty, Dec128::parse("10000").unwrap());
+    assert_eq!(t4.commodity, "JPY");
+    assert!(res4.confidence_bp >= 8500);
+    assert!(res4.reasons.is_empty());
+
     // Ambiguous / truncated candidates must NEVER silently produce a wrong total.
     for (name, body) in [
         (
