@@ -1,5 +1,6 @@
 //! Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault.
 
+pub mod link;
 pub mod money;
 
 /// Crate name as defined in `Cargo.toml`.
