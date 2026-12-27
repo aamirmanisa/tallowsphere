@@ -46,3 +46,10 @@ Battery-fix re-run (2026-09-16, P1-wave fix binary `796af684…` — closes the
   the exact message; rc=0 or any other error still FAILs.
 - Summary counters are derived from `results.tsv` (the old console counters lost
   subshell `rec()` calls); the line-254 `grep -c || echo 0` quirk is fixed.
+
+To summarize recorded verdicts without Python:
+
+```sh
+rustc --edition=2021 tests/verify/summarize.rs -o /tmp/tallow-summarize
+/tmp/tallow-summarize /tmp/nixe-verify/results.tsv
+```
