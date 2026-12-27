@@ -104,7 +104,8 @@ jobs:
           python3 scripts/check_capability_registry.py
           python3 scripts/check_ffi_symbols.py
           python3 scripts/check_test_coverage.py
-          python3 scripts/check_deny_expiry.py
+          rustc --edition=2021 scripts/check_deny_expiry.rs -o "$RUNNER_TEMP/expiry"
+          "$RUNNER_TEMP/expiry"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             python3 scripts/release_body.py "${GITHUB_REF_NAME}" --check
           fi
