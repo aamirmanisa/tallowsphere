@@ -1,5 +1,7 @@
 //! Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault.
 
+pub mod money;
+
 /// Crate name as defined in `Cargo.toml`.
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
