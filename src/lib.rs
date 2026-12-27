@@ -1,6 +1,7 @@
 //! Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault.
 
 pub mod core_verify;
+pub mod journal;
 pub mod link;
 pub mod money;
 
