@@ -8,7 +8,7 @@ use tallow_ledger::budget::{
     pending_recurring, skip_recurring_period, today_utc,
 };
 use tallow_ledger::core_verify::{run_selftest_outputs, verify_balances_via_core};
-use tallow_ledger::extract::stub_from_file;
+use tallow_ledger::extract::extract_receipt;
 use tallow_ledger::journal::{
     Entry, Posting, Tag, Transaction, TxnStatus, VirtualKind, append_transaction_atomic, balances,
     load_with_includes, net_worth, validate_transaction,
@@ -150,7 +150,7 @@ fn run_ingest(file: &Path, vault_dir: &Path, json: bool) -> ExitCode {
         Ok(v) => v,
         Err(err) => return print_err("ingest", &err.to_string(), json),
     };
-    let extracted = stub_from_file(file);
+    let extracted = extract_receipt(file, &vault.config.default_commodity);
     match vault.ingest_file(file, extracted) {
         Ok(res) => {
             let status = match res.meta.status {
