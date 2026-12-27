@@ -1,0 +1,22 @@
+; Demo chart of accounts and commodity precision declarations
+; All data in examples/demo-vault is synthetic.
+
+commodity 1000.00 USD
+commodity 1000.00 EUR
+
+account Assets:Checking
+account Assets:Savings:Emergency
+account Assets:Savings:Vacation
+account Assets:Cash
+account Liabilities:CreditCard
+account Liabilities:Pending
+account Equity:Opening-Balances
+account Income:Salary
+account Expenses:Housing:Rent
+account Expenses:Food:Groceries
+account Expenses:Food:Coffee
+account Expenses:Utilities:Internet
+account Expenses:Books
+account Expenses:Travel
+account Expenses:Software
+account Expenses:Uncategorized

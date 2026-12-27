@@ -1,0 +1,59 @@
+; Demo ledger (hledger 2.0 compatible) — all data is synthetic.
+include accounts.journal
+
+2026-11-01 * Opening Balances  ; id:demo-open-01
+    Assets:Checking                        4500.00 USD
+    Assets:Savings:Emergency               6200.00 USD
+    Assets:Savings:Vacation                 850.00 USD
+    Assets:Cash                             180.00 USD
+    Liabilities:CreditCard                 -320.00 USD
+    Equity:Opening-Balances
+
+2026-11-01 * Oak Street Apartments  ; id:demo-rent-11, recurring:rent:2026-11
+    Expenses:Housing:Rent                  1650.00 USD
+    Assets:Checking
+
+2026-11-10 * Greenleaf Market  ; id:demo-groc-11
+    Expenses:Food:Groceries                 312.40 USD
+    Assets:Checking
+
+2026-11-15 * FiberNet Home ISP  ; id:demo-isp-11, recurring:internet:2026-11
+    Expenses:Utilities:Internet              65.00 USD
+    Assets:Checking
+
+2026-11-18 * Corner Bakery  ; id:demo-cof-11
+    Expenses:Food:Coffee                     24.50 USD
+    Liabilities:CreditCard
+
+2026-11-22 * Acme Corp Payroll  ; id:demo-pay-11
+    Assets:Checking                        3200.00 USD
+    Income:Salary
+
+2026-12-01 * Oak Street Apartments  ; id:demo-rent-12, recurring:rent:2026-12
+    Expenses:Housing:Rent                  1650.00 USD
+    Assets:Checking
+
+2026-12-04 * Savings Transfer  ; id:demo-sav-12
+    Assets:Savings:Emergency                500.00 USD
+    Assets:Savings:Vacation                 250.00 USD
+    Assets:Checking
+
+2026-12-08 * Metro Books  ; id:demo-book-12
+    Expenses:Books                           32.00 USD
+    Liabilities:CreditCard
+
+2026-12-10 * Metro Books Refund  ; id:demo-book-ref-12
+    Liabilities:CreditCard                   10.00 USD
+    Expenses:Books                          -10.00 USD
+
+2026-12-12 * Greenleaf Market  ; id:demo-groc-12, receipt:sha256:49e6739585d3c125e9c611d88cd6e0e9ce632728a1021ae466c4d6e683f0e2bf
+    Expenses:Food:Groceries                  84.60 USD
+    Assets:Checking
+
+2026-12-15 * Euro Rail Pass (Sample FX)  ; id:demo-eur-12
+    Expenses:Travel                         120.00 EUR @ 1.10 USD
+    Assets:Checking                        -132.00 USD
+
+2026-12-17 * Corner Bakery  ; id:demo-cof-12
+    Expenses:Food:Coffee                     18.25 USD
+    Assets:Cash

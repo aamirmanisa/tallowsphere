@@ -1,0 +1,41 @@
+# Monthly budgets with rollover policies (synthetic demo data)
+# Allowed rollover values: "none", "positive" (default), "all"
+
+[[budgets]]
+account = "Expenses:Food:Groceries"
+monthly_limit = "450.00"
+commodity = "USD"
+rollover = "positive"
+
+[[budgets]]
+account = "Expenses:Food:Coffee"
+monthly_limit = "60.00"
+commodity = "USD"
+rollover = "none"
+
+[[budgets]]
+account = "Expenses:Books"
+monthly_limit = "50.00"
+commodity = "USD"
+rollover = "all"
+
+[[budgets]]
+account = "Expenses:Utilities:Internet"
+monthly_limit = "80.00"
+commodity = "USD"
+rollover = "positive"
+
+# Virtual savings goals (piggy banks) derived from real account balances.
+# Goals never mutate ledger.journal.
+
+[[goals]]
+name = "Emergency Fund"
+account_prefix = "Assets:Savings:Emergency"
+target = "10000.00"
+commodity = "USD"
+
+[[goals]]
+name = "Summer Rail Trip"
+account_prefix = "Assets:Savings:Vacation"
+target = "2500.00"
+commodity = "USD"

@@ -1,0 +1,4 @@
+default_commodity = "USD"
+default_offset_account = "Liabilities:Pending"
+confidence_threshold_bp = 8000
+theme = "dark"
