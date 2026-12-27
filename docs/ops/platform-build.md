@@ -240,12 +240,12 @@ every native test fails at link time with `cannot find -llzma`, which reads as a
 code defect and is not one. The static gates are plain `python3`:
 
 ```text
-python3 scripts/check_backlog_evidence.py          # every DONE backlog row cites a real path
+rustc --edition=2021 scripts/check_backlog_evidence.rs -o /tmp/check-evidence && /tmp/check-evidence          # every DONE backlog row cites a real path
 python3 scripts/docs_examples.py                   # every ```tallow/```tl block is marked and `run` ones execute
-python3 scripts/check_test_coverage.py             # every test target is run or explicitly excluded
+rustc --edition=2021 scripts/check_test_coverage.rs -o /tmp/check-coverage && /tmp/check-coverage             # every test target is run or explicitly excluded
 ```
 
-`scripts/check_backlog_evidence.py` exits 0 on a clean tree and 1 otherwise; a
+`scripts/check_backlog_evidence.rs` exits 0 on a clean tree and 1 otherwise; a
 `path:line` citation fails when the symbol named beside it is not on that line.
 
 `scripts/docs_examples.py` needs a binary from **this** tree: it looks for

@@ -308,11 +308,19 @@ jobs:
           python3 scripts/check_ffi_symbols.py
           python3 scripts/check_capability_registry.py
       - name: Every test target is run or explicitly excluded
-        run: python3 scripts/check_test_coverage.py
+        run: |
+          rustc --edition=2021 --test scripts/check_test_coverage.rs -o "$RUNNER_TEMP/coverage-tests"
+          "$RUNNER_TEMP/coverage-tests"
+          rustc --edition=2021 scripts/check_test_coverage.rs -o "$RUNNER_TEMP/check-coverage"
+          "$RUNNER_TEMP/check-coverage"
       - name: Every DONE backlog row cites a real path
         # A DONE claim whose evidence is `symbol:748` in an unnamed file cannot be
         # checked, and a stale line number is how the claim goes false silently.
-        run: python3 scripts/check_backlog_evidence.py
+        run: |
+          rustc --edition=2021 --test scripts/check_backlog_evidence.rs -o "$RUNNER_TEMP/evidence-tests"
+          "$RUNNER_TEMP/evidence-tests"
+          rustc --edition=2021 scripts/check_backlog_evidence.rs -o "$RUNNER_TEMP/check-evidence"
+          "$RUNNER_TEMP/check-evidence"
       - name: Build the engine for the parity runner
         # --lib as well as --bin: the runner needs target/debug/libtallow.a next
         # to the binary, which only the `staticlib` crate-type target produces.
@@ -337,7 +345,7 @@ jobs:
         # in exactly one shard and the rest spread evenly.
         #
         # The target list stays as literal `--test <name>` text on purpose:
-        # scripts/check_test_coverage.py scans ci.yml with
+        # scripts/check_test_coverage.rs scans ci.yml with
         # `re.findall(r"--test\s+([a-z0-9_]+)")` to prove every tests/*.rs file
         # is run or registered as debt. A bare bash array of names broke that
         # gate on the first attempt at this shard.
@@ -528,7 +536,7 @@ jobs:
   # --test-threads=2: each case spawns its own `tallow` process.
   abi-interop:
     name: C ABI and binding generator
-    # `scripts/check_test_coverage.py` scans `tests/*.rs` only, so a crate-local
+    # `scripts/check_test_coverage.rs` scans `tests/*.rs` only, so a crate-local
     # test target is enforced by nothing unless a job names it. The binding
     # generator's end-to-end test compiles a real `.so` with `cc` and dlopens it,
     # and `tallow build --emit=header` is exercised on both fixtures, because the
@@ -569,7 +577,7 @@ jobs:
       - name: The fixtures are programs the parser accepts
         # A fixture the language rejects cannot be evidence about the compiler.
         # This target lives in the root crate because the generator cannot depend
-        # on `tallow`; it is named here so check_test_coverage.py accounts for it.
+        # on `tallow`; it is named here so check_test_coverage.rs accounts for it.
         run: |
           cargo test --locked --test bindgen_fixtures_parse
           # The C-ABI return convention, checked against clang's own lowering for
@@ -945,7 +953,7 @@ jobs:
       # installed. Measured on run 42344762311: placed before that step, all 13
       # fixtures died with "ld.bfd: cannot find -lbz2".
       #
-      # scripts/check_test_coverage.py finds targets by the literal
+      # scripts/check_test_coverage.rs finds targets by the literal
       # `--test <name>` text, so the step that runs it must keep that text.
       - name: Ensure the native toolchain (clang + liblzma/libbz2)
         # The native plane links generated programs through clang, and the

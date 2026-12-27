@@ -103,7 +103,8 @@ jobs:
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then exit "$rc"; fi
           python3 scripts/check_capability_registry.py
           python3 scripts/check_ffi_symbols.py
-          python3 scripts/check_test_coverage.py
+          rustc --edition=2021 scripts/check_test_coverage.rs -o "$RUNNER_TEMP/check-coverage"
+          "$RUNNER_TEMP/check-coverage"
           rustc --edition=2021 scripts/check_deny_expiry.rs -o "$RUNNER_TEMP/expiry"
           "$RUNNER_TEMP/expiry"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
