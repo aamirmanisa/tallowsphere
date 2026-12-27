@@ -1,7 +1,10 @@
 //! Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault.
 
+pub mod core_verify;
 pub mod link;
 pub mod money;
+
+use std::path::PathBuf;
 
 /// Crate name as defined in `Cargo.toml`.
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -19,17 +22,19 @@ pub fn version_string() -> String {
 #[must_use]
 pub fn help_text() -> String {
     format!(
-        "{NAME} {VERSION}\nOffline double-entry ledger and SHA-256 content-addressed receipt vault.\n\nUSAGE:\n    {NAME} [OPTIONS]\n\nOPTIONS:\n    -h, --help       Print help information\n    -V, --version    Print version information\n"
+        "{NAME} {VERSION}\nOffline double-entry ledger and SHA-256 content-addressed receipt vault.\n\nUSAGE:\n    {NAME} [OPTIONS]\n\nOPTIONS:\n    --core-selftest <PATH>    Run parity vectors TSV and print canonical outputs\n    -h, --help                Print help information\n    -V, --version             Print version information\n"
     )
 }
 
-/// Parsed top-level CLI action for the M0 bootstrap binary.
+/// Parsed top-level CLI action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     /// Print version string and exit 0.
     Version,
     /// Print help text and exit 0.
     Help,
+    /// Run built-in parity selftest vectors and print canonical outputs.
+    CoreSelftest(PathBuf),
     /// Unknown argument supplied; print error and exit non-zero.
     Unknown(String),
 }
@@ -47,6 +52,10 @@ where
         Some(flag) => match flag.as_str() {
             "-V" | "--version" => CliAction::Version,
             "-h" | "--help" => CliAction::Help,
+            "--core-selftest" => match iter.next() {
+                Some(path) if !path.is_empty() => CliAction::CoreSelftest(PathBuf::from(path)),
+                _ => CliAction::Unknown("--core-selftest (missing path)".to_owned()),
+            },
             _ => CliAction::Unknown(flag),
         },
     }
