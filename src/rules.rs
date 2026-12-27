@@ -234,8 +234,24 @@ impl<'a> CompiledRule<'a> {
     }
 }
 
+/// Formats a [`Dec128`] without trailing fractional zeros or a trailing decimal point
+/// so `-5`, `-5.00`, and `-5.000` (and `0` / `0.00`) produce identical canonical strings.
+fn canonical_decimal_str(qty: Dec128) -> String {
+    let s = qty.format_fixed();
+    if let Some((int_part, frac_part)) = s.split_once('.') {
+        let trimmed = frac_part.trim_end_matches('0');
+        if trimmed.is_empty() {
+            int_part.to_owned()
+        } else {
+            format!("{int_part}.{trimmed}")
+        }
+    } else {
+        s
+    }
+}
+
 /// Computes the deterministic 12-character lowercase hex SHA-256 fingerprint prefix
-/// for a bank CSV row: `SHA256("{account}|{date}|{qty.format_fixed()}|{norm_desc}|{occ_idx}")[..12]`.
+/// for a bank CSV row: `SHA256("{account}|{date}|{canonical_qty}|{norm_desc}|{occ_idx}")[..12]`.
 #[must_use]
 pub fn compute_fingerprint(
     account: &str,
@@ -244,10 +260,8 @@ pub fn compute_fingerprint(
     norm_desc: &str,
     occ_idx: usize,
 ) -> String {
-    let payload = format!(
-        "{account}|{date}|{}|{norm_desc}|{occ_idx}",
-        qty.format_fixed()
-    );
+    let canonical_qty = canonical_decimal_str(qty);
+    let payload = format!("{account}|{date}|{canonical_qty}|{norm_desc}|{occ_idx}");
     sha256_hex(payload.as_bytes())[..12].to_owned()
 }
 
@@ -269,6 +283,29 @@ pub fn existing_fingerprints(journal: &Journal) -> HashSet<String> {
         }
     }
     fps
+}
+
+/// Extracts all linked SHA-256 digests from `; receipt:sha256:<sha>` tags in `journal`.
+#[must_use]
+pub fn existing_receipt_shas(journal: &Journal) -> HashSet<String> {
+    let mut shas = HashSet::new();
+    for entry in &journal.entries {
+        if let Entry::Transaction(txn) = entry {
+            for tag in txn
+                .tags
+                .iter()
+                .chain(txn.postings.iter().flat_map(|p| p.tags.iter()))
+            {
+                if tag.key == "receipt"
+                    && let Some(hex) = tag.value.strip_prefix("sha256:")
+                    && !hex.is_empty()
+                {
+                    shas.insert(hex.to_owned());
+                }
+            }
+        }
+    }
+    shas
 }
 
 /// Parses ordered merchant rules from TOML text (`[[rule]]` array of tables).
@@ -307,11 +344,12 @@ pub fn load_csv_profile_file(path: &Path) -> Result<CsvProfile, RulesError> {
 /// When `auto_attach_exact` is `false`, all receipt matches are staged in
 /// [`ImportPlan::suggested_matches`] without attaching `; receipt:sha256:...` tags.
 /// When `auto_attach_exact` is `true`, a receipt is auto-attached only when:
-/// - receipt status is not [`DocStatus::Approved`] and both `date` and `total` are present
-/// - commodity matches `profile.commodity`
+/// - receipt status is [`DocStatus::Ready`] and both `date` and `total` are present
+/// - commodity is non-empty and matches `profile.commodity`
 /// - `|doc_total| == |row_amount|` exactly
 /// - `vendor_score_bp >= 9000`
 /// - `|day_diff| <= 3`
+/// - no other distinct eligible receipt ties on `(combined_bp, vendor_score_bp, |day_diff|)`
 /// - the receipt has not already been auto-attached to another row in this import
 pub fn import_csv(
     csv_str: &str,
@@ -392,7 +430,7 @@ pub fn import_csv(
             };
         }
 
-        let canonical_qty = qty.format_fixed();
+        let canonical_qty = canonical_decimal_str(qty);
         let occ_key = (account.to_owned(), date, canonical_qty, norm_desc.clone());
         let occ_idx = *occ_counts.get(&occ_key).unwrap_or(&0);
         occ_counts.insert(occ_key, occ_idx + 1);
@@ -455,11 +493,8 @@ pub fn import_csv(
             &commodity,
             &used_auto_shas,
         ) {
-            let can_auto_attach = auto_attach_exact
-                && candidate.exact_amount
-                && candidate.commodity_matches
-                && candidate.score.vendor_score_bp >= AUTO_ATTACH_MIN_VENDOR_BP
-                && candidate.day_diff.unsigned_abs() <= AUTO_ATTACH_MAX_DAYS;
+            let can_auto_attach =
+                auto_attach_exact && candidate.auto_eligible && !candidate.ambiguous_auto;
 
             if can_auto_attach {
                 tags.push(Tag {
@@ -550,8 +585,8 @@ struct ReceiptCandidate<'a> {
     doc_total: Amount,
     day_diff: i64,
     score: MatchScore,
-    exact_amount: bool,
-    commodity_matches: bool,
+    auto_eligible: bool,
+    ambiguous_auto: bool,
 }
 
 fn find_best_receipt_match<'a>(
@@ -564,6 +599,9 @@ fn find_best_receipt_match<'a>(
     used_auto_shas: &HashSet<String>,
 ) -> Option<ReceiptCandidate<'a>> {
     let mut best: Option<ReceiptCandidate<'a>> = None;
+    let mut auto_best_key: Option<(u16, u16, u64)> = None;
+    let mut auto_best_sha: Option<&'a str> = None;
+    let mut auto_tied = false;
 
     for doc in docs {
         if doc.status == DocStatus::Approved || used_auto_shas.contains(&doc.sha256) {
@@ -581,7 +619,7 @@ fn find_best_receipt_match<'a>(
         if !doc_comm.is_empty() && !row_comm.is_empty() && doc_comm != row_comm {
             continue;
         }
-        let commodity_matches = doc_comm == row_comm;
+        let commodity_matches = !doc_comm.is_empty() && doc_comm == row_comm;
 
         let vendor = doc.vendor.as_deref().unwrap_or("");
         let day_diff = doc_date.days_since(&row_date);
@@ -605,26 +643,64 @@ fn find_best_receipt_match<'a>(
         }
 
         let exact_amount = dec_abs_eq(doc_total.qty, row_qty);
+        let auto_eligible = doc.status == DocStatus::Ready
+            && exact_amount
+            && commodity_matches
+            && score.vendor_score_bp >= AUTO_ATTACH_MIN_VENDOR_BP
+            && day_diff.unsigned_abs() <= AUTO_ATTACH_MAX_DAYS;
+
+        if auto_eligible {
+            let rank = (
+                score.combined_bp,
+                score.vendor_score_bp,
+                day_diff.unsigned_abs(),
+            );
+            match auto_best_key {
+                None => {
+                    auto_best_key = Some(rank);
+                    auto_best_sha = Some(doc.sha256.as_str());
+                    auto_tied = false;
+                }
+                Some(prev) => {
+                    let cmp_rank = (rank.0, rank.1, std::cmp::Reverse(rank.2));
+                    let cmp_prev = (prev.0, prev.1, std::cmp::Reverse(prev.2));
+                    match cmp_rank.cmp(&cmp_prev) {
+                        Ordering::Greater => {
+                            auto_best_key = Some(rank);
+                            auto_best_sha = Some(doc.sha256.as_str());
+                            auto_tied = false;
+                        }
+                        Ordering::Equal if auto_best_sha != Some(doc.sha256.as_str()) => {
+                            auto_tied = true;
+                        }
+                        Ordering::Equal | Ordering::Less => {}
+                    }
+                }
+            }
+        }
+
         let candidate = ReceiptCandidate {
             doc,
             doc_date,
             doc_total,
             day_diff,
             score,
-            exact_amount,
-            commodity_matches,
+            auto_eligible,
+            ambiguous_auto: false,
         };
 
         let replace = match &best {
             None => true,
             Some(curr) => {
                 let c_key = (
+                    candidate.auto_eligible,
                     candidate.score.combined_bp,
                     candidate.score.vendor_score_bp,
                     std::cmp::Reverse(candidate.day_diff.unsigned_abs()),
                     std::cmp::Reverse(candidate.doc.sha256.as_str()),
                 );
                 let b_key = (
+                    curr.auto_eligible,
                     curr.score.combined_bp,
                     curr.score.vendor_score_bp,
                     std::cmp::Reverse(curr.day_diff.unsigned_abs()),
@@ -636,6 +712,13 @@ fn find_best_receipt_match<'a>(
         if replace {
             best = Some(candidate);
         }
+    }
+
+    if let Some(ref mut winner) = best
+        && winner.auto_eligible
+        && auto_tied
+    {
+        winner.ambiguous_auto = true;
     }
 
     best
@@ -661,6 +744,12 @@ fn dec_abs_eq(a: Dec128, b: Dec128) -> bool {
 fn compile_rules(rules: &[Rule]) -> Result<Vec<CompiledRule<'_>>, RulesError> {
     let mut compiled = Vec::with_capacity(rules.len());
     for rule in rules {
+        if rule.account.trim().is_empty() {
+            return Err(RulesError::InvalidAccount(format!(
+                "rule `{}` has empty account",
+                rule.pattern
+            )));
+        }
         match rule.kind {
             RuleKind::Contains => compiled.push(CompiledRule::Contains {
                 lower: rule.pattern.to_lowercase(),
@@ -702,15 +791,15 @@ fn parse_rule_tag(raw: &str) -> Option<Tag> {
 }
 
 fn sanitize_single_line(s: &str) -> String {
-    s.trim()
-        .chars()
+    s.chars()
         .map(|c| match c {
-            '\r' | '\n' | '\t' => ' ',
+            '\r' | '\n' | '\t' | ';' => ' ',
             other => other,
         })
         .collect::<String>()
-        .trim()
-        .to_owned()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_csv_amount(raw: &str, row_num: usize) -> Result<Dec128, RulesError> {

@@ -5,12 +5,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tallow_ledger::extract::ExtractedReceipt;
-use tallow_ledger::journal::{parse_journal, validate_transaction};
+use tallow_ledger::journal::{format_transaction, parse_journal, validate_transaction};
 use tallow_ledger::link::{MatchVerdict, normalize_name};
 use tallow_ledger::money::{Amount, Date, Dec128};
 use tallow_ledger::rules::{
-    CsvProfile, Rule, RuleKind, RulesError, compute_fingerprint, existing_fingerprints, import_csv,
-    load_csv_profile_toml, load_rules_toml,
+    CsvProfile, Rule, RuleKind, RulesError, compute_fingerprint, existing_fingerprints,
+    existing_receipt_shas, import_csv, load_csv_profile_toml, load_rules_toml,
 };
 use tallow_ledger::vault::{DocMeta, DocStatus, Vault, sha256_hex};
 
@@ -78,7 +78,7 @@ fn test_compute_fingerprint_matches_sha256_prefix() {
     let qty = dec("-5.00");
     let norm = normalize_name("BLUE BOTTLE #42");
     let fp = compute_fingerprint("Assets:Checking", d, qty, &norm, 0);
-    let expected_input = format!("Assets:Checking|2026-03-10|-5.00|{norm}|0");
+    let expected_input = format!("Assets:Checking|2026-03-10|-5|{norm}|0");
     let expected = &sha256_hex(expected_input.as_bytes())[..12];
     assert_eq!(fp, expected);
     assert_eq!(fp.len(), 12);
@@ -790,4 +790,304 @@ account = "Expenses:Food:Coffee"
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_semicolon_in_description_and_payee_preserves_fp_tag_roundtrip() {
+    let csv_data = "\
+date,desc,amount
+2026-03-10,CAFE; ROASTERY,-5.00
+2026-03-11,RULE MATCH; RAW,-8.00
+";
+    let rules = vec![Rule {
+        pattern: "rule match".to_owned(),
+        kind: RuleKind::Contains,
+        payee: Some("Clean; Payee".to_owned()),
+        account: "Expenses:Food".to_owned(),
+        tags: Vec::new(),
+    }];
+    let plan = import_csv(
+        csv_data,
+        "Assets:Checking",
+        &default_profile(),
+        &rules,
+        &HashSet::new(),
+        &[],
+        false,
+    )
+    .expect("import succeeds");
+
+    assert_eq!(plan.transactions.len(), 2);
+    assert!(!plan.transactions[0].description.contains(';'));
+    assert_eq!(plan.transactions[0].description, "CAFE ROASTERY");
+    assert_eq!(plan.transactions[1].description, "Clean Payee");
+
+    let expected_fps: HashSet<String> = plan
+        .transactions
+        .iter()
+        .map(|t| {
+            t.tags
+                .iter()
+                .find(|tag| tag.key == "fp")
+                .expect("fp tag")
+                .value
+                .clone()
+        })
+        .collect();
+
+    let rendered: String = plan.transactions.iter().map(format_transaction).collect();
+    let parsed = parse_journal(&rendered).expect("round-trip journal parses");
+    let parsed_fps = existing_fingerprints(&parsed);
+    assert_eq!(parsed_fps, expected_fps);
+}
+
+#[test]
+fn test_cli_cross_import_does_not_reuse_linked_receipt() {
+    let dir = temp_dir("cli_cross_import");
+    let vault_dir = dir.join("vault");
+    let csv1 = dir.join("week1.csv");
+    let csv2 = dir.join("week2.csv");
+    let receipt_path = dir.join("receipt.txt");
+
+    let init_out = Command::new(bin_path())
+        .args(["init", vault_dir.to_str().unwrap(), "--json"])
+        .output()
+        .expect("run init");
+    assert!(init_out.status.success());
+
+    fs::write(&receipt_path, b"BLUE BOTTLE 2026-03-10 5.00 USD").expect("write receipt");
+    let vault = Vault::open(&vault_dir).expect("open vault");
+    let ingested = vault
+        .ingest_file(
+            &receipt_path,
+            ExtractedReceipt {
+                vendor: Some("Blue Bottle".to_owned()),
+                date: Some(date("2026-03-10")),
+                total: Some(Amount {
+                    qty: dec("5.00"),
+                    commodity: "USD".to_owned(),
+                }),
+                confidence_bp: 9500,
+                snippet: "BLUE BOTTLE".to_owned(),
+                reasons: Vec::new(),
+                adapter: "test".to_owned(),
+            },
+        )
+        .expect("ingest receipt");
+
+    // Week 1 CSV attaches the receipt.
+    fs::write(&csv1, "date,desc,amount\n2026-03-10,Blue Bottle,-5.00\n").expect("write csv1");
+    let out1 = Command::new(bin_path())
+        .args([
+            "import",
+            csv1.to_str().unwrap(),
+            "--account",
+            "Assets:Checking",
+            "--vault",
+            vault_dir.to_str().unwrap(),
+            "--auto-attach-exact",
+            "--json",
+        ])
+        .output()
+        .expect("import week1");
+    assert!(out1.status.success());
+    let s1 = String::from_utf8(out1.stdout).expect("utf8");
+    assert!(s1.contains("\"auto_attached_count\":1"), "got: {s1}");
+
+    // Verify existing_receipt_shas sees the linked receipt.
+    let journal_text = fs::read_to_string(vault_dir.join("ledger.journal")).expect("read journal");
+    let journal = parse_journal(&journal_text).expect("parse journal");
+    assert!(existing_receipt_shas(&journal).contains(&ingested.sha256));
+
+    // Week 2 CSV has a distinct transaction on 2026-03-11 (within 3 days of receipt)
+    // and MUST NOT auto-attach or re-suggest the already-linked receipt.
+    fs::write(&csv2, "date,desc,amount\n2026-03-11,Blue Bottle,-5.00\n").expect("write csv2");
+    let out2 = Command::new(bin_path())
+        .args([
+            "import",
+            csv2.to_str().unwrap(),
+            "--account",
+            "Assets:Checking",
+            "--vault",
+            vault_dir.to_str().unwrap(),
+            "--auto-attach-exact",
+            "--json",
+        ])
+        .output()
+        .expect("import week2");
+    assert!(out2.status.success());
+    let s2 = String::from_utf8(out2.stdout).expect("utf8");
+    assert!(s2.contains("\"imported_count\":1"), "got: {s2}");
+    assert!(s2.contains("\"auto_attached_count\":0"), "got: {s2}");
+    assert!(s2.contains("\"suggested_matches\":[]"), "got: {s2}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_quarantined_doc_never_auto_attached_but_staged() {
+    let csv_data = "date,desc,amount\n2026-03-10,Blue Bottle,-5.00\n";
+    let quarantined = make_doc(
+        &sha('q'),
+        Some("Blue Bottle"),
+        Some("2026-03-10"),
+        Some(("5.00", "USD")),
+        DocStatus::Quarantined,
+    );
+
+    let plan = import_csv(
+        csv_data,
+        "Assets:Checking",
+        &default_profile(),
+        &[],
+        &HashSet::new(),
+        &[quarantined],
+        true,
+    )
+    .expect("import succeeds");
+
+    assert_eq!(plan.auto_attached_count, 0);
+    assert!(
+        !plan.transactions[0].tags.iter().any(|t| t.key == "receipt"),
+        "quarantined doc must NOT be auto-attached"
+    );
+    assert_eq!(plan.suggested_matches.len(), 1);
+    assert_eq!(plan.suggested_matches[0].doc_sha256, sha('q'));
+    assert!(!plan.suggested_matches[0].auto_attached);
+}
+
+#[test]
+fn test_ambiguous_tied_exact_receipts_are_staged_not_auto_attached() {
+    let csv_data = "date,desc,amount\n2026-03-10,Blue Bottle,-5.00\n";
+    let doc_a = make_doc(
+        &sha('a'),
+        Some("Blue Bottle"),
+        Some("2026-03-10"),
+        Some(("5.00", "USD")),
+        DocStatus::Ready,
+    );
+    let doc_b = make_doc(
+        &sha('b'),
+        Some("Blue Bottle"),
+        Some("2026-03-10"),
+        Some(("5.00", "USD")),
+        DocStatus::Ready,
+    );
+
+    let plan = import_csv(
+        csv_data,
+        "Assets:Checking",
+        &default_profile(),
+        &[],
+        &HashSet::new(),
+        &[doc_a, doc_b],
+        true,
+    )
+    .expect("import succeeds");
+
+    assert_eq!(plan.auto_attached_count, 0);
+    assert!(
+        !plan.transactions[0].tags.iter().any(|t| t.key == "receipt"),
+        "ambiguous tie must NOT auto-attach either receipt"
+    );
+    assert_eq!(plan.suggested_matches.len(), 1);
+    assert!(!plan.suggested_matches[0].auto_attached);
+}
+
+#[test]
+fn test_fingerprint_canonicalizes_trailing_decimal_zeros() {
+    let d = date("2026-03-10");
+    let norm = normalize_name("Blue Bottle");
+    let fp_int = compute_fingerprint("Assets:Checking", d, dec("-5"), &norm, 0);
+    let fp_2 = compute_fingerprint("Assets:Checking", d, dec("-5.00"), &norm, 0);
+    let fp_3 = compute_fingerprint("Assets:Checking", d, dec("-5.000"), &norm, 0);
+    assert_eq!(fp_int, fp_2);
+    assert_eq!(fp_2, fp_3);
+
+    let fp_z0 = compute_fingerprint("Assets:Checking", d, dec("0"), &norm, 0);
+    let fp_z2 = compute_fingerprint("Assets:Checking", d, dec("0.00"), &norm, 0);
+    let fp_nz = compute_fingerprint("Assets:Checking", d, dec("-0.00"), &norm, 0);
+    assert_eq!(fp_z0, fp_z2);
+    assert_eq!(fp_z2, fp_nz);
+
+    // Mixed-scale identical same-day rows share the same occ_key sequence (0, 1).
+    let csv_mixed = "\
+date,desc,amount
+2026-03-10,Blue Bottle,-5
+2026-03-10,Blue Bottle,-5.00
+";
+    let plan = import_csv(
+        csv_mixed,
+        "Assets:Checking",
+        &default_profile(),
+        &[],
+        &HashSet::new(),
+        &[],
+        false,
+    )
+    .expect("import succeeds");
+    assert_eq!(plan.transactions.len(), 2);
+    let fp0 = plan.transactions[0]
+        .tags
+        .iter()
+        .find(|t| t.key == "fp")
+        .unwrap()
+        .value
+        .clone();
+    let fp1 = plan.transactions[1]
+        .tags
+        .iter()
+        .find(|t| t.key == "fp")
+        .unwrap()
+        .value
+        .clone();
+    assert_eq!(fp0, fp_int);
+    assert_ne!(fp0, fp1);
+    assert_eq!(
+        fp1,
+        compute_fingerprint("Assets:Checking", d, dec("-5.00"), &norm, 1)
+    );
+}
+
+#[test]
+fn test_empty_rule_account_and_empty_doc_commodity_guards() {
+    let bad_rules = vec![Rule {
+        pattern: "coffee".to_owned(),
+        kind: RuleKind::Contains,
+        payee: None,
+        account: "   ".to_owned(),
+        tags: Vec::new(),
+    }];
+    let err = import_csv(
+        "date,desc,amount\n",
+        "Assets:Checking",
+        &default_profile(),
+        &bad_rules,
+        &HashSet::new(),
+        &[],
+        false,
+    )
+    .expect_err("empty rule account must fail");
+    assert!(matches!(err, RulesError::InvalidAccount(_)), "got: {err}");
+
+    // Doc with empty commodity must NOT auto-attach to a USD bank row.
+    let doc_no_comm = make_doc(
+        &sha('e'),
+        Some("Blue Bottle"),
+        Some("2026-03-10"),
+        Some(("5.00", "")),
+        DocStatus::Ready,
+    );
+    let plan = import_csv(
+        "date,desc,amount\n2026-03-10,Blue Bottle,-5.00\n",
+        "Assets:Checking",
+        &default_profile(),
+        &[],
+        &HashSet::new(),
+        &[doc_no_comm],
+        true,
+    )
+    .expect("import succeeds");
+    assert_eq!(plan.auto_attached_count, 0);
+    assert_eq!(plan.suggested_matches.len(), 1);
 }

@@ -10,7 +10,8 @@ use tallow_ledger::journal::{
 };
 use tallow_ledger::money::{Amount, Date, Dec128};
 use tallow_ledger::rules::{
-    CsvProfile, existing_fingerprints, import_csv, load_csv_profile_file, load_rules_file,
+    CsvProfile, existing_fingerprints, existing_receipt_shas, import_csv, load_csv_profile_file,
+    load_rules_file,
 };
 use tallow_ledger::vault::{DocStatus, Vault, is_valid_sha256, sha256_hex};
 use tallow_ledger::{
@@ -345,6 +346,7 @@ fn run_import(args: &ImportArgs) -> ExitCode {
         Err(err) => return print_err("import", &err.to_string(), args.json),
     };
     let existing_fps = existing_fingerprints(&journal);
+    let linked_shas = existing_receipt_shas(&journal);
 
     let rules_path = vault.root.join("rules/merchants.toml");
     let rules = if rules_path.is_file() {
@@ -367,8 +369,11 @@ fn run_import(args: &ImportArgs) -> ExitCode {
         },
     };
 
-    let docs = match vault.list_docs() {
-        Ok(d) => d,
+    let docs: Vec<_> = match vault.list_docs() {
+        Ok(d) => d
+            .into_iter()
+            .filter(|doc| !linked_shas.contains(&doc.sha256))
+            .collect(),
         Err(err) => return print_err("import", &err.to_string(), args.json),
     };
 
