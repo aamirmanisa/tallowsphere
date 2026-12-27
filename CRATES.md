@@ -1,6 +1,6 @@
 # Rust packages
 
-19 tracked Cargo packages. Each row links to the manifest with its complete dependency list.
+20 tracked Cargo packages. Each row links to the manifest with its complete dependency list.
 Local dependencies include optional, build, development and platform-specific path entries.
 
 | Package | Version | Build | Responsibility | Direct local dependencies |
@@ -24,6 +24,7 @@ Local dependencies include optional, build, development and platform-specific pa
 | [tallow-rt-core](crates/tallow-rt-core/Cargo.toml) | 0.1.1 | Workspace | Minimal pure-std/libc runtime staticlib for compiled Tallow programs | — |
 | [tallow-svid](crates/tallow-svid/Cargo.toml) | 0.1.0 | Workspace | SPIFFE-style SVID workload identity for Tallow (W3 identity wave) | tallow-crypto |
 | [tallow-fuzz](fuzz/Cargo.toml) | 0.0.0 | Separate | Workspace fuzz targets | tallow-crypto |
+| [tallow-forge](tools/forge/Cargo.toml) | 0.1.0 | Separate | Rust development and verification CLI | — |
 
 Stage new manifests before running `python3 scripts/check_inventory.py --write`.
 See [architecture](ARCHITECTURE.md) and [protocols](PROTOCOLS.md).
