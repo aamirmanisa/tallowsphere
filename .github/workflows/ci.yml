@@ -126,3 +126,5 @@ jobs:
           diff -u "$TMP_DIR/rust.txt" "$TMP_DIR/built.txt"
           echo "3-way parity (+ built binary) PASSED: $(wc -l < "$TMP_DIR/expected.txt") vectors"
 
+      - name: Validate receipt extraction schema
+        run: tallow schema check schemas/receipt-generic.extraction.schema.json
