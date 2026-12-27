@@ -1,86 +1,133 @@
-# tallow-ledger
+<div align="center">
 
-[![CI](https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tallow-ledger-hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tallow-ledger-hero-light.png">
+  <img src="assets/tallow-ledger-hero-light.png" alt="tallow-ledger — offline plain-text ledger and receipt vault" width="100%">
+</picture>
 
-**Ultra-light, offline-only double-entry ledger, SHA-256 content-addressed receipt vault, and 6-tab `ratatui` TUI — compatible with `hledger 2.0`.**
+# Tallow Ledger (`tallow-ledger`)
 
-`tallow-ledger` bridges plain-text accounting (`hledger 2.0`), personal finance automation (budgets with rollover, virtual savings goals, recurring queues, bank CSV import with merchant rules), and an inert, deduplicated receipt/invoice vault into a **single stripped `1.32 MiB` Rust binary** with zero runtime dependencies and zero network code.
+**Your personal finances and receipts in plain text — 100% offline, verified to the cent, in a single 1.32 MiB binary.**
+
+<p>
+  <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;·&nbsp;
+  <a href="#how-a-vault-works">How It Works</a> &nbsp;·&nbsp;
+  <a href="#interactive-tui">6-Tab TUI</a> &nbsp;·&nbsp;
+  <a href="#benchmarks">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="#honest-limits--security">Security &amp; Limits</a> &nbsp;·&nbsp;
+  <a href="#roadmap">Roadmap</a>
+</p>
+
+<p>
+  <a href="https://github.com/aamirmanisa/tallow-ledger/releases"><img src="https://img.shields.io/badge/version-0.1.0-E39B3E?style=flat-square&labelColor=171513" alt="Version 0.1.0"></a>
+  <img src="https://img.shields.io/badge/binary-1.32%20MiB-E39B3E?style=flat-square&labelColor=171513" alt="1.32 MiB stripped release binary">
+  <img src="https://img.shields.io/badge/hledger-2.0%20compatible-6E675D?style=flat-square&labelColor=171513" alt="hledger 2.0 compatible">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6E675D?style=flat-square&labelColor=171513" alt="MIT License"></a>
+  <a href="https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml"><img src="https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml/badge.svg" alt="CI build status"></a>
+</p>
+
+</div>
+
+`tallow-ledger` brings **plain-text double-entry accounting** (`hledger 2.0` compatible), **everyday budgeting & bank CSV import**, a **deduplicated SHA-256 receipt vault**, and a **6-tab terminal interface** into one self-contained Rust binary with zero runtime dependencies and zero network code.
+
+> [!NOTE]
+> **Zero cloud. Zero subscriptions. Zero runtime AI.** No HTTP/TLS stack, no Plaid bank logins, no telemetry, and no required database daemon. Your books stay readable `.journal` files you can open in any editor or track with `git`.
 
 ---
 
-## Why & Architecture
+## Why Use Tallow Ledger?
 
-- **Plain-text source of truth:** Your books live in lossless `hledger 2.0`-compatible `.journal` files — readable, diffable, git-friendly, and directly usable alongside `hledger`.
-- **SHA-256 content-addressed receipt vault:** Ingested receipts, invoices, and notes are stored as inert bytes under `docs/sha256/ab/cd/<sha256>.<ext>` with automatic deduplication, compact `docs/meta/<sha256>.toml` sidecars, and a `quarantine/` queue whenever fields are missing or low-confidence.
-- **Exact fixed-point arithmetic (zero `f64`):** All money math uses `Dec128` (`i128` fixed-point with banker's `half-even` rounding) and integer basis points (`0..=10000`) for matching and progress metrics.
-- **Dual-plane Tallow oracle (`tallow-core/core.tl`):** Canonical decimal math, balance checking, vendor normalization, and `match-score` rules are mirrored in a dual-plane Tallow (`.tl`) core verified in CI across **57 golden vectors** (`tallow run --interpret` == `tallow run --require-native` == built `tallow-core/core` == Rust `--core-selftest`). End users do **not** need `tallow` installed at runtime.
-- **Offline & private by design:** No `tokio`/async runtime, no HTTP/TLS stack, no telemetry, no mandatory SQLite/C libraries, owner-only Unix permissions (`0700`/`0600`) on created vaults, and `RLIMIT_CORE = 0` dump hardening on Unix startup.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>📒 Plain-Text Books You Own Forever</strong><br>
+      Lossless <code>hledger 2.0</code>-compatible <code>.journal</code> files — human-readable, diffable, git-friendly, and directly usable alongside <code>hledger</code>.
+    </td>
+    <td width="50%" valign="top">
+      <strong>🧾 Deduplicated Receipt Vault</strong><br>
+      Drop HTML, TXT, EML, PDF, or image receipts into <code>inbox/</code>. Files are stored as inert SHA-256 blobs with TOML metadata and a <code>quarantine/</code> review queue for ambiguous items.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>🧮 Exact Money Math (Zero <code>f64</code>)</strong><br>
+      All arithmetic uses <code>Dec128</code> (<code>i128</code> fixed-point with banker's half-even rounding) and integer basis points (<code>0..=10000</code>), cross-checked against a dual-plane Tallow oracle (57/57 vectors).
+    </td>
+    <td width="50%" valign="top">
+      <strong>🔒 Offline &amp; Hardened by Design</strong><br>
+      Single <strong>1.32 MiB</strong> stripped binary, zero network libraries, owner-only Unix permissions (<code>0700</code>/<code>0600</code>) on new vaults, and <code>RLIMIT_CORE = 0</code> dump hardening on startup.
+    </td>
+  </tr>
+</table>
+
+---
+
+## How a Vault Works
+
+```mermaid
+flowchart LR
+    A[inbox/<br/>Receipts & Bank CSVs] --> B[Ingest & Rules<br/>Merchant + Extractors]
+    B -->|Clean match| C[docs/sha256/<br/>Inert Deduplicated Blobs]
+    B -->|Low confidence| Q[quarantine/<br/>Manual Review Queue]
+    C --> D[ledger.journal<br/>hledger 2.0 Source of Truth]
+    Q --> D
+    D --> E[6-Tab Ratatui TUI<br/>CLI & --json Output]
+```
+
+<details>
+<summary><strong>Inspect the full vault directory layout</strong></summary>
 
 ```text
 my-finances/
-├── ledger.toml                 # Default commodity, offset account, threshold, theme
-├── ledger.journal              # Source of truth (hledger 2.0 compatible)
-├── accounts.journal            # Chart of accounts & commodity precision directives
-├── budgets.toml                # Monthly rollover budgets & virtual savings goals
-├── recurring.toml              # Recurring templates & skipped periods
-├── rules/merchants.toml        # Ordered contains / regex-lite categorization rules
-├── inbox/                      # Drop HTML/TXT/EML/PDF/image receipts & bank CSVs
+├── ledger.toml                   # Default commodity, offset account, threshold, theme
+├── ledger.journal                # Source of truth (hledger 2.0 compatible)
+├── accounts.journal              # Chart of accounts & commodity precision directives
+├── budgets.toml                  # Monthly rollover budgets & virtual savings goals
+├── recurring.toml                # Recurring templates & skipped periods
+├── rules/merchants.toml          # Ordered contains / regex-lite categorization rules
+├── inbox/                        # Drop HTML/TXT/EML/PDF/image receipts & bank CSVs
 ├── docs/
 │   ├── sha256/ab/cd/<sha>.<ext>  # Immutable content-addressed blobs
 │   └── meta/<sha>.toml           # Extracted metadata & status
-└── quarantine/<sha>.toml       # Staged/ambiguous items awaiting review
+└── quarantine/<sha>.toml         # Staged/ambiguous items awaiting review
 ```
+
+</details>
 
 ---
 
-## Measured Benchmarks (`v0.1.0`)
+## Quick Start
 
-All numbers below were measured directly on `linux-x86_64` (4× Intel(R) Xeon(R) CPU @ 2.30 GHz) using the shipped release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
+### 1. Install or Build
 
-| Metric | Measured Value | Design Target | Notes |
-|---|---:|---:|---|
-| Stripped release binary size | **`1,382,104` bytes (`1.32 MiB`)** | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
-| CLI startup floor (`--version`) | **`3.11 ms`** median (3.03–3.77 ms) | — | 10 runs |
-| 10,000-txn `parse_journal` | **`51.933 ms`** | — | `866,591` bytes, `tests/perf_tests.rs` (release) |
-| 10,000-txn `validate_transaction` | **`7.592 ms`** | — | All 10,000 balanced transactions |
-| 10,000-txn `balances` | **`10.609 ms`** | — | Exact `Dec128` aggregation |
-| 10,000-txn `parse + validate + balances` | **`70.134 ms`** | `< 5 ms` *(aspirational)* | See note below |
-| 10,000-txn `net_worth` (standalone) | **`10.040 ms`** | — | Includes `balances` pass |
-| CLI cold-start (`bal` on 10k-txn vault) | **`75.04 ms`** median (70.78–84.24 ms) | — | 10 runs, includes process spawn + disk read |
-| `tallow-core` 3-way parity | **`57 / 57` vectors** | 100% | `--interpret` == `--require-native` == built == Rust |
-| Extraction schema check | **`5` fields valid** | Pass | `schemas/receipt-generic.extraction.schema.json` |
+Prebuilt stripped release tarballs (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64`) are published on every `v*` tag with `.sha256` checksums, embedded `cargo-auditable` metadata, keyless Sigstore bundles, and GitHub SLSA v1.2 provenance attestations.
 
-> **Honest note on the `5 ms` target:** The initial design doc set an aspirational `< 5 ms` goal for 10,000 transactions. The current lossless parser and validator prioritize binary lightness (`opt-level = "z"` -> `1.32 MiB`), code simplicity, and exactness over zero-copy arena parsing, landing at **`70.1 ms`** in-process / **`75.0 ms`** CLI cold start for 10k transactions (~1 year of heavy personal accounting is ~1,000–2,000 transactions, so typical vaults complete in `< 15 ms`). Zero-copy borrowing and `opt-level = 3` benchmarks are tracked as future optimizations.
+Or build from source (**Rust 1.88+**, edition 2024):
 
-Reproduce these measurements yourself:
-
-```bash
-cargo build --release --locked
-stat -c%s target/release/tallow-ledger
-cargo test --release --locked --test perf_tests -- --nocapture
+```console
+$ git clone https://github.com/aamirmanisa/tallow-ledger.git && cd tallow-ledger
+$ cargo build --release --locked
+$ ./target/release/tallow-ledger --version
 ```
 
----
+### 2. Choose Your Starting Path
 
-## Quickstart
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Path A — Try the Synthetic Demo Vault (60 sec)</strong><br>
+      Explore fake accounts, FX costs, rollover budgets, savings goals, a linked HTML receipt, and a quarantined stub in <code>examples/demo-vault/</code>.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Path B — Start Your Own Vault</strong><br>
+      Initialize a private <code>~/finances</code> folder, ingest a receipt, log a transaction, dry-run a bank CSV import, and open the TUI.
+    </td>
+  </tr>
+</table>
 
-### Build from source
-
-Requires Rust `1.88+` (edition 2024):
-
-```bash
-git clone https://github.com/aamirmanisa/tallow-ledger.git
-cd tallow-ledger
-cargo build --release --locked
-./target/release/tallow-ledger --version
-```
-
-Prebuilt stripped release tarballs for `linux-x86_64`, `linux-aarch64`, `macos-aarch64`, and `macos-x86_64` are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) on every `v*` tag, along with `.sha256` checksums, embedded `cargo-auditable` dependency metadata, keyless Sigstore `.sigstore.json` bundles, and GitHub SLSA v1.2 build provenance attestations.
-
-### Try the included synthetic demo vault
-
-`examples/demo-vault/` contains completely fake sample accounts, transactions (including FX cost notation, refunds, and recurring tags), monthly rollover budgets, virtual savings goals, merchant rules, one linked HTML receipt (`schema.org/Order` JSON-LD), one quarantined incomplete stub, and sample inbox files:
+<details open>
+<summary><strong>Path A: Explore <code>examples/demo-vault/</code></strong></summary>
 
 ```bash
 BIN=./target/release/tallow-ledger
@@ -96,13 +143,18 @@ V=examples/demo-vault
 "$BIN" tui --vault "$V"
 ```
 
-*(Git does not preserve `0700`/`0600` file modes after cloning, so `check` prints informational permission warnings on `examples/demo-vault/` while still exiting `0`. Run `chmod -R go-rwx examples/demo-vault` on a local copy if you want a clean permission check.)*
+> [!TIP]
+> Git doesn't preserve `0700`/`0600` file modes on clone, so `check` prints informational permission warnings on `examples/demo-vault/` (while still exiting `0`). Run `chmod -R go-rwx examples/demo-vault` on a local copy for a clean permission check.
 
-### Start your own vault
+</details>
+
+<details>
+<summary><strong>Path B: Create &amp; Use Your Own Vault</strong></summary>
 
 ```bash
 tallow-ledger init ~/finances
 tallow-ledger ingest ~/Downloads/receipt.html --vault ~/finances
+
 tallow-ledger add \
   --date 2026-12-27 \
   --desc "Corner Bakery" \
@@ -110,69 +162,110 @@ tallow-ledger add \
   --credit Assets:Checking \
   --amount 5.50 \
   --vault ~/finances
+
 tallow-ledger import ~/finances/inbox/checking.csv \
   --account Assets:Checking \
   --vault ~/finances \
   --dry-run
+
 tallow-ledger check --vault ~/finances
 tallow-ledger tui --vault ~/finances
 ```
 
-If you also have `tallow 1.8.0` and a compiled `tallow-core/core`, you can cross-verify every transaction's balance math against the dual-plane `.tl` oracle:
+</details>
+
+---
+
+## Interactive TUI
+
+Launch with `tallow-ledger tui --vault <dir>` (or simply `tallow-ledger` inside any directory containing `ledger.toml`). Readable down to **80×24** terminals with automatic `mtime` reload and 3 built-in color themes (`dark` → `light` → `solarized`).
+
+| Navigation | Action | Workflows & Modals | Action |
+| :--- | :--- | :--- | :--- |
+| <kbd>1</kbd>–<kbd>6</kbd> | Jump to tab (`Dashboard`, `Register`, `Inbox`, `Vault`, `Budgets`, `Net Worth`) | <kbd>a</kbd> | Quick-add balanced transaction modal |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Next / previous tab | <kbd>e</kbd> | Review / approve selected receipt draft |
+| <kbd>j</kbd> / <kbd>k</kbd> (<kbd>↓</kbd> / <kbd>↑</kbd>) | Move selection down / up | <kbd>l</kbd> | Link receipt ↔ transaction (fuzzy or <kbd>m</kbd> manual) |
+| <kbd>g</kbd> / <kbd>G</kbd> (<kbd>Home</kbd> / <kbd>End</kbd>) | Jump to first / last row | <kbd>i</kbd> | Ingest waiting files from `inbox/` (skips symlinks) |
+| <kbd>/</kbd> | Filter active view (<kbd>Enter</kbd> applies, <kbd>Esc</kbd> clears) | <kbd>c</kbd> | Full integrity check (balances, SHA-256 blobs, permissions) |
+| <kbd>Space</kbd> | Toggle focus pane on Budgets tab | <kbd>Enter</kbd> / <kbd>x</kbd> | Confirm / skip pending recurring item (Budgets tab) |
+| <kbd>t</kbd> | Cycle theme (`dark` → `light` → `solarized`) | <kbd>Esc</kbd> / <kbd>q</kbd> / <kbd>Ctrl</kbd>+<kbd>c</kbd> | Close modal / clear filter / quit |
+
+---
+
+## Benchmarks
+
+Measured directly on `linux-x86_64` (4× Intel Xeon @ 2.30 GHz) using the shipped release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
+
+- **Binary size:** `1.32 MiB` (`1,382,104` bytes) — well under the `< 8 MB` target.
+- **CLI startup (`--version`):** `3.11 ms` median.
+- **Typical personal vault (1k–2k txns/year):** completes in **< 15 ms**.
+- **Heavy stress test (10,000 txns):** `70.13 ms` in-process / `75.04 ms` CLI cold start.
+- **Tallow oracle parity:** `57 / 57` golden vectors (100% 3-way match).
+
+<details>
+<summary><strong>View full v0.1.0 benchmark table, 5 ms target note &amp; reproduce commands</strong></summary>
+
+<br>
+
+| Metric | Measured Value | Design Target | Notes |
+| :--- | ---: | :---: | :--- |
+| Stripped release binary size | `1,382,104 B` (**1.32 MiB**) | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
+| CLI startup floor (`--version`) | **3.11 ms** median | — | 10 runs (`3.03–3.77 ms`) |
+| 10,000-txn `parse_journal` | **51.933 ms** | — | `866,591 B`, `tests/perf_tests.rs` |
+| 10,000-txn `validate_transaction` | **7.592 ms** | — | All 10,000 balanced transactions |
+| 10,000-txn `balances` | **10.609 ms** | — | Exact `Dec128` aggregation |
+| 10,000-txn parse + validate + balances | **70.134 ms** | `< 5 ms` *(aspirational)* | See honest note below |
+| 10,000-txn `net_worth` (standalone) | **10.040 ms** | — | Includes balances pass |
+| CLI cold-start (`bal` on 10k-txn vault) | **75.04 ms** median | — | 10 runs (`70.78–84.24 ms`), includes spawn + disk read |
+| `tallow-core` 3-way parity | **57 / 57 vectors** | `100%` | `--interpret == --require-native == built == Rust` |
+| Extraction schema check | **5 fields valid** | Pass | `schemas/receipt-generic.extraction.schema.json` |
+
+**Honest note on the `< 5 ms` target:** The initial design doc set an aspirational `< 5 ms` target for 10,000 transactions. v0.1.0 prioritizes binary lightness (`opt-level = "z"` → 1.32 MiB), code clarity, and exactness over zero-copy arena parsing. Zero-copy borrowing and `opt-level = 3` benchmarks are tracked as future optimizations.
 
 ```bash
-tallow-ledger check --vault ~/finances --verify-core tallow-core/core
+cargo build --release --locked
+stat -c%s target/release/tallow-ledger
+cargo test --release --locked --test perf_tests -- --nocapture
 ```
 
-### Machine-readable `--json` envelope
+</details>
 
-Every data command accepts `--json` and returns a single stable envelope on stdout:
+---
+
+## Scripting, Extractors & Packaging
+
+<details>
+<summary><strong>🤖 Machine-Readable <code>--json</code> Envelope, Optional Extractors &amp; Tallow Oracle</strong></summary>
+
+<br>
+
+**JSON Output:** Every data command supports `--json` and returns a single stable envelope on stdout (errors emit `{"ok":false,"command":"...","error":"..."}` and exit non-zero):
 
 ```json
 {"ok":true,"command":"networth","data":{"totals":[{"commodity":"USD","amount":"10651.25"}]}}
 ```
 
-Errors emit `{"ok":false,"command":"...","error":"..."}` and exit non-zero.
-
-### Optional external extractors
-
-`tallow-ledger` runs standalone with built-in HTML (`schema.org` JSON-LD / `<title>`), plain-text, and `.eml` header/body heuristics. When present on `PATH`, it probes these optional tools with strict fixed `argv` (no shell interpolation), closed `stdin`, `2 MiB` bounded reads, and a 15 s timeout, degrading cleanly to quarantine on failure:
-
+**Optional External Extractors:** Built-in heuristics handle HTML (`schema.org` JSON-LD / `<title>`), plain text, and `.eml` headers/bodies out of the box. When present on `PATH`, `tallow-ledger` safely probes these tools (fixed `argv`, no shell interpolation, closed stdin, 2 MiB bounded reads, 15 s timeout — degrading cleanly to `quarantine/` on failure):
 - `tallow extract` (uses embedded `schemas/receipt-generic.extraction.schema.json`)
-- `pdftotext` (for text-based PDFs)
-- `tesseract` (for image receipts)
+- `pdftotext` (text-based PDFs)
+- `tesseract` (image receipts)
 
----
+**Dual-Plane Tallow Oracle:** End users do **not** need `tallow` installed at runtime. If you have Tallow 1.8.0 and a compiled `tallow-core/core`, you can cross-verify every transaction's balance math against the `.tl` oracle:
 
-## TUI Keybindings
+```bash
+tallow-ledger check --vault ~/finances --verify-core tallow-core/core
+```
 
-Launch with `tallow-ledger tui --vault <dir>` (or simply `tallow-ledger` inside a directory containing `ledger.toml`). Designed to stay readable down to `80×24` terminals, with automatic `mtime` reload.
+</details>
 
-| Key | Action |
-|---|---|
-| `1`–`6` | Jump to tab: `1:Dashboard`, `2:Register`, `3:Inbox`, `4:Vault`, `5:Budgets`, `6:Net Worth` |
-| `Tab` / `Shift+Tab` | Next / previous tab |
-| `j` / `k` (or `↓` / `↑`) | Move selection down / up |
-| `g` / `G` (`Home` / `End`) | Jump to first / last row |
-| `/` | Filter active view (`Enter` applies, `Esc` clears) |
-| `a` | Open quick-add balanced transaction modal |
-| `e` | Review / approve selected receipt draft |
-| `l` | Open receipt ↔ transaction linker (fuzzy candidates or `m` for manual) |
-| `i` | Ingest waiting files from `inbox/` (symlinks skipped) |
-| `c` | Run full integrity check (balances, SHA-256 blobs, permissions) |
-| `t` | Cycle color theme (`dark` → `light` → `solarized`) |
-| `Space` | Toggle focus pane on `Budgets` tab (budgets/goals vs recurring queue) |
-| `Enter` / `x` | Confirm / skip selected pending recurring item (`Budgets` tab) |
-| `Esc` | Close modal or clear active filter |
-| `q` / `Ctrl+c` | Quit |
+<details>
+<summary><strong>📦 Planned Packaging Templates (Homebrew, AUR, Nix)</strong></summary>
 
----
+<br>
 
-## Packaging Notes (Planned)
+*Status: No third-party Homebrew tap, AUR package, or Nix flake is published yet for v0.1.0. Templates below are staged for maintainers once release tarballs are published.*
 
-> **Status:** No third-party package manager tap, AUR package, or Nix flake is published yet for `v0.1.0`. The snippets below are templates for future maintainers/packagers once release tarballs are published.
-
-- **Homebrew (planned tap snippet):**
+- **Homebrew (planned tap):**
   ```ruby
   class TallowLedger < Formula
     desc "Offline double-entry ledger and SHA-256 receipt vault compatible with hledger 2.0"
@@ -182,51 +275,61 @@ Launch with `tallow-ledger tui --vault <dir>` (or simply `tallow-ledger` inside 
     # Populate url and sha256 from release SHA256SUMS.txt
   end
   ```
-- **AUR (planned `tallow-ledger-bin`):** Download `tallow-ledger-$pkgver-linux-x86_64.tar.gz` (or `aarch64`), verify against `SHA256SUMS.txt` / `.sigstore.json`, and install `tallow-ledger` into `/usr/bin/`.
-- **Nix (planned flake):** Standard `rustPlatform.buildRustPackage` using the repository's `Cargo.lock` with no required native dependencies.
+- **AUR (planned `tallow-ledger-bin`):** Download `tallow-ledger-$pkgver-linux-x86_64.tar.gz` (or `aarch64`), verify against `SHA256SUMS.txt` / `.sigstore.json`, and install into `/usr/bin/`.
+- **Nix (planned flake):** Standard `rustPlatform.buildRustPackage` using `Cargo.lock` with no required native dependencies.
+
+</details>
 
 ---
 
 ## Honest Limits & Security
 
-See [SECURITY.md](SECURITY.md) for the full security model and vulnerability reporting process. In brief, `v0.1.0` intentionally does **not** solve or provide:
+> [!IMPORTANT]
+> Vault files are intentionally stored as **plain text on disk** so `hledger` and `git` can read them directly. Use OS full-disk encryption (LUKS, FileVault, BitLocker) or an encrypted container for encryption at rest.
 
-- **Built-in encryption at rest:** Vault files are plain text on disk so `hledger` and `git` can use them directly. Use OS full-disk encryption (LUKS, FileVault, BitLocker) or an encrypted container.
-- **Endpoint / spyware defense:** Cannot protect against rootkits, keyloggers, screen scrapers, or compromised processes running under your user account.
-- **SSD / NVMe / CoW erasure:** Standard file deletion or overwriting does not guarantee forensic erasure on wear-leveled SSDs, Btrfs/ZFS/APFS snapshots, or swap files.
-- **FIPS 140-3 / CMVP validation:** Not FIPS-validated. `sha2` is used solely for content addressing and integrity verification, not encryption.
-- **Runtime AI or live bank sync:** Zero LLM calls, zero cloud OCR, zero Plaid/open-banking credentials, and zero network sync.
-- **Investment lot engine / OFX / QIF / CAMT.053:** Cost syntax (`@`/`@@`) is preserved losslessly so `hledger 2.0` can run FIFO/LIFO/HIFO lot reporting on the same journal; `v0.1.0` ships configurable CSV import only.
-- **MIME attachments in `.eml`:** Plain-text header/body scan only in `v0.1.0`.
+See [`SECURITY.md`](SECURITY.md) for the full threat model and vulnerability reporting process. In brief, v0.1.0 intentionally does **not** provide:
+
+| Area | Current v0.1.0 Boundary |
+| :--- | :--- |
+| **Encryption at rest** | Plain text on disk by design; rely on OS full-disk encryption or an encrypted volume |
+| **Endpoint / spyware defense** | Cannot defend against rootkits, keyloggers, screen scrapers, or compromised user processes |
+| **SSD / NVMe / CoW erasure** | Standard file deletion does not guarantee forensic erasure on wear-leveled SSDs, Btrfs/ZFS/APFS snapshots, or swap |
+| **FIPS 140-3 / CMVP** | Not FIPS-validated; `sha2` is used solely for content addressing and integrity, not encryption |
+| **Cloud / AI / Live Bank Sync** | Zero LLM calls, zero cloud OCR, zero Plaid/open-banking credentials, zero network sync |
+| **Investment lots & bank formats** | Cost syntax (`@`/`@@`) is preserved losslessly for `hledger 2.0` FIFO/LIFO/HIFO reporting; v0.1.0 ships configurable CSV import only (no OFX/QIF/CAMT.053) |
+| **EML MIME attachments** | Plain-text header/body scan only in v0.1.0 |
 
 ---
 
-## v1+ Feature-Gated Roadmap
+## Roadmap
 
-Planned opt-in Cargo features and optional companion workflows — kept off by default so the core binary stays tiny and offline:
+<details>
+<summary><strong>View v1+ feature-gated roadmap (all opt-in to keep core tiny &amp; offline)</strong></summary>
 
-- **`pq-vault`:** Optional post-quantum hybrid vault encryption using `age` v1.4 / `rage` v0.13 (`mlkem768x25519`).
-- **Encrypted local records:** Optional `XChaCha20-Poly1305` envelope encryption, `Argon2id` key derivation, and keyed-`BLAKE3` blind identifiers for index privacy.
-- **Tamper-evident audit checkpoints:** Optional batch RFC 9162 Merkle-tree epoch anchors for archival exports.
-- **`redb-index`:** Optional embedded `redb` index (or FTS5 backend) for very large multi-decade vaults.
-- **Native document extraction:** Optional pure-Rust `lopdf` parsing and local `PaddleOCR` / `Tesseract` pipeline integration.
-- **Archival reporting:** Optional `Typst` `PDF/A` statement and receipt-packet generation.
-- **Self-hosted sync adapters:** Optional documented/helper workflows for `iroh`, `Syncthing`, or `git+age` encrypted replication across devices.
+<br>
+
+- `pq-vault` — Optional post-quantum hybrid vault encryption via `age` v1.4 / `rage` v0.13 (`mlkem768x25519`)
+- **Encrypted local records** — Optional XChaCha20-Poly1305 envelope encryption, Argon2id KDF, and keyed-BLAKE3 blind identifiers
+- **Tamper-evident audit checkpoints** — Optional batch RFC 9162 Merkle-tree epoch anchors for archival exports
+- `redb-index` — Optional embedded `redb` index (or FTS5 backend) for very large multi-decade vaults
+- **Native document extraction** — Optional pure-Rust `lopdf` parsing and local PaddleOCR / Tesseract pipeline
+- **Archival reporting** — Optional Typst PDF/A statement and receipt-packet generation
+- **Self-hosted sync adapters** — Optional helper workflows for `iroh`, Syncthing, or `git` + `age` encrypted replication
+
+</details>
 
 ---
 
 ## AI-Usage Disclosure
 
-Inspired by `hledger 2.0`'s transparent AI disclosure practice:
+Inspired by `hledger 2.0`'s transparent disclosure practice:
 
-- **Development:** This repository (`tallow-ledger`), its tests, documentation, and CI/release workflows were developed with substantial AI coding and review assistance.
-- **Verification:** Changes are checked by automated tests (`cargo test --locked`), strict linting (`cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`), supply-chain audits (`cargo-deny`, `cargo-audit`), the `< 8 MB` stripped binary size gate, 3-way `tallow-core` parity tests (57 golden vectors), and independent review passes. All benchmark numbers in this README were measured directly from compiled binaries on the stated host.
+- **Development:** This repository, its tests, documentation, and CI/release workflows were developed with substantial AI coding and review assistance.
+- **Verification:** Changes are gated by `cargo test --locked`, strict linting (`cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`), supply-chain audits (`cargo-deny`, `cargo-audit`), the `< 8 MB` stripped binary gate, 3-way `tallow-core` parity tests (57 golden vectors), and independent review passes. All benchmark numbers were measured directly from compiled binaries on the stated host.
 - **Runtime:** `tallow-ledger` contains **zero runtime AI** — no models, no LLM API calls, no network endpoints, and no telemetry.
-
----
 
 ## Contributing & License
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the MIT License — see [`LICENSE`](LICENSE).
