@@ -472,8 +472,10 @@ fn build_program(dir: &std::path::Path, name: &str, source: &str, keep_ir: bool)
     binary
 }
 
+const MIN_RSS_SAMPLES: usize = 5;
+
 /// Run `binary` to completion with stdout redirected to `out_path`, sampling its
-/// resident set every ~200 µs. Returns the samples (KiB) and the stdout bytes.
+/// resident set rapidly at startup, then every ~200 µs. Returns the samples (KiB) and the stdout bytes.
 fn run_and_sample(binary: &std::path::Path, out_path: &std::path::Path) -> (Vec<u64>, Vec<u8>) {
     let out_file = std::fs::File::create(out_path).expect("create stdout file");
     let mut child = Command::new(binary)
@@ -493,6 +495,8 @@ fn run_and_sample(binary: &std::path::Path, out_path: &std::path::Path) -> (Vec<
         }
         match child.try_wait().expect("wait on child") {
             Some(_) => break,
+            // A fast control can finish in less than five timer ticks.
+            None if samples.len() < MIN_RSS_SAMPLES => std::thread::yield_now(),
             None => std::thread::sleep(std::time::Duration::from_micros(200)),
         }
     }
@@ -576,9 +580,16 @@ fn ten_thousand_registrations_do_not_grow_rss() {
     for _ in 0..3 {
         let (ds, dout) = run_and_sample(&deferred_bin, &dir.join("deferred.stdout"));
         let (cs, cout) = run_and_sample(&control_bin, &dir.join("control.stdout"));
+        // An undersampled pair cannot establish a clean result or compete
+        // with a complete pair. Keep the sample minimum and both RSS limits.
+        if ds.len() < MIN_RSS_SAMPLES || cs.len() < MIN_RSS_SAMPLES {
+            eprintln!("retrying RSS measurement: defer={}, control={}", ds.len(), cs.len());
+            continue;
+        }
         let (_, _, _, growth, extra) = rss_metrics(&ds, &cs);
         let clean = growth < CEILING_KB && extra < EXTRA_KB;
         let better = match &best {
+            _ if clean => true,
             None => true,
             Some((bs, bc, _, _)) => {
                 let (_, _, _, bg, be) = rss_metrics(bs, bc);
@@ -593,7 +604,7 @@ fn ten_thousand_registrations_do_not_grow_rss() {
         }
     }
     let (deferred_samples, control_samples, native_stdout, control_stdout) =
-        best.expect("at least one measurement");
+        best.expect("no sufficiently sampled RSS pair after three attempts");
     drop(serialized);
 
     // TWO frees, and both are the design: the drain frees each node it dispatches
@@ -630,7 +641,7 @@ fn ten_thousand_registrations_do_not_grow_rss() {
 
     for (tag, samples) in [("defer", &deferred_samples), ("control", &control_samples)] {
         assert!(
-            samples.len() >= 5,
+            samples.len() >= MIN_RSS_SAMPLES,
             "too few RSS samples for the {tag} run ({}) : {samples:?}",
             samples.len()
         );
