@@ -8,7 +8,7 @@
 # docs/operations/dependency-exceptions-2026-10-25.md — read it before changing
 # anything here. That file was removed by the 2026-10-31 docs purge and no longer
 # exists in this tree; the per-entry comments below are the surviving record.
-# Same expiry: 2027-01-31, enforced by scripts/check_deny_expiry.py against the
+# Same expiry: 2027-01-31, enforced by scripts/check_deny_expiry.rs against the
 # marker below (release gate + CI) rather than by the comment alone.
 # review-deadline: 2027-01-31
 [advisories]
@@ -38,7 +38,7 @@ ignore = [
     #     names `read::Decoder`, `decode_all` and the bulk API as unaffected, which
     #     are exactly the three entry points in use.
     # Re-decide by 2027-01-31 (the marker above, enforced by
-    # scripts/check_deny_expiry.py). Delete all three entries in the commit that
+    # scripts/check_deny_expiry.rs). Delete all three entries in the commit that
     # moves wreq-util onto a zstd 0.14 line.
     "RUSTSEC-2026-0391",
     "RUSTSEC-2026-0398",
@@ -71,7 +71,7 @@ ignore = [
     # RFC 3339 formatting and date parsing; removing it is a refactor, not a
     # bump. Listed so the file matches deny.toml, which must ignore it because
     # `unmaintained = "all"` makes unmaintained advisories blocking there.
-    # Same review-deadline: 2027-01-31, enforced by scripts/check_deny_expiry.py.
+    # Same review-deadline: 2027-01-31, enforced by scripts/check_deny_expiry.rs.
     "RUSTSEC-2026-0543",
     # ── humantime 2.4.0 (RUSTSEC-2026-0542, unmaintained) ────────────────────
     # NOT a vulnerability, and no patched release exists: the advisory exists
