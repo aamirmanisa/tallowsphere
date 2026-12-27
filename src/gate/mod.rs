@@ -283,14 +283,33 @@ pub fn run_crypto_inventory(args: &[String]) -> i32 {
 
 /// `tallow gate docs-examples [--bin PATH] [--only SUBSTRING]`
 pub fn run_docs_examples(args: &[String]) -> i32 {
-    let root = repo_root();
+    let mut root = repo_root();
     let mut bin: Option<&str> = None;
     let mut only: Option<&str> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--bin" => bin = it.next().map(String::as_str),
-            "--only" => only = it.next().map(String::as_str),
+            "--bin" => match it.next() {
+                Some(path) => bin = Some(path),
+                None => {
+                    eprintln!("docs_examples: --bin needs a path");
+                    return 2;
+                }
+            },
+            "--only" => match it.next() {
+                Some(path) => only = Some(path),
+                None => {
+                    eprintln!("docs_examples: --only needs a path");
+                    return 2;
+                }
+            },
+            "--root" => match it.next() {
+                Some(path) => root = path.into(),
+                None => {
+                    eprintln!("docs_examples: --root needs a path");
+                    return 2;
+                }
+            },
             // Accepted for CI symmetry, as in the Python: failures always exit 1.
             "--check" => {}
             other => {
@@ -298,6 +317,10 @@ pub fn run_docs_examples(args: &[String]) -> i32 {
                 return 2;
             }
         }
+    }
+    if !root.is_dir() {
+        eprintln!("docs_examples: root is not a directory: {}", root.display());
+        return 1;
     }
     let Some(binary) = docs_examples::find_binary(bin, &root) else {
         eprintln!(
@@ -310,11 +333,7 @@ pub fn run_docs_examples(args: &[String]) -> i32 {
     for line in report.lines() {
         println!("{line}");
     }
-    if report.failed == 0 {
-        0
-    } else {
-        1
-    }
+    if report.failed == 0 { 0 } else { 1 }
 }
 
 pub fn run_release_body(args: &[String]) -> i32 {

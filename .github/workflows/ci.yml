@@ -131,12 +131,14 @@ jobs:
           set -o pipefail
           cargo test --locked --lib -- --test-threads=4 2>&1 | tee "$RUNNER_TEMP/test.log"
       # Every failing test is labelled pre-existing or caused by RUNNING it at the
-      # base revision (scripts/attribute_failure.py, docs/FAILURE-ATTRIBUTION.md).
+      # base revision (scripts/attribute_failure.rs, docs/FAILURE-ATTRIBUTION.md).
       # That costs a build of the base tree, on failure only -- the label is proven
       # rather than guessed. The other two test jobs follow this shape.
       - name: Attribute failures
         if: failure()
-        run: python3 scripts/attribute_failure.py --log "$RUNNER_TEMP/test.log"
+        run: |
+          rustc --edition=2021 scripts/attribute_failure.rs -o "$RUNNER_TEMP/attribute-failure"
+          "$RUNNER_TEMP/attribute-failure" --log "$RUNNER_TEMP/test.log"
 
   test-windows:
     name: Test (Windows)
@@ -303,10 +305,13 @@ jobs:
           sudo apt-get install -y clang liblzma-dev libbz2-dev
       - name: Capability registry matches the code
         run: |
-          python3 scripts/census_page_methods.py
-          python3 scripts/census_surface.py
-          python3 scripts/check_ffi_symbols.py
-          python3 scripts/check_capability_registry.py
+          CARGO_MANIFEST_DIR="$PWD" rustc --edition=2024 scripts/static_gates.rs -o "$RUNNER_TEMP/static-gates"
+          rustc --edition=2021 scripts/attribute_failure.rs -o "$RUNNER_TEMP/attribute-failure"
+          "$RUNNER_TEMP/attribute-failure" --self-test
+          "$RUNNER_TEMP/static-gates" census-page-methods
+          "$RUNNER_TEMP/static-gates" census-surface
+          "$RUNNER_TEMP/static-gates" ffi-symbols
+          "$RUNNER_TEMP/static-gates" capability-registry
       - name: Every test target is run or explicitly excluded
         run: python3 scripts/check_test_coverage.py
       - name: Every DONE backlog row cites a real path
@@ -321,7 +326,7 @@ jobs:
         # G59. Every ```tallow / ```tl block must carry `run`, `run:fail:<CODE>`
         # or `skip:<reason>`; the `run` ones are executed here. An unmarked block
         # is a failure, because silence is how an example rots into a lie.
-        run: python3 scripts/docs_examples.py
+        run: target/debug/tallow gate docs-examples --bin target/debug/tallow
       - name: Phase 9 compliance-gate tests (python)
         # tests/test_phase9_compliance_gate.py was not referenced by ANY workflow,
         # so the live-approval binding it covers could regress with the pipeline

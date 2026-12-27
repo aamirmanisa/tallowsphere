@@ -159,7 +159,7 @@ cannot be mistaken for the whole.
 | job | runner | command it runs | what it proves |
 |---|---|---|---|
 | `check` | `ubuntu-latest` | `cargo check --locked --workspace --all-targets` | the whole workspace, including every test target, type-checks. It gates `test-linux`, `test-windows`, `test-macos`, `zero-trust-conformance`, `contract-cli`, `structured-logging`, `conformance`, `browser`, `wordpress-fixture`, `parity`, `perf-regression` (all `needs: check`) |
-| `test-linux` | `ubuntu-latest` | `cargo test --locked --lib -- --test-threads=4`, then `scripts/attribute_failure.py` on failure | the ~9k-test lib suite on the host platform, and — when it fails — a *proven* label of pre-existing vs caused-by-this-run (the base revision is rebuilt; `fetch-depth: 0` exists for that) |
+| `test-linux` | `ubuntu-latest` | `cargo test --locked --lib -- --test-threads=4`, then `scripts/attribute_failure.rs` on failure | the ~9k-test lib suite on the host platform, and — when it fails — a *proven* label of pre-existing vs caused-by-this-run (the base revision is rebuilt; `fetch-depth: 0` exists for that) |
 | `test-windows` | `windows-latest` | PRs: `cargo check --locked --workspace --all-targets`. main/tags: `cargo test --locked --lib -- --test-threads=4` | the **compile plane** on every PR — unix-only code that does not build on Windows fails here — and the full suite on main and tags. The split is stated in the job comment: the leg is the wall on every run (10.8-11.4 min), so PRs compile every target and skip execution |
 | `test-macos` | `macos-latest` | `cargo test --locked --lib -- --test-threads=4` | the lib suite on Apple's toolchain |
 | `parity` | `ubuntu-latest` | `tests/parity/run_parity.sh`, after `cargo build --locked --bin tallow` and installing `clang liblzma-dev libbz2-dev`; `DIVERGE` fails the job | that the interpreter and the native plane agree on the fixture corpus. The runner defaults `TALLOW` to `target/debug/tallow` (`run_parity.sh:18`), so the plain binary build suffices; the native link dependencies are installed at `ci.yml:652-670` |
@@ -197,7 +197,7 @@ trade, not an oversight.
 | job | proves |
 |---|---|
 | `zero-trust-conformance` | `cargo test --test zero_trust_conformance -- --test-threads=1` — negative boundary probes: browser-zone predicate refusals, non-loopback CDP connect refusals, the CDP relay's 8 MiB frame cap. Loopback only, no network |
-| `contract-cli` | the integration suites `cargo test --lib` cannot see (58 of 60 `tests/*.rs` targets ran in no pipeline before this job existed), plus the static gates: capability registry matches the code, every test target is run or explicitly excluded, every DONE backlog row cites a real path, and `scripts/docs_examples.py` (G59) executes every `run`-marked doc example and fails an unmarked block |
+| `contract-cli` | the integration suites `cargo test --lib` cannot see (58 of 60 `tests/*.rs` targets ran in no pipeline before this job existed), plus the static gates: capability registry matches the code, every test target is run or explicitly excluded, every DONE backlog row cites a real path, and `tallow gate docs-examples` (G59) executes every `run`-marked doc example and fails an unmarked block |
 | `structured-logging` | `cargo test --test structured_logging -- --test-threads=2`; each case drives the real binary on the interpreter plane because the level/format/sink state is process-wide |
 | `conformance` | `cargo test --test conformance_runner`, pinned to the just-built binary via `TALLOW_BIN`. Was release-only until 2026-10-23 |
 | `browser` | the browser suites that pass on the pinned Chrome for Testing build |
@@ -241,14 +241,14 @@ code defect and is not one. The static gates are plain `python3`:
 
 ```text
 python3 scripts/check_backlog_evidence.py          # every DONE backlog row cites a real path
-python3 scripts/docs_examples.py                   # every ```tallow/```tl block is marked and `run` ones execute
+target/debug/tallow gate docs-examples             # every ```tallow/```tl block is marked and `run` ones execute
 python3 scripts/check_test_coverage.py             # every test target is run or explicitly excluded
 ```
 
 `scripts/check_backlog_evidence.py` exits 0 on a clean tree and 1 otherwise; a
 `path:line` citation fails when the symbol named beside it is not on that line.
 
-`scripts/docs_examples.py` needs a binary from **this** tree: it looks for
+`tallow gate docs-examples` needs a binary from **this** tree: it looks for
 `--bin PATH`, then `TALLOW_BIN`, then `target/debug/tallow`, then
 `target/release/tallow`, and deliberately refuses to fall back to a `tallow` on
 `PATH` — a PATH binary is a different build, and running the docs against it

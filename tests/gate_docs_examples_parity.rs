@@ -1,57 +1,75 @@
-//! Differential test: `tallow gate docs-examples` must agree with
-//! `scripts/docs_examples.py` on the live tree.
-//!
-//! Both implementations must resolve the *same* binary. Each prefers
-//! `target/debug/tallow` in this repo, so on a built tree they execute the same
-//! examples with the same interpreter. On a tree where the binary is absent both
-//! must refuse rather than fall back to a `tallow` on PATH — that fallback was
-//! measured on this box to produce a false "expected failure ['E0125'], but did
-//! not print" for a spec example that is correct.
-
+//! Regression tests for the native documentation gate using the actual engine.
+//! The previous differential suite could pass with every fence skipped.
 use std::path::Path;
-use std::process::Command;
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+use std::process::{Command, Output};
+fn engine() -> &'static str {
+    env!("CARGO_BIN_EXE_tallow")
 }
-
+fn run(root: &Path, bin: &str, extra: &[&str]) -> Output {
+    Command::new(engine())
+        .args(["gate", "docs-examples", "--root"])
+        .arg(root)
+        .args(["--bin", bin])
+        .args(extra)
+        .output()
+        .expect("engine must run")
+}
 #[test]
-fn rust_gate_matches_python_original() {
-    let py = root().join("scripts/docs_examples.py");
-    if !py.is_file() {
-        eprintln!("scripts/docs_examples.py is gone; the port is the only implementation");
-        return;
-    }
-    let binary_present = ["target/debug/tallow", "target/release/tallow"]
-        .iter()
-        .any(|rel| root().join(rel).exists());
-    if !binary_present {
-        eprintln!("no repo binary built; the comparison would exercise only the refusal path");
-    }
-
-    let python = Command::new("python3")
-        .arg(&py)
-        .current_dir(root())
-        .output()
-        .expect("python3 must be available for the differential check");
-    let rust = Command::new(env!("CARGO_BIN_EXE_tallow"))
-        .args(["gate", "docs-examples"])
-        .current_dir(root())
-        .output()
-        .expect("the tallow binary must run");
-
+fn real_docs_execute_at_least_one_example() {
+    let result = run(Path::new(env!("CARGO_MANIFEST_DIR")), engine(), &[]);
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.starts_with("docs_examples: "));
+    let executed = text
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(
+        executed > 0,
+        "documentation gate must execute at least one local example"
+    );
+    assert!(text.contains("0 failed"));
+}
+#[test]
+fn good_and_broken_markers_and_wrong_binary() {
+    let root = tempfile::tempdir().unwrap();
+    let readme = root.path().join("README.md");
+    std::fs::write(
+        &readme,
+        concat!(
+            "```tallow run\nfn main() { print(\"hello\") }\n```\n",
+            "```tl run:fail:E0116\nfn main() {\n    let x: i64 = nil\n    print(x)\n}\n```\n",
+            "```tl skip:illustrative\nnot executable\n```\n"
+        ),
+    )
+    .unwrap();
+    let good = run(root.path(), engine(), &[]);
     assert_eq!(
-        python.status.code(),
-        rust.status.code(),
-        "exit codes differ: python {:?} rust {:?}\npython stderr: {}\nrust stderr: {}",
-        python.status.code(),
-        rust.status.code(),
-        String::from_utf8_lossy(&python.stderr),
-        String::from_utf8_lossy(&rust.stderr),
+        good.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&good.stdout)
     );
     assert_eq!(
-        String::from_utf8_lossy(&python.stdout).trim_end(),
-        String::from_utf8_lossy(&rust.stdout).trim_end(),
-        "output differs between the Python original and the Rust port"
+        good.stdout,
+        b"docs_examples: 2 executed, 1 skipped, 0 failed\n"
     );
+    std::fs::write(&readme, "```tl\nnot executable\n```\n").unwrap();
+    let bad = run(root.path(), engine(), &["--only", "not-readme"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(bad.stdout, "docs_examples: 0 executed, 0 skipped, 1 failed\n  FAIL README.md:1: unmarked fence — add `run`, `run:fail:<CODE>` or `skip:<reason>`\n".as_bytes());
+    let missing = run(
+        root.path(),
+        root.path().join("absent").to_str().unwrap(),
+        &[],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no repo tallow binary"));
 }
