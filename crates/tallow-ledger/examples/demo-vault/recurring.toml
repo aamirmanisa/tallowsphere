@@ -1,0 +1,34 @@
+# Recurring monthly transaction templates (synthetic demo data)
+
+[[recurring]]
+id = "rent"
+description = "Oak Street Apartments"
+debit_account = "Expenses:Housing:Rent"
+credit_account = "Assets:Checking"
+amount = "1650.00"
+commodity = "USD"
+day_of_month = 1
+start_ym = "2026-11"
+skipped_periods = []
+
+[[recurring]]
+id = "internet"
+description = "FiberNet Home ISP"
+debit_account = "Expenses:Utilities:Internet"
+credit_account = "Assets:Checking"
+amount = "65.00"
+commodity = "USD"
+day_of_month = 15
+start_ym = "2026-11"
+skipped_periods = []
+
+[[recurring]]
+id = "cloud-backup"
+description = "ArchiveBox Storage"
+debit_account = "Expenses:Software"
+credit_account = "Liabilities:CreditCard"
+amount = "12.00"
+commodity = "USD"
+day_of_month = 20
+start_ym = "2026-11"
+skipped_periods = ["2026-11"]

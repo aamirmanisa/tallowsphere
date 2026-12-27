@@ -1,0 +1,243 @@
+{
+  "schema_version": "tallow.extraction_schema.v1",
+  "schema_id": "tallow_ledger.receipt_generic.v1",
+  "entity": "receipt",
+  "description": "Offline schema-first extraction contract for generic HTML receipts and invoices.",
+  "fields": [
+    {
+      "name": "vendor",
+      "type": "string",
+      "required": true,
+      "selectors": [
+        {
+          "kind": "ld_json",
+          "value": "$.merchant.name",
+          "priority": 0,
+          "confidence_hint": 0.95
+        },
+        {
+          "kind": "ld_json",
+          "value": "$.seller.name",
+          "priority": 1,
+          "confidence_hint": 0.95
+        },
+        {
+          "kind": "meta",
+          "value": "og:site_name",
+          "priority": 2,
+          "confidence_hint": 0.85
+        },
+        {
+          "kind": "css",
+          "value": ".vendor",
+          "priority": 3,
+          "confidence_hint": 0.85
+        },
+        {
+          "kind": "css",
+          "value": "h1",
+          "priority": 4,
+          "confidence_hint": 0.8
+        },
+        {
+          "kind": "regex",
+          "value": "(?im)^(?:merchant|vendor|seller):\\s*(.+)$",
+          "priority": 5,
+          "confidence_hint": 0.75
+        }
+      ],
+      "coercion": [
+        "trim",
+        "normalize_whitespace"
+      ],
+      "null_reasons": [
+        "missing",
+        "parse_failed",
+        "unknown"
+      ],
+      "min_confidence": 0.75,
+      "source_evidence": true
+    },
+    {
+      "name": "date",
+      "type": "date",
+      "required": true,
+      "selectors": [
+        {
+          "kind": "ld_json",
+          "value": "$.orderDate",
+          "priority": 0,
+          "confidence_hint": 0.95
+        },
+        {
+          "kind": "ld_json",
+          "value": "$.paymentDueDate",
+          "priority": 1,
+          "confidence_hint": 0.9
+        },
+        {
+          "kind": "css",
+          "value": "time",
+          "attribute": "datetime",
+          "priority": 2,
+          "confidence_hint": 0.9
+        },
+        {
+          "kind": "css",
+          "value": ".receipt-date",
+          "priority": 3,
+          "confidence_hint": 0.85
+        },
+        {
+          "kind": "regex",
+          "value": "\\b(\\d{4}-\\d{2}-\\d{2})\\b",
+          "priority": 4,
+          "confidence_hint": 0.85
+        }
+      ],
+      "coercion": [
+        "trim"
+      ],
+      "null_reasons": [
+        "missing",
+        "parse_failed",
+        "unknown"
+      ],
+      "min_confidence": 0.8,
+      "source_evidence": true
+    },
+    {
+      "name": "total",
+      "type": "money",
+      "required": true,
+      "selectors": [
+        {
+          "kind": "ld_json",
+          "value": "$.totalPrice",
+          "priority": 0,
+          "confidence_hint": 0.95
+        },
+        {
+          "kind": "ld_json",
+          "value": "$.price",
+          "priority": 1,
+          "confidence_hint": 0.9
+        },
+        {
+          "kind": "css",
+          "value": ".grand-total",
+          "priority": 2,
+          "confidence_hint": 0.9
+        },
+        {
+          "kind": "css",
+          "value": ".total",
+          "priority": 3,
+          "confidence_hint": 0.85
+        },
+        {
+          "kind": "regex",
+          "value": "(?im)(?:grand\\s+total|amount\\s+due|balance\\s+due|total)\\s*[:\\s]\\s*(?:USD|EUR|GBP|CAD|AUD|\\$|€|£)?\\s*([0-9]+(?:,[0-9]{3})*\\.[0-9]{2})",
+          "priority": 4,
+          "confidence_hint": 0.85
+        }
+      ],
+      "coercion": [
+        "trim",
+        "parse_money"
+      ],
+      "null_reasons": [
+        "missing",
+        "parse_failed",
+        "unknown"
+      ],
+      "min_confidence": 0.85,
+      "source_evidence": true
+    },
+    {
+      "name": "currency",
+      "type": "string",
+      "required": false,
+      "selectors": [
+        {
+          "kind": "ld_json",
+          "value": "$.priceCurrency",
+          "priority": 0,
+          "confidence_hint": 0.95
+        },
+        {
+          "kind": "css",
+          "value": ".currency",
+          "priority": 1,
+          "confidence_hint": 0.8
+        },
+        {
+          "kind": "regex",
+          "value": "\\b(USD|EUR|GBP|CAD|AUD|JPY)\\b",
+          "priority": 2,
+          "confidence_hint": 0.75
+        }
+      ],
+      "coercion": [
+        "trim"
+      ],
+      "null_reasons": [
+        "missing",
+        "not_applicable",
+        "unknown"
+      ],
+      "min_confidence": 0.7,
+      "source_evidence": true
+    },
+    {
+      "name": "invoice_id",
+      "type": "string",
+      "required": false,
+      "selectors": [
+        {
+          "kind": "ld_json",
+          "value": "$.orderNumber",
+          "priority": 0,
+          "confidence_hint": 0.9
+        },
+        {
+          "kind": "css",
+          "value": ".invoice-id",
+          "priority": 1,
+          "confidence_hint": 0.85
+        },
+        {
+          "kind": "regex",
+          "value": "(?im)(?:order|invoice|receipt)\\s*(?:#|no\\.?|id)?\\s*[:\\s]\\s*([A-Za-z0-9-]+)",
+          "priority": 2,
+          "confidence_hint": 0.7
+        }
+      ],
+      "coercion": [
+        "trim"
+      ],
+      "null_reasons": [
+        "missing",
+        "not_applicable",
+        "unknown"
+      ],
+      "min_confidence": 0.6,
+      "source_evidence": true
+    }
+  ],
+  "drift": {
+    "selector_health_min": 0.75,
+    "sample_on_failure": true,
+    "alert_after_consecutive_failures": 3
+  },
+  "quality": {
+    "min_row_confidence": 0.8,
+    "quarantine_below_confidence": 0.8,
+    "max_null_required_fields": 0
+  },
+  "quarantine": {
+    "enabled": true,
+    "path_template": "quarantine/{run_id}/{target_id}.jsonl",
+    "include_source_snippet": true
+  }
+}

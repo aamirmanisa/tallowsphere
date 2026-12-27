@@ -1,0 +1,45 @@
+[package]
+name = "tallow-ledger"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault compatible with hledger 2.0"
+license = "MIT"
+repository = "https://github.com/aamirmanisa/tallow-ledger"
+readme = "README.md"
+keywords = ["ledger", "hledger", "accounting", "tui", "receipts"]
+categories = ["command-line-utilities", "finance"]
+
+[lib]
+name = "tallow_ledger"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tallow-ledger"
+path = "src/main.rs"
+
+[features]
+default = []
+pq-vault = ["dep:blake3", "dep:chacha20poly1305", "dep:argon2", "dep:zeroize", "dep:getrandom"]
+
+[dependencies]
+argon2 = { version = "0.5", optional = true }
+blake3 = { version = "1", optional = true }
+chacha20poly1305 = { version = "0.10", optional = true }
+crossterm = "0.29.0"
+csv = "1.4.0"
+getrandom = { version = "0.3", optional = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
+regex-lite = "0.1.9"
+serde = { version = "1.0.230", features = ["derive"] }
+sha2 = { version = "0.11.3", default-features = false }
+thiserror = "2.0.24"
+toml = "1.2.3"
+zeroize = { version = "1", optional = true }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

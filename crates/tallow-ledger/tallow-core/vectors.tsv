@@ -1,0 +1,72 @@
+# Golden 3-way parity vectors for tallow-core/core.tl and tallow-ledger --core-selftest
+# Format: <expected>\t<op>\t<arg1>[\t<arg2>...]
+# Empty lines and '#' comment lines are ignored.
+
+# --- Decimal arithmetic (exact fixed-point, half-even rounding) ---
+0.30	dec-add	0.10	0.20	2
+66.67	dec-sub	100.00	33.33	2
+37.50	dec-mul	12.50	3.00	2
+3.33	dec-div	10.00	3.00	2
+6.67	dec-div	20.00	3.00	2
+-3.33	dec-div	-10.00	3.00	2
+err:div_by_zero	dec-div	1.00	0.00	2
+0.00	dec-add	0.00	0.00	2
+0.00	dec-sub	-5.00	-5.00	2
+1234567890.12	dec-add	1234567890.00	0.12	2
+12345.67	dec-mul	123.4567	100	2
+-37.50	dec-mul	-12.50	3.00	2
+0.00	dec-mul	-0.00	5.00	2
+
+# --- Banker's rounding (half-even), including negative ties ---
+0.00	dec-round	0.005	2
+0.02	dec-round	0.015	2
+-0.02	dec-round	-0.015	2
+0.00	dec-round	-0.005	2
+0.02	dec-round	0.025	2
+0.04	dec-round	0.035	2
+-0.02	dec-round	-0.025	2
+-0.04	dec-round	-0.035	2
+0.01	dec-round	0.0051	2
+-0.01	dec-round	-0.0051	2
+0.00	dec-mul	0.005	1.00	2
+0.02	dec-mul	0.015	1.00	2
+-0.02	dec-mul	-0.015	1.00	2
+0.00	dec-mul	-0.005	1.00	2
+0.00	dec-div	0.005	1	2
+0.02	dec-div	0.015	1	2
+-0.02	dec-div	-0.015	1	2
+0.00	dec-div	-0.005	1	2
+0.00	dec-add	0.005	0.000	2
+0.02	dec-add	0.015	0.000	2
+-0.02	dec-add	-0.015	0.000	2
+
+# --- Exact decimal comparison ---
+0	dec-cmp	1.00	1.0
+-1	dec-cmp	-0.01	0.00
+1	dec-cmp	10.01	10.009
+0	dec-cmp	-0.00	0
+-1	dec-cmp	-100.5	-100.49
+
+# --- Double-entry balance verification ---
+ok	check-balance	2	USD=10.00	USD=-10.00
+ok	check-balance	2	USD=0.10	USD=0.20	USD=-0.30
+err:unbalanced:USD:0.01	check-balance	2	USD=10.00	USD=-9.99
+err:unbalanced:USD:-0.05	check-balance	2	USD=10.00	USD=-10.05
+ok	check-balance	2	EUR=5.00	USD=10.00	EUR=-5.00	USD=-10.00
+err:unbalanced:EUR:0.50	check-balance	2	USD=10.00	EUR=1.00	USD=-10.00	EUR=-0.50
+ok	check-balance	2	12.34	-5.00	-7.34
+err:invalid_args	check-balance	2
+err:invalid_args	check-balance	2	USD=A=10.00
+
+# --- Vendor normalization ---
+trader joe s 123	norm-vendor	TRADER JOE'S #123
+starbucks coffee	norm-vendor	  Starbucks---Coffee!!  
+caf 9	norm-vendor	Café #9
+	norm-vendor	---!!!---
+
+# --- Match scoring (<vendor_bp>:<combined_bp>:<verdict>) ---
+9742:9871:match	match-score	TRADER JOE'S #123	Trader Joes 123	64.28	-64.28	0
+8133:9066:probable	match-score	The	The Coffee Shop	5.00	5.00	0
+10000:9534:probable	match-score	Acme Corp	ACME CORP	100.00	104.00	2
+9222:8182:possible	match-score	Blue Bottle	Blue Bottle Coffee	12.00	12.00	10
+5397:2698:no	match-score	Target	Walmart	10.00	99.00	20
