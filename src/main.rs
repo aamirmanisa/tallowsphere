@@ -18,6 +18,7 @@ use tallow_ledger::rules::{
     CsvProfile, existing_fingerprints, existing_receipt_shas, import_csv, load_csv_profile_file,
     load_rules_file,
 };
+use tallow_ledger::tui::run_tui;
 use tallow_ledger::vault::{DocStatus, Vault, is_valid_sha256, sha256_hex};
 use tallow_ledger::{
     AddArgs, CliAction, ImportArgs, RecurringArgs, disable_core_dumps, help_text, parse_args,
@@ -27,7 +28,12 @@ use tallow_ledger::{
 fn main() -> ExitCode {
     let _ = disable_core_dumps();
 
-    match parse_args(std::env::args().skip(1)) {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.is_empty() && Path::new("ledger.toml").is_file() {
+        return run_tui_cmd(Path::new("."));
+    }
+
+    match parse_args(raw_args) {
         CliAction::Version => {
             println!("{}", version_string());
             ExitCode::SUCCESS
@@ -52,10 +58,29 @@ fn main() -> ExitCode {
         CliAction::Budget { vault, month, json } => run_budget(&vault, month.as_deref(), json),
         CliAction::Goals { vault, json } => run_goals(&vault, json),
         CliAction::Recurring(args) => run_recurring(&args),
+        CliAction::Tui { vault } => run_tui_cmd(&vault),
         CliAction::Unknown(arg) => {
             eprintln!("error: unknown argument `{arg}`");
             eprint!("{}", help_text());
             ExitCode::from(2)
+        }
+    }
+}
+
+fn run_tui_cmd(vault_dir: &Path) -> ExitCode {
+    let vault = match Vault::open(vault_dir) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("error: {err}");
+            eprintln!("hint: run `tallow-ledger init` or pass `--vault <dir>`");
+            return ExitCode::from(1);
+        }
+    };
+    match run_tui(vault) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
         }
     }
 }

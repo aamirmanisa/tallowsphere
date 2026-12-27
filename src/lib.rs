@@ -7,6 +7,7 @@ pub mod journal;
 pub mod link;
 pub mod money;
 pub mod rules;
+pub mod tui;
 pub mod vault;
 
 use std::path::PathBuf;
@@ -59,6 +60,7 @@ COMMANDS:
               [--confirm <id:YYYY-MM>]
               [--skip <id:YYYY-MM>]
               [--today YYYY-MM-DD] [--json]     List, confirm, or skip recurring items
+    tui [--vault <dir>]                         Launch interactive 6-tab split-pane TUI
 
 OPTIONS:
     --core-selftest <PATH>                      Run parity vectors TSV and print outputs
@@ -168,6 +170,8 @@ pub enum CliAction {
     Goals { vault: PathBuf, json: bool },
     /// List pending recurring items, confirm one into the journal, or skip one.
     Recurring(RecurringArgs),
+    /// Launch interactive 6-tab split-pane TUI.
+    Tui { vault: PathBuf },
     /// Unknown or malformed argument supplied; print error and exit 2.
     Unknown(String),
 }
@@ -203,8 +207,28 @@ where
         "budget" => parse_budget(&rest),
         "goals" => parse_vault_only(&rest, |vault, json| CliAction::Goals { vault, json }),
         "recurring" => parse_recurring(&rest),
+        "tui" => parse_tui(&rest),
         _ => CliAction::Unknown(first),
     }
+}
+
+fn parse_tui(args: &[String]) -> CliAction {
+    let mut vault = PathBuf::from(".");
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--vault" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.is_empty()) else {
+                    return CliAction::Unknown("--vault (missing path)".to_owned());
+                };
+                vault = PathBuf::from(val);
+            }
+            other => return CliAction::Unknown(other.to_owned()),
+        }
+        i += 1;
+    }
+    CliAction::Tui { vault }
 }
 
 fn parse_init(args: &[String]) -> CliAction {
@@ -646,5 +670,25 @@ mod tests {
     #[test]
     fn disable_core_dumps_succeeds() {
         assert_eq!(disable_core_dumps(), Ok(()));
+    }
+
+    #[test]
+    fn parse_args_handles_tui_subcommand() {
+        assert_eq!(
+            parse_args(["tui"]),
+            CliAction::Tui {
+                vault: PathBuf::from(".")
+            }
+        );
+        assert_eq!(
+            parse_args(["tui", "--vault", "/tmp/my-vault"]),
+            CliAction::Tui {
+                vault: PathBuf::from("/tmp/my-vault")
+            }
+        );
+        assert_eq!(
+            parse_args(["tui", "--vault"]),
+            CliAction::Unknown("--vault (missing path)".to_owned())
+        );
     }
 }
