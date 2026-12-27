@@ -479,6 +479,11 @@ fn split_host_path(input: &str) -> Result<(String, String), Refusal> {
     // Drop the port — validating it rather than discarding it — and take the
     // rest as the host key.
     let host = authority_host(authority, input)?.trim().to_ascii_lowercase();
+    // A DNS root dot is valid on a name. On an IPv4 address it can
+    // change how the transport resolves the target. Reject it before grants.
+    if host.ends_with('.') && host.trim_end_matches('.').parse::<std::net::Ipv4Addr>().is_ok() {
+        return Err(Refusal::HostMalformed { input: input.to_string() });
+    }
     if host.is_empty() || host.contains(char::is_whitespace) {
         return Err(Refusal::HostMalformed {
             input: input.to_string(),
@@ -1352,4 +1357,13 @@ methods = ["FROBNICATE"]
             }
         }
     }
+}
+
+#[test]
+fn ipv4_grants_must_not_cover_dns_root_dot_spellings() {
+    for target in ["127.0.0.1.", "127.0.0.1..", "https://127.0.0.1.:443/"] {
+        assert!(matches!(split_host_path(target), Err(Refusal::HostMalformed { .. })));
+    }
+    assert!(split_host_path("127.0.0.1:443").is_ok());
+    assert!(split_host_path("example.com.").is_ok());
 }

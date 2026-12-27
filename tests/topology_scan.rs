@@ -466,9 +466,9 @@ fn reconciliation_permission_denied(stderr: &str) -> bool {
     const DENIED: &str = "runtime error: topology: technique 'syn' needs a raw socket (Operation not permitted (os error 1))";
     let mut errors = stderr.lines().filter(|line| line.starts_with("runtime error:"));
     errors.next().is_some_and(|line| {
-        line == DENIED || line.strip_prefix(DENIED).is_some_and(|suffix| {
-            suffix.starts_with(" (at ") && suffix.ends_with(')')
-        })
+        let Some(rest) = line.strip_prefix(DENIED) else { return false };
+        let rest = rest.strip_prefix("; use 'connect' when unprivileged").unwrap_or(rest);
+        rest.is_empty() || (rest.starts_with(" (at ") && rest.ends_with(')'))
     }) && errors.next().is_none()
 }
 
@@ -476,6 +476,9 @@ fn reconciliation_permission_denied(stderr: &str) -> bool {
 fn restricted_runner_requires_the_specific_permission_error() {
     let denied = "runtime error: topology: technique 'syn' needs a raw socket (Operation not permitted (os error 1)) (at 11:5)";
     assert!(reconciliation_permission_denied(denied));
+    let hint = denied.replace(" (at ", "; use 'connect' when unprivileged (at ");
+    assert!(reconciliation_permission_denied(&hint));
+    assert!(!reconciliation_permission_denied(&hint.replace("unprivileged", "other")));
     assert!(!reconciliation_permission_denied("Operation not permitted"));
     assert!(!reconciliation_permission_denied(&denied.replace("error 1", "error 22")));
     assert!(!reconciliation_permission_denied(&format!("{denied}\nruntime error: unexpected")));
