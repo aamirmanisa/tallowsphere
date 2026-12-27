@@ -165,7 +165,7 @@ jobs:
             # 2. Keyless Sigstore signature
             cosign verify-blob \
               --bundle tallow-ledger-${{ github.ref_name }}-<platform>.tar.gz.sigstore.json \
-              --certificate-identity-regexp "^https://github.com/aamirmanisa/tallow-ledger/" \
+              --certificate-identity-regexp '^https://github\.com/aamirmanisa/tallow-ledger/\.github/workflows/release\.yml@refs/tags/v' \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
               tallow-ledger-${{ github.ref_name }}-<platform>.tar.gz
 
