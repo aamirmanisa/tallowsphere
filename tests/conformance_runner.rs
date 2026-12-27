@@ -16,6 +16,7 @@
 //! the wrong compiler proves nothing.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -319,6 +320,34 @@ fn selection_and_metadata_round_trip() {
     assert_eq!(saved, json!({"planes":["native"],"requires":"zk","note":"keep","kind":"accept","stdout":"ok"}));
 }
 
+struct UniqueObject;
+
+impl<'de> serde::de::Visitor<'de> for UniqueObject {
+    type Value = BTreeMap<String, serde_json::Value>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("metadata JSON object")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut fields = BTreeMap::new();
+        while let Some((k, v)) = map.next_entry::<String, serde_json::Value>()? {
+            if fields.insert(k, v).is_some() {
+                return Err(serde::de::Error::custom("duplicate field"));
+            }
+        }
+        Ok(fields)
+    }
+}
+
+fn parse_metadata(text: &str) -> Result<serde_json::Value, String> {
+    use serde::Deserializer;
+    let mut de = serde_json::Deserializer::from_str(text);
+    let fields = de.deserialize_map(UniqueObject).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(serde_json::Value::Object(fields.into_iter().collect()))
+}
+
 fn run_suite(refresh: bool) -> Vec<Failure> {
     let tallow = tallow_bin();
     assert!(
@@ -353,7 +382,7 @@ fn run_suite(refresh: bool) -> Vec<Failure> {
             result => result,
         };
         let parsed = read.map_err(|e| e.to_string())
-            .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+            .and_then(|s| parse_metadata(&s))
             .and_then(|meta| case_planes(&meta).map(|planes| (meta, planes)));
         let (meta, planes) = match parsed {
             Ok(pair) => pair,
@@ -483,12 +512,13 @@ fn negative_cases_require_specific_evidence() {
 }
 
 fn save_expectation(path: &Path, content: &str) -> std::io::Result<()> {
-    let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    std::fs::write(tmp.path(), content)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.as_file_mut().write_all(content.as_bytes())?;
     if path.try_exists()? {
         tmp.as_file().set_permissions(std::fs::metadata(path)?.permissions())?;
     }
-    tmp.persist(path)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -501,4 +531,49 @@ fn runtime_refresh_requires_both_diagnostics() {
     got.stderr = "E1234".into();
     assert!(Expect::refresh(&first, &got, &meta).is_err());
     assert!(Expect::refresh(&got, &got, &meta).is_err());
+}
+
+#[test]
+fn metadata_rejects_duplicate_keys_and_non_objects() {
+    for raw in [
+        r#"{"kind":"reject","kind":"accept","stdout":"ok"}"#,
+        r#"{"planes":["native"],"planes":["interpret"]}"#,
+        "null",
+        "[]",
+        "{",
+    ] {
+        assert!(parse_metadata(raw).is_err(), "{raw}");
+    }
+    let parsed = parse_metadata(r#"{"kind":"reject","code":"E0117","note":"keep"}"#).unwrap();
+    assert_eq!(parsed["note"], "keep");
+}
+
+#[test]
+fn diagnostic_boundaries_and_refresh_refusals() {
+    let expect = Expect::Reject { code: Some("E0117".into()) };
+    for wrong in ["E01170", "OTHER_E0117", "E0117a", "E0117_"] {
+        let got = PlaneResult { stdout: String::new(), stderr: wrong.into(), exit: 1 };
+        assert!(expect.check(&got).is_err(), "{wrong}");
+    }
+    let ok = PlaneResult { stdout: String::new(), stderr: "error[E0117]".into(), exit: 1 };
+    assert!(expect.check(&ok).is_ok());
+
+    let p1 = PlaneResult { stdout: String::new(), stderr: "error[E0001]".into(), exit: 1 };
+    let p2 = PlaneResult { stdout: String::new(), stderr: "error[E0002]".into(), exit: 1 };
+    let meta = serde_json::json!({"kind":"accept","stdout":"ok","note":"keep"});
+    assert!(Expect::refresh(&p1, &p2, &meta).is_err());
+
+    let unknown = PlaneResult { stdout: String::new(), stderr: "unavailable".into(), exit: 1 };
+    assert!(Expect::refresh(&unknown, &unknown, &meta).is_err());
+}
+
+#[test]
+fn save_expectation_cleans_up_temp_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("directory");
+    std::fs::create_dir(&target).unwrap();
+    let before = std::fs::read_dir(dir.path()).unwrap().count();
+    assert!(save_expectation(&target, "{}\n").is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+    assert!(target.is_dir());
 }

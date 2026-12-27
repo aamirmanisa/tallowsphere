@@ -438,6 +438,60 @@ jobs:
           ver="$(grep -m1 '^version' Cargo.toml | sed -E 's/^version *= *"([^"]+)".*/\1/')"
           bash scripts/package_release.sh "${{ matrix.target }}" "$ver" --out dist
 
+      - name: Generate artifact-hashed SBOM sidecar (CISA 2026)
+        # Non-breaking post-build SBOM binding the committed dependency inventory
+        # (scripts/sbom.snapshot.json) to the exact packaged archive SHA-256 and
+        # build context. Does not alter `cargo build` or signing keys; embedding
+        # cargo-auditable metadata directly inside binaries is deferred until
+        # cargo-auditable is pinned across all 5 targets (including MSVC).
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT_SHA: ${{ github.sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          RUNNER_OS_NAME: ${{ runner.os }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, hashlib, json, os, subprocess
+          archives = sorted(glob.glob("dist/*.tar.gz") + glob.glob("dist/*.zip"))
+          assert archives, "no packaged archive found in dist/"
+          with open("scripts/sbom.snapshot.json", encoding="utf-8") as f:
+              snap = json.load(f)
+          rustc = subprocess.check_output(["rustc", "--version"], text=True).strip()
+          generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          for path in archives:
+              h = hashlib.sha256()
+              with open(path, "rb") as af:
+                  for chunk in iter(lambda: af.read(1 << 20), b""):
+                      h.update(chunk)
+              doc = {
+                  "schema": "tallow-artifact-sbom/1",
+                  "profile": "cisa-2026-min-elements",
+                  "generatedAt": generated_at,
+                  "artifact": {
+                      "name": os.path.basename(path),
+                      "sha256": h.hexdigest(),
+                      "sizeBytes": os.path.getsize(path),
+                  },
+                  "generationContext": {
+                      "commitSha": os.environ["COMMIT_SHA"],
+                      "target": os.environ["TARGET"],
+                      "rustcVersion": rustc,
+                      "workflowRef": os.environ["WORKFLOW_REF"],
+                      "runnerOs": os.environ["RUNNER_OS_NAME"],
+                      "dependencySource": "scripts/sbom.snapshot.json",
+                  },
+                  "lockfileSha256": snap.get("lockfileSha256"),
+                  "packageCount": snap.get("packageCount"),
+                  "packages": snap.get("packages", []),
+              }
+              out_path = f"{path}.sbom.json"
+              with open(out_path, "w", encoding="utf-8") as out:
+                  json.dump(doc, out, indent=2, sort_keys=True)
+                  out.write("\n")
+              print(f"wrote {out_path}")
+          PY
+
       - name: Smoke — the packaged binary compiles and runs a program
         # Only where the artifact's architecture is the runner's. A cross-built
         # aarch64 ELF or x86_64 Mach-O cannot execute here: on 2026-10-21 the
