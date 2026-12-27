@@ -18,6 +18,8 @@ crate-type = ["lib", "staticlib"]
 tallow-bindgen = { version = "0.1.0", path = "crates/tallow-bindgen" }
 # The ABI version every cdylib advertises; sourced here, not restated in codegen.
 tallow-abi = { version = "0.1.0", path = "crates/tallow-abi" }
+# Exact half-even decimal arithmetic behind `tallow.decimal` (src/stdlib/decimal.rs).
+tallow-money = { version = "0.1.0", path = "crates/tallow-money" }
 # Cross-platform terminal input for the masked credential prompt (already in the
 # lock via indicatif); the hand-rolled termios path could not build on Windows.
 console = "0.16"
@@ -451,6 +453,7 @@ members = [
     "crates/tallow-advisory",
     "crates/tallow-abi",
     "crates/tallow-bindgen",
+    "crates/tallow-money",
     "crates/tallow-rt-core",
 ]
 # `fuzz/` is a detached crate: cargo-fuzz builds it with nightly and a

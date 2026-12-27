@@ -7586,6 +7586,7 @@ dependencies = [
  "tallow-abi",
  "tallow-bindgen",
  "tallow-crypto",
+ "tallow-money",
  "tallow-net",
  "tallow-protocol",
  "tallow-registry",
@@ -7769,6 +7770,13 @@ dependencies = [
  "tallow-registry",
  "thiserror 2.0.21",
  "ureq",
+]
+
+[[package]]
+name = "tallow-money"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

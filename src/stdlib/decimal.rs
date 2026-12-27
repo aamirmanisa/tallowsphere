@@ -8,13 +8,14 @@
 //! - `decimal.add(other)` — exact addition
 //! - `decimal.sub(other)` — exact subtraction
 //! - `decimal.mul(other)` — exact multiplication
-//! - `decimal.div(other)` — exact division
-//! - `decimal.round(places)` — round to N decimal places
+//! - `decimal.div(other)` — division, half-even at 6 digits past the larger scale
+//! - `decimal.round(places)` — round half-even to N decimal places
 //! - `decimal.to_string()` — formatted output
 //! - `decimal.cmp(other)` — comparison (-1, 0, 1)
 
 use super::StdlibResult;
 use crate::interp::{type_name, Value};
+use tallow_money::{Dec128, MoneyError};
 
 /// A fixed-point decimal number stored as an integer with a scale factor.
 /// e.g., 123.45 with scale 2 is stored as 12345_i128.
@@ -105,34 +106,56 @@ impl Decimal {
         if other.value == 0 {
             return Err("Decimal: division by zero".into());
         }
-        let max_scale = self.scale.max(other.scale) + 6; // extra precision
-        let scaled_value = self.value * 10i128.pow(max_scale);
-        Decimal {
-            value: scaled_value / other.value,
-            scale: max_scale,
-            name: "Decimal".into(),
-        }.to_value_ok()
+        let target = self.scale.max(other.scale).saturating_add(6); // extra precision
+        let quotient = self
+            .to_dec128()?
+            .div_round(other.to_dec128()?, dec_scale(target)?)
+            .map_err(money_err)?;
+        Decimal::from(quotient).to_value_ok()
+    }
+
+    fn to_dec128(&self) -> Result<Dec128, String> {
+        Ok(Dec128 { value: self.value, scale: dec_scale(self.scale)? })
     }
 
     fn to_value_ok(&self) -> StdlibResult {
         Ok(self.to_value())
     }
 
-    fn round(&self, places: u32) -> Decimal {
+    /// Half-even at `places`; the result keeps `self.scale` digits.
+    fn round(&self, places: u32) -> Result<Decimal, String> {
         if places >= self.scale {
-            return self.clone();
+            return Ok(self.clone());
         }
-        let divisor = 10i128.pow(self.scale - places);
-        let half = divisor / 2;
-        let mut rounded = (self.value + half) / divisor;
-        rounded *= 10i128.pow(self.scale - places);
-        Decimal { value: rounded, scale: self.scale, name: "Decimal".into() }
+        let full = dec_scale(self.scale)?;
+        self.to_dec128()?
+            .rescale(dec_scale(places)?)
+            .and_then(|d| d.rescale(full))
+            .map(Decimal::from)
+            .map_err(money_err)
     }
 
     fn cmp(&self, other: &Decimal) -> i32 {
         let (a, b, _) = align(self, other);
         a.cmp(&b) as i32
     }
+}
+
+impl From<Dec128> for Decimal {
+    fn from(d: Dec128) -> Self {
+        Decimal::new(d.value, u32::from(d.scale))
+    }
+}
+
+fn dec_scale(scale: u32) -> Result<u8, String> {
+    u8::try_from(scale)
+        .ok()
+        .filter(|s| *s <= tallow_money::MAX_SCALE)
+        .ok_or_else(|| format!("Decimal: scale {scale} exceeds maximum {}", tallow_money::MAX_SCALE))
+}
+
+fn money_err(e: MoneyError) -> String {
+    format!("Decimal: {e}")
 }
 
 fn align(a: &Decimal, b: &Decimal) -> (i128, i128, u32) {
@@ -175,7 +198,7 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "decimal_add" => Some(dec_flat_binop(args, FlatOp::Add)),
         "decimal_sub" => Some(dec_flat_binop(args, FlatOp::Sub)),
         "decimal_mul" => Some(dec_flat_binop(args, FlatOp::Mul)),
-        "decimal_div" => Some(dec_flat_binop(args, FlatOp::Div)),
+        "decimal_div" => Some(dec_flat_div(args)),
         "decimal_round" => Some(dec_flat_round(args)),
         "decimal_cmp" => Some(dec_flat_cmp(args)),
         _ => None,
@@ -189,7 +212,6 @@ enum FlatOp {
     Add,
     Sub,
     Mul,
-    Div,
 }
 
 fn dec_flat_binop(args: Vec<Value>, op: FlatOp) -> StdlibResult {
@@ -206,26 +228,37 @@ fn dec_flat_binop(args: Vec<Value>, op: FlatOp) -> StdlibResult {
         FlatOp::Add => da.add(&db).to_value_ok()?,
         FlatOp::Sub => da.sub(&db).to_value_ok()?,
         FlatOp::Mul => da.mul(&db).to_value_ok()?,
-        FlatOp::Div => da.div(&db)?,
     };
     let dec = decimal_from_value(&result)?;
     Ok(Value::String(dec.to_formatted()))
+}
+
+/// Quotient rounded half-even to `scale` digits. Operands are parsed exactly:
+/// cutting them to `scale` first would turn a divisor such as 0.005 into zero.
+fn dec_flat_div(args: Vec<Value>) -> StdlibResult {
+    let a = expect_first_str(&args, "a")?;
+    let b = match args.get(1) {
+        Some(Value::String(s)) => s,
+        Some(o) => return Err(format!("Expected String b, got {}", type_name(o))),
+        None => return Err("Missing b argument".into()),
+    };
+    let scale = args.get(2).and_then(|v| if let Value::Int(i) = v { Some(*i as u32) } else { None }).unwrap_or(10);
+    let dividend = Dec128::parse(a).map_err(money_err)?;
+    let divisor = Dec128::parse(b).map_err(money_err)?;
+    let quotient = dividend.div_round(divisor, dec_scale(scale)?).map_err(money_err)?;
+    Ok(Value::String(quotient.format_fixed()))
 }
 
 fn dec_flat_round(args: Vec<Value>) -> StdlibResult {
     let value = expect_first_str(&args, "value")?;
     let scale = args.get(1).and_then(|v| if let Value::Int(i) = v { Some(*i as u32) } else { None }).unwrap_or(10);
     let new_scale = args.get(2).and_then(|v| if let Value::Int(i) = v { Some(*i as u32) } else { None }).unwrap_or(2);
-    let d = Decimal::from_str(value, scale)?;
-    // Re-scale: round to `new_scale` decimals (drop lower digits if new_scale < scale).
-    let divisor = 10i128.pow(scale.saturating_sub(new_scale));
-    let half = divisor / 2;
-    let mut scaled = (d.value + half) / divisor;
-    if new_scale > scale {
-        scaled *= 10i128.pow(new_scale - scale);
-    }
-    let rounded = Decimal::new(scaled, new_scale);
-    Ok(Value::String(rounded.to_formatted()))
+    dec_scale(scale)?; // before from_str, whose 10^scale would overflow
+    let rounded = Decimal::from_str(value, scale)?
+        .to_dec128()?
+        .rescale(dec_scale(new_scale)?)
+        .map_err(money_err)?;
+    Ok(Value::String(rounded.format_fixed()))
 }
 
 fn dec_flat_cmp(args: Vec<Value>) -> StdlibResult {
@@ -277,7 +310,7 @@ pub fn dispatch_method(object: &Value, method: &str, args: Vec<Value>) -> Option
         }
         "round" => {
             let places = args.first().and_then(|v| if let Value::Int(i) = v { Some(*i as u32) } else { None }).unwrap_or(2);
-            Some(dec.round(places).to_value_ok())
+            Some(dec.round(places).and_then(|d| d.to_value_ok()))
         }
         "cmp" => {
             let other = match args.first().and_then(|v| decimal_from_value(v).ok()) {
@@ -311,5 +344,87 @@ fn expect_first_str<'a>(args: &'a [Value], name: &str) -> Result<&'a String, Str
         Some(Value::String(s)) => Ok(s),
         Some(o) => Err(format!("Expected String {name}, got {}", type_name(o))),
         None => Err(format!("Missing {name} argument")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(function: &str, args: &[&str], scales: &[i128]) -> StdlibResult {
+        let args = args
+            .iter()
+            .map(|s| Value::String((*s).into()))
+            .chain(scales.iter().map(|n| Value::Int(*n)))
+            .collect();
+        dispatch(function, args).expect("known function")
+    }
+
+    fn text(result: StdlibResult) -> String {
+        match result {
+            Ok(Value::String(s)) => s,
+            other => panic!("expected String, got {other:?}"),
+        }
+    }
+
+    fn formatted(result: Option<StdlibResult>) -> String {
+        decimal_from_value(&result.expect("known method").expect("ok"))
+            .expect("Decimal")
+            .to_formatted()
+    }
+
+    /// The div and round vectors tallow-ledger checks against its own core.
+    #[test]
+    fn matches_shared_ledger_vectors() {
+        let mut ran = 0;
+        for line in include_str!("../../crates/tallow-money/tests/vectors.tsv").lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let (expected, result) = match *f.as_slice() {
+                [want, "dec-div", a, b, s] => {
+                    (want, call("decimal_div", &[a, b], &[s.parse().unwrap()]))
+                }
+                [want, "dec-round", v, s] => {
+                    (want, call("decimal_round", &[v], &[10, s.parse().unwrap()]))
+                }
+                _ => continue,
+            };
+            if expected == "err:div_by_zero" {
+                assert_eq!(result.unwrap_err(), "Decimal: division by zero");
+            } else {
+                assert_eq!(text(result), expected, "{line}");
+            }
+            ran += 1;
+        }
+        assert_eq!(ran, 18, "div/round vector count changed");
+    }
+
+    #[test]
+    fn div_reads_operands_exactly() {
+        assert_eq!(text(call("decimal_div", &["1.00", "0.005"], &[2])), "200.00");
+        assert_eq!(text(call("decimal_div", &["2", "3"], &[4])), "0.6667");
+    }
+
+    #[test]
+    fn round_can_widen() {
+        assert_eq!(text(call("decimal_round", &["1.5"], &[2, 4])), "1.5000");
+    }
+
+    #[test]
+    fn out_of_range_scale_is_an_error() {
+        assert!(call("decimal_div", &["1", "3"], &[39]).is_err());
+        assert!(call("decimal_round", &["1.5"], &[39, 2]).is_err());
+        assert!(call("decimal_round", &["1.5"], &[2, 39]).is_err());
+    }
+
+    #[test]
+    fn methods_round_half_even_across_scales() {
+        let dec = |value, scale| Decimal::new(value, scale).to_value();
+        // 1.00 / 4 with different operand scales.
+        assert_eq!(formatted(dispatch_method(&dec(100, 2), "div", vec![dec(4, 0)])), "0.25000000");
+        assert_eq!(formatted(dispatch_method(&dec(2, 0), "div", vec![dec(3, 0)])), "0.666667");
+        for (value, want) in [(5, "0.000"), (15, "0.020"), (-15, "-0.020"), (-5, "0.000")] {
+            let got = dispatch_method(&dec(value, 3), "round", vec![Value::Int(2)]);
+            assert_eq!(formatted(got), want);
+        }
     }
 }
