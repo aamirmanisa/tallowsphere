@@ -1,0 +1,25 @@
+name: Forge
+on:
+  pull_request:
+    paths:
+      - tools/forge/**
+      - .cargo/config.toml
+      - .github/workflows/forge.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: tools/forge
+      - run: cargo fmt --manifest-path tools/forge/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path tools/forge/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path tools/forge/Cargo.toml
+      - run: cargo forge status && cargo forge plan
