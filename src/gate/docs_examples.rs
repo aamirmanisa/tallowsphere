@@ -189,19 +189,21 @@ fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) {
 pub fn find_binary(explicit: Option<&str>, root: &Path) -> Option<PathBuf> {
     if let Some(c) = explicit {
         let p = PathBuf::from(c);
-        if p.exists() {
+        if p.is_file() {
             return Some(p);
         }
+        return None;
     }
     if let Some(env) = std::env::var_os("TALLOW_BIN") {
         let p = PathBuf::from(env);
-        if p.exists() {
+        if p.is_file() {
             return Some(p);
         }
+        return None;
     }
     for rel in ["target/debug/tallow", "target/release/tallow"] {
-        let p = root.join(rel);
-        if p.exists() {
+        let p = root.join(format!("{rel}{}", std::env::consts::EXE_SUFFIX));
+        if p.is_file() {
             return Some(p);
         }
     }
@@ -213,53 +215,54 @@ pub fn find_binary(explicit: Option<&str>, root: &Path) -> Option<PathBuf> {
 /// branch. `Some(None)`-style ambiguity is avoided by using `Option<Output>`:
 /// spawn failure also yields `None`, and both are failures.
 fn run_with_timeout(binary: &Path, src: &Path, timeout: Duration) -> Option<std::process::Output> {
-    use std::io::Read;
+    use std::io::{Read, Seek};
     use std::process::Stdio;
-
+    let mut stdout = tempfile::tempfile().ok()?;
+    let mut stderr = tempfile::tempfile().ok()?;
     let mut child = Command::new(binary)
         .arg("run")
         .arg(src)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(stdout.try_clone().ok()?))
+        .stderr(Stdio::from(stderr.try_clone().ok()?))
         .spawn()
         .ok()?;
-
     let start = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
-            Err(_) => return None,
         }
-    }
-
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    if let Some(mut s) = child.stdout.take() {
-        let _ = s.read_to_end(&mut stdout);
-    }
-    if let Some(mut s) = child.stderr.take() {
-        let _ = s.read_to_end(&mut stderr);
-    }
-    let status = child.wait().ok()?;
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    stdout.rewind().ok()?;
+    stderr.rewind().ok()?;
+    stdout.read_to_end(&mut out).ok()?;
+    stderr.read_to_end(&mut err).ok()?;
     Some(std::process::Output {
         status,
-        stdout,
-        stderr,
+        stdout: out,
+        stderr: err,
     })
 }
 
 pub fn run(root: &Path, binary: &Path, only: Option<&str>) -> Report {
     let mut report = Report::default();
-    let tmp = std::env::temp_dir().join(format!("tallow-docs-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&tmp);
+    let tmp = match tempfile::tempdir() {
+        Ok(tmp) => tmp,
+        Err(error) => {
+            report.failed += 1;
+            report
+                .failures
+                .push(format!("cannot create doctest scratch directory: {error}"));
+            return report;
+        }
+    };
 
     for path in docs_files(root) {
         let rel = path
@@ -299,7 +302,9 @@ pub fn run(root: &Path, binary: &Path, only: Option<&str>) -> Report {
             }
             report.ran += 1;
 
-            let src = tmp.join(format!("block_{}_{}.tl", block.line, report.ran));
+            let src = tmp
+                .path()
+                .join(format!("block_{}_{}.tl", block.line, report.ran));
             if std::fs::write(&src, &block.body).is_err() {
                 report.failed += 1;
                 report
@@ -313,10 +318,9 @@ pub fn run(root: &Path, binary: &Path, only: Option<&str>) -> Report {
                 Some(o) => o.status.code().unwrap_or(-1),
                 None => {
                     report.failed += 1;
-                    report.failures.push(format!(
-                        "{where_}: timed out after {}s",
-                        TIMEOUT.as_secs()
-                    ));
+                    report
+                        .failures
+                        .push(format!("{where_}: timed out after {}s", TIMEOUT.as_secs()));
                     continue;
                 }
             };
@@ -339,8 +343,10 @@ pub fn run(root: &Path, binary: &Path, only: Option<&str>) -> Report {
                     }
                 }
                 Kind::RunFail(codes) => {
-                    let missing: Vec<&String> =
-                        codes.iter().filter(|c| !output.contains(c.as_str())).collect();
+                    let missing: Vec<&String> = codes
+                        .iter()
+                        .filter(|c| !output.contains(c.as_str()))
+                        .collect();
                     if code == 0 || !missing.is_empty() {
                         report.failed += 1;
                         let why = if code == 0 {
@@ -358,7 +364,6 @@ pub fn run(root: &Path, binary: &Path, only: Option<&str>) -> Report {
         }
     }
 
-    let _ = std::fs::remove_dir_all(&tmp);
     report
 }
 
@@ -379,7 +384,10 @@ mod tests {
             parse_marker(" run:E0125,E0100"),
             Kind::RunFail(vec!["E0125".into(), "E0100".into()])
         );
-        assert_eq!(parse_marker(" skip: needs network"), Kind::Skip("needs network".into()));
+        assert_eq!(
+            parse_marker(" skip: needs network"),
+            Kind::Skip("needs network".into())
+        );
         assert_eq!(parse_marker(" skip"), Kind::Skip(String::new()));
         assert_eq!(parse_marker("whatever"), Kind::Unmarked);
     }
@@ -413,4 +421,21 @@ mod tests {
         let text = "```rust run\nlet x = 1;\n```\n";
         assert!(find_blocks(text).is_empty());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn output_larger_than_pipe_capacity_does_not_deadlock() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("noisy");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nhead -c 131072 /dev/zero\nhead -c 131072 /dev/zero >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = run_with_timeout(&script, Path::new("unused"), Duration::from_secs(2)).unwrap();
+    assert!(output.status.success());
+    assert_eq!((output.stdout.len(), output.stderr.len()), (131072, 131072));
 }

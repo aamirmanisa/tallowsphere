@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: &str = "tallow-cbom-seed/1";
+// Historical generator identifier is retained as part of the snapshot format.
 pub const GENERATOR: &str = "scripts/crypto-inventory.py";
 
 const EMBEDDED: &str = include_str!("cbom/registry.json");
@@ -109,10 +110,7 @@ fn split_negative_lookbehind(p: &str) -> (String, Option<ExcludedPrefix>) {
     let end_rel = work[after..].find(')').expect("balanced lookbehind");
     let lit = work[after..after + end_rel].to_string();
     let stripped = work.replace(&format!("(?<!{lit})"), "");
-    (
-        stripped,
-        Some(ExcludedPrefix { excluded: lit }),
-    )
+    (stripped, Some(ExcludedPrefix { excluded: lit }))
 }
 
 /// `re.fullmatch(token)` — Python's anchored match, which the `regex` crate has
@@ -127,7 +125,8 @@ fn split_negative_lookbehind(p: &str) -> (String, Option<ExcludedPrefix>) {
 /// Python flagged it, and every other governed token happened to still line up,
 /// so only the guardrail self-test caught it.
 fn is_full_match(re: &Regex, token: &str) -> bool {
-    re.find(token).is_some_and(|m| m.start() == 0 && m.end() == token.len())
+    re.find(token)
+        .is_some_and(|m| m.start() == 0 && m.end() == token.len())
 }
 
 /// Count occurrences of `re` in `text`, subtracting those immediately preceded
@@ -166,6 +165,7 @@ pub struct Registry {
     pub discovery: Regex,
     pub aead_shape: Regex,
     pub aead_cover: Vec<Regex>,
+    #[allow(dead_code)] // Parsed registry metadata retained for schema compatibility.
     pub cipher_suite_roles: Vec<String>,
     pub default_roots: Vec<String>,
     entry_unions: BTreeMap<String, (Regex, Option<ExcludedPrefix>)>,
@@ -174,15 +174,21 @@ pub struct Registry {
 
 impl Registry {
     pub fn load() -> Result<Self, Error> {
-        let v: Value =
-            serde_json::from_str(EMBEDDED).map_err(|e| Error::Load(e.to_string()))?;
+        let v: Value = serde_json::from_str(EMBEDDED).map_err(|e| Error::Load(e.to_string()))?;
         let arr = |k: &str| -> Vec<Value> {
-            v.get(k).and_then(Value::as_array).cloned().unwrap_or_default()
+            v.get(k)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
         };
         let strs = |k: &str| -> Vec<String> {
             v.get(k)
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let str_map = |k: &str| -> BTreeMap<String, String> {
@@ -315,23 +321,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-/// Python's `"%d"` for a JSON number, and `null` for absent.
-fn num_or_null(v: &Value) -> String {
-    match v {
-        Value::Null => "null".to_string(),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                i.to_string()
-            } else if let Some(u) = n.as_u64() {
-                u.to_string()
-            } else {
-                n.to_string()
-            }
-        }
-        other => other.to_string(),
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct Site {
     pub file: String,
@@ -402,7 +391,11 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn display_path(root: &Path, p: &Path) -> String {
-    match p.canonicalize().ok().and_then(|c| c.strip_prefix(root).ok().map(Path::to_path_buf)) {
+    match p
+        .canonicalize()
+        .ok()
+        .and_then(|c| c.strip_prefix(root).ok().map(Path::to_path_buf))
+    {
         Some(rel) => rel.to_string_lossy().replace('\\', "/"),
         None => p.to_string_lossy().replace('\\', "/"),
     }
@@ -446,7 +439,10 @@ pub fn scan(root: &Path, reg: &Registry, roots: &[String]) -> Result<Inventory, 
             if let Some((re, ex)) = reg.rejected_unions.get(&name) {
                 let n = count_matches(re, &text, ex.as_ref()) as u64;
                 if n > 0 {
-                    rejected_counts.entry(name).or_default().insert(rel.clone(), n);
+                    rejected_counts
+                        .entry(name)
+                        .or_default()
+                        .insert(rel.clone(), n);
                 }
             }
         }
@@ -486,8 +482,7 @@ pub fn scan(root: &Path, reg: &Registry, roots: &[String]) -> Result<Inventory, 
     };
     let novel_aead = |token: &str| -> bool {
         // A shape match that the registered AEAD cover patterns do not excuse.
-        reg.aead_shape.is_match(token)
-            && !reg.aead_cover.iter().any(|re| is_full_match(re, token))
+        reg.aead_shape.is_match(token) && !reg.aead_cover.iter().any(|re| is_full_match(re, token))
     };
 
     let unregistered: Vec<String> = candidates
@@ -538,13 +533,19 @@ pub fn scan(root: &Path, reg: &Registry, roots: &[String]) -> Result<Inventory, 
         }
         let mut obj = Map::new();
         obj.insert("name".into(), Value::String(name.clone()));
-        obj.insert("family".into(), e.get("family").cloned().unwrap_or(Value::Null));
+        obj.insert(
+            "family".into(),
+            e.get("family").cloned().unwrap_or(Value::Null),
+        );
         obj.insert("role".into(), e.get("role").cloned().unwrap_or(Value::Null));
         obj.insert(
             "quantumResistance".into(),
             e.get("quantumResistance").cloned().unwrap_or(Value::Null),
         );
-        obj.insert("state".into(), e.get("state").cloned().unwrap_or(Value::Null));
+        obj.insert(
+            "state".into(),
+            e.get("state").cloned().unwrap_or(Value::Null),
+        );
         obj.insert(
             "pqTransition".into(),
             e.get("pqTransition").cloned().unwrap_or(Value::Null),
@@ -660,10 +661,7 @@ pub fn render(inv: &Inventory, policy: &Value) -> String {
         format!("  \"format\": {},", json_str(FORMAT)),
         format!("  \"generator\": {},", json_str(GENERATOR)),
         format!("  \"registrySha256\": {},", json_str(&inv.registry_sha256)),
-        format!(
-            "  \"scanRoots\": {},",
-            py_json_list(&inv.scan_roots)
-        ),
+        format!("  \"scanRoots\": {},", py_json_list(&inv.scan_roots)),
         format!("  \"registryEntryCount\": {},", inv.registry_entry_count),
         format!("  \"algorithmCount\": {},", inv.algorithm_count),
         format!("  \"totalOccurrences\": {},", inv.total_occurrences),
@@ -676,15 +674,27 @@ pub fn render(inv: &Inventory, policy: &Value) -> String {
     // The `policy` object is assembled in the Python's key order but rendered
     // with sorted keys, so assemble then canonicalise.
     let mut p = Map::new();
-    p.insert("policyRef".into(), policy.get("policyRef").cloned().unwrap_or(Value::Null));
-    p.insert("policySha256".into(), Value::String(inv.policy_sha256.clone()));
+    p.insert(
+        "policyRef".into(),
+        policy.get("policyRef").cloned().unwrap_or(Value::Null),
+    );
+    p.insert(
+        "policySha256".into(),
+        Value::String(inv.policy_sha256.clone()),
+    );
     p.insert(
         "oneParamsSource".into(),
-        policy.get("oneParamsSource").cloned().unwrap_or(Value::Null),
+        policy
+            .get("oneParamsSource")
+            .cloned()
+            .unwrap_or(Value::Null),
     );
     p.insert(
         "rejectedPrimitives".into(),
-        policy.get("rejectedPrimitives").cloned().unwrap_or(Value::Null),
+        policy
+            .get("rejectedPrimitives")
+            .cloned()
+            .unwrap_or(Value::Null),
     );
     p.insert(
         "rejectedPrimitivesFound".into(),
@@ -718,14 +728,29 @@ pub fn render(inv: &Inventory, policy: &Value) -> String {
         "novelAeadCandidates".into(),
         Value::Array(inv.novel_aeads.iter().cloned().map(Value::String).collect()),
     );
-    p.insert("aegisStance".into(), policy.get("aegisStance").cloned().unwrap_or(Value::Null));
+    p.insert(
+        "aegisStance".into(),
+        policy.get("aegisStance").cloned().unwrap_or(Value::Null),
+    );
     p.insert(
         "aegisSitesOutsideTallowCrypto".into(),
-        Value::Array(inv.aegis_outside.iter().cloned().map(Value::String).collect()),
+        Value::Array(
+            inv.aegis_outside
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        ),
     );
     p.insert(
         "aegisAllowedOutsideTallowCrypto".into(),
-        Value::Array(inv.aegis_allowed.iter().cloned().map(Value::String).collect()),
+        Value::Array(
+            inv.aegis_allowed
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        ),
     );
     p.insert(
         "aegisAllowanceCeiling".into(),
@@ -817,7 +842,7 @@ pub fn conformance_problems(inv: &Inventory, reg: &Registry) -> Vec<String> {
 
     if !inv.unregistered.is_empty() {
         problems.push(format!(
-            "unregistered crypto token(s): {} \u{2014} a new algorithm must be consciously registered in REGISTRY (scripts/crypto-inventory.py) before the gate can pass",
+            "unregistered crypto token(s): {} \u{2014} a new algorithm must be consciously registered in REGISTRY (src/gate/cbom/registry.json) before the gate can pass",
             inv.unregistered.join(", ")
         ));
     }
@@ -872,8 +897,7 @@ fn py_repr(items: &[String]) -> String {
 /// adversarial fixtures, so a guardrail that silently stopped firing on
 /// Ed448/X448, novel AEADs, stray AEGIS, or the allowance ceiling fails here
 /// even though the governed tree is clean.
-pub fn self_test() -> i32 {
-    let root = crate::gate::repo_root();
+pub fn self_test(root: &Path) -> i32 {
     let reg = match Registry::load() {
         Ok(r) => r,
         Err(e) => {
@@ -890,7 +914,8 @@ pub fn self_test() -> i32 {
         }
     };
 
-    let tmp = std::env::temp_dir().join(format!("crypto-inventory-selftest-{}", std::process::id()));
+    let tmp =
+        std::env::temp_dir().join(format!("crypto-inventory-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     if let Err(e) = std::fs::create_dir_all(&tmp) {
         eprintln!("crypto-inventory: cannot create temp dir: {e}");
@@ -901,22 +926,30 @@ pub fn self_test() -> i32 {
         let d = tmp.join(name);
         std::fs::create_dir_all(&d).ok()?;
         std::fs::write(d.join(file), body).ok()?;
-        scan(&root, &reg, &[d.to_string_lossy().to_string()]).ok()
+        scan(root, &reg, &[d.to_string_lossy().to_string()]).ok()
     };
 
     // 1. Benign fixture: guardrail stays silent.
     let benign = "pub fn add(a: u64, b: u64) -> u64 { a + b }\n";
     if let Some(inv) = scan_root("benign", "lib.rs", benign) {
         let probs = conformance_problems(&inv, &reg);
-        check(&mut failures, inv.unregistered.is_empty(), "benign fixture: no unregistered candidates".into());
         check(
             &mut failures,
-            !probs.iter().any(|p| p.contains("REJECTED") || p.contains("novel AEAD") || p.contains("optional at most")),
+            inv.unregistered.is_empty(),
+            "benign fixture: no unregistered candidates".into(),
+        );
+        check(
+            &mut failures,
+            !probs.iter().any(|p| {
+                p.contains("REJECTED") || p.contains("novel AEAD") || p.contains("optional at most")
+            }),
             "benign fixture: guardrail stays silent".into(),
         );
         check(
             &mut failures,
-            inv.rejected_found.is_empty() && inv.novel_aeads.is_empty() && inv.aegis_outside.is_empty(),
+            inv.rejected_found.is_empty()
+                && inv.novel_aeads.is_empty()
+                && inv.aegis_outside.is_empty(),
             "benign fixture: policy findings empty".into(),
         );
     } else {
@@ -937,24 +970,54 @@ pub const REGISTERED_KW_SUITE: &str = \"AES-256-KW\";
 ";
     if let Some(inv) = scan_root("rejected", "curves.rs", REJECTED_FIXTURE) {
         let probs = conformance_problems(&inv, &reg);
-        let names: Vec<String> = inv.rejected_found.iter().map(|(n, _, _)| n.clone()).collect();
+        let names: Vec<String> = inv
+            .rejected_found
+            .iter()
+            .map(|(n, _, _)| n.clone())
+            .collect();
         let shown = py_repr(&names);
-        check(&mut failures, names == ["Ed448", "X448"], format!("rejected fixture: Ed448/X448 detected ({shown})"));
+        check(
+            &mut failures,
+            names == ["Ed448", "X448"],
+            format!("rejected fixture: Ed448/X448 detected ({shown})"),
+        );
         check(
             &mut failures,
             !inv.unregistered.iter().any(|u| u == "Ed448" || u == "X448"),
             "rejected fixture: rejected tokens not offered as registerable candidates".into(),
         );
-        check(&mut failures, inv.novel_aeads.iter().any(|n| n == "AES-256-OCB"), "novel-AEAD fixture: AES-256-OCB flagged".into());
-        check(&mut failures, inv.novel_aeads.iter().any(|n| n == "Ascon-AEAD128"), "novel-AEAD fixture: Ascon-AEAD128 flagged".into());
         check(
             &mut failures,
-            !inv.novel_aeads.iter().any(|n| n == "AES-256-GCM-SIV" || n == "AES-256-KW"),
+            inv.novel_aeads.iter().any(|n| n == "AES-256-OCB"),
+            "novel-AEAD fixture: AES-256-OCB flagged".into(),
+        );
+        check(
+            &mut failures,
+            inv.novel_aeads.iter().any(|n| n == "Ascon-AEAD128"),
+            "novel-AEAD fixture: Ascon-AEAD128 flagged".into(),
+        );
+        check(
+            &mut failures,
+            !inv.novel_aeads
+                .iter()
+                .any(|n| n == "AES-256-GCM-SIV" || n == "AES-256-KW"),
             "registered cipher suites: AES-256-GCM-SIV + AES-256-KW covered, not re-flagged".into(),
         );
-        check(&mut failures, probs.iter().any(|p| p.contains("REJECTED")), "conformance fails on rejected primitives".into());
-        check(&mut failures, probs.iter().any(|p| p.contains("novel AEAD")), "conformance fails on novel AEADs".into());
-        check(&mut failures, probs.iter().any(|p| p.contains("optional at most")), "conformance fails on stray AEGIS use".into());
+        check(
+            &mut failures,
+            probs.iter().any(|p| p.contains("REJECTED")),
+            "conformance fails on rejected primitives".into(),
+        );
+        check(
+            &mut failures,
+            probs.iter().any(|p| p.contains("novel AEAD")),
+            "conformance fails on novel AEADs".into(),
+        );
+        check(
+            &mut failures,
+            probs.iter().any(|p| p.contains("optional at most")),
+            "conformance fails on stray AEGIS use".into(),
+        );
     } else {
         check(&mut failures, false, "rejected fixture: scan failed".into());
     }
@@ -985,7 +1048,13 @@ pub const NOISE_SESSION: &str = \"NoiseSession\";
             inv.unregistered.is_empty() && inv.novel_aeads.is_empty(),
             format!(
                 "expanded-DISCOVERY fixture: all families covered, none re-flagged ({})",
-                py_repr(&inv.unregistered.iter().chain(inv.novel_aeads.iter()).cloned().collect::<Vec<_>>())
+                py_repr(
+                    &inv.unregistered
+                        .iter()
+                        .chain(inv.novel_aeads.iter())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                )
             ),
         );
         let present: std::collections::BTreeSet<String> = inv
@@ -995,10 +1064,27 @@ pub const NOISE_SESSION: &str = \"NoiseSession\";
             .filter_map(|a| a.get("name").and_then(Value::as_str).map(str::to_string))
             .collect();
         let wanted = [
-            "SM2", "SM3", "SM4", "Streebog", "Kuznyechik", "bcrypt", "BLS", "SPAKE2", "OPAQUE",
-            "BBS", "FROST", "OPRF", "VRF", "FF1", "Noise",
+            "SM2",
+            "SM3",
+            "SM4",
+            "Streebog",
+            "Kuznyechik",
+            "bcrypt",
+            "BLS",
+            "SPAKE2",
+            "OPAQUE",
+            "BBS",
+            "FROST",
+            "OPRF",
+            "VRF",
+            "FF1",
+            "Noise",
         ];
-        let missing: Vec<&str> = wanted.iter().copied().filter(|w| !present.contains(*w)).collect();
+        let missing: Vec<&str> = wanted
+            .iter()
+            .copied()
+            .filter(|w| !present.contains(*w))
+            .collect();
         check(
             &mut failures,
             missing.is_empty(),
@@ -1006,15 +1092,25 @@ pub const NOISE_SESSION: &str = \"NoiseSession\";
         );
         check(
             &mut failures,
-            !probs.iter().any(|p| p.contains("REJECTED") || p.contains("optional at most")),
+            !probs
+                .iter()
+                .any(|p| p.contains("REJECTED") || p.contains("optional at most")),
             "expanded-DISCOVERY fixture: no rejected/AEGIS findings".into(),
         );
     } else {
-        check(&mut failures, false, "expanded-DISCOVERY fixture: scan failed".into());
+        check(
+            &mut failures,
+            false,
+            "expanded-DISCOVERY fixture: scan failed".into(),
+        );
     }
 
     // 4. AEGIS variant granularity.
-    if let Some(inv) = scan_root("aegis-128l", "variant.rs", "pub const DEFAULT_VARIANT: &str = \"AEGIS-128L\";\n") {
+    if let Some(inv) = scan_root(
+        "aegis-128l",
+        "variant.rs",
+        "pub const DEFAULT_VARIANT: &str = \"AEGIS-128L\";\n",
+    ) {
         let probs = conformance_problems(&inv, &reg);
         check(
             &mut failures,
@@ -1027,20 +1123,36 @@ pub const NOISE_SESSION: &str = \"NoiseSession\";
             "AEGIS-128L fixture: outside-crate use still fails the optional-at-most rule".into(),
         );
     } else {
-        check(&mut failures, false, "AEGIS-128L fixture: scan failed".into());
+        check(
+            &mut failures,
+            false,
+            "AEGIS-128L fixture: scan failed".into(),
+        );
     }
 
-    if let Some(inv) = scan_root("bare-aegis", "mention.rs", "pub const FAMILY_WORD: &str = \"AEGIS\";\n") {
+    if let Some(inv) = scan_root(
+        "bare-aegis",
+        "mention.rs",
+        "pub const FAMILY_WORD: &str = \"AEGIS\";\n",
+    ) {
         check(
             &mut failures,
             inv.unregistered.is_empty() && inv.novel_aeads.is_empty(),
             "bare AEGIS family mention: intentionally not tokenized (documented non-detection — variants, not family words, are the alarm surface)".into(),
         );
     } else {
-        check(&mut failures, false, "bare AEGIS fixture: scan failed".into());
+        check(
+            &mut failures,
+            false,
+            "bare AEGIS fixture: scan failed".into(),
+        );
     }
 
-    if let Some(inv) = scan_root("aegis-128", "old_variant.rs", "pub const OLD_VARIANT: &str = \"AEGIS-128\";\n") {
+    if let Some(inv) = scan_root(
+        "aegis-128",
+        "old_variant.rs",
+        "pub const OLD_VARIANT: &str = \"AEGIS-128\";\n",
+    ) {
         let probs = conformance_problems(&inv, &reg);
         check(
             &mut failures,
@@ -1053,16 +1165,22 @@ pub const NOISE_SESSION: &str = \"NoiseSession\";
             "conformance fails on the superseded AEGIS-128 variant".into(),
         );
     } else {
-        check(&mut failures, false, "AEGIS-128 fixture: scan failed".into());
+        check(
+            &mut failures,
+            false,
+            "AEGIS-128 fixture: scan failed".into(),
+        );
     }
 
     // 5. W2-11: allowance occurrence ceiling, at the limit and one over.
     let ceiling_file = "src/stdlib/crypto.rs";
     if let Some(limit) = reg.ceiling.get(ceiling_file).copied() {
         for (census, want_red) in [(limit, false), (limit + 1, true)] {
-            let mut sample = scan(&root, &reg, &[]).unwrap_or_else(|_| unreachable!());
+            let mut sample = scan(root, &reg, &[]).unwrap_or_else(|_| unreachable!());
             sample.aegis_ceiling.insert(ceiling_file.to_string(), limit);
-            sample.aegis_occurrences.insert(ceiling_file.to_string(), census);
+            sample
+                .aegis_occurrences
+                .insert(ceiling_file.to_string(), census);
             let red = conformance_problems(&sample, &reg)
                 .iter()
                 .any(|p| p.contains("occurrence ceiling"));
@@ -1072,27 +1190,46 @@ pub const NOISE_SESSION: &str = \"NoiseSession\";
                 format!(
                     "allowance ceiling fixture: census {} ceiling {}",
                     if want_red { ">" } else { "==" },
-                    if want_red { "fails the gate" } else { "stays green" }
+                    if want_red {
+                        "fails the gate"
+                    } else {
+                        "stays green"
+                    }
                 ),
             );
         }
     } else {
-        check(&mut failures, false, "allowance ceiling fixture: ceiling entry missing".into());
+        check(
+            &mut failures,
+            false,
+            "allowance ceiling fixture: ceiling entry missing".into(),
+        );
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
 
     // 6. The repo's own default roots must be green.
-    match scan(&root, &reg, &reg.default_roots.clone()) {
+    match scan(root, &reg, &reg.default_roots.clone()) {
         Ok(inv) => {
             let probs = conformance_problems(&inv, &reg);
-            check(&mut failures, probs.is_empty(), format!("repo default scan roots: conformance green (problems: {probs:?})"));
+            check(
+                &mut failures,
+                probs.is_empty(),
+                format!("repo default scan roots: conformance green (problems: {probs:?})"),
+            );
         }
-        Err(e) => check(&mut failures, false, format!("repo default scan roots: scan failed: {e}")),
+        Err(e) => check(
+            &mut failures,
+            false,
+            format!("repo default scan roots: scan failed: {e}"),
+        ),
     }
 
     if !failures.is_empty() {
-        eprintln!("crypto-inventory: SELF-TEST FAILED ({} check(s))", failures.len());
+        eprintln!(
+            "crypto-inventory: SELF-TEST FAILED ({} check(s))",
+            failures.len()
+        );
         return 1;
     }
     println!("crypto-inventory: guardrail self-test OK");
@@ -1145,4 +1282,3 @@ mod tests {
         assert_eq!(found, vec!["X25519MLKEM768", "AEGIS-128L"]);
     }
 }
-

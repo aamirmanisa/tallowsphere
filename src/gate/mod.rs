@@ -6,6 +6,7 @@
 //! diffed while a port is being adopted and the CI step never has to change
 //! format mid-flight.
 
+mod bom_cli;
 pub mod capability_registry;
 pub mod census_page_methods;
 pub mod census_surface;
@@ -44,11 +45,19 @@ pub fn run_cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("ffi-symbols") => {
             let code = run_ffi_symbols();
-            if code == ExitCode::SUCCESS { 0 } else { 1 }
+            if code == ExitCode::SUCCESS {
+                0
+            } else {
+                1
+            }
         }
         Some("capability-registry") => {
             let code = run_capability_registry();
-            if code == ExitCode::SUCCESS { 0 } else { 1 }
+            if code == ExitCode::SUCCESS {
+                0
+            } else {
+                1
+            }
         }
         Some("census-page-methods") => run_census_page_methods(),
         Some("census-surface") => run_census_surface(),
@@ -100,197 +109,49 @@ pub fn run_census_page_methods() -> i32 {
         println!("{line}");
     }
     println!("{}", report.summary_line());
-    if report.problems == 0 { 0 } else { 1 }
+    if report.problems == 0 {
+        0
+    } else {
+        1
+    }
 }
 
 /// `tallow gate crypto-inventory [--write PATH | --check PATH | --selftest]`
 ///
 /// Exit codes mirror the Python: 0 ok, 1 drift, 2 generator error.
 pub fn run_crypto_inventory(args: &[String]) -> i32 {
-    let root = repo_root();
-    let reg = match crypto_inventory::Registry::load() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("crypto-inventory: {e}");
-            return 2;
-        }
-    };
-
-    let mut write: Option<&str> = None;
-    let mut check: Option<Option<&str>> = None;
-    let mut roots: Vec<String> = reg.default_roots.clone();
-    let mut it = args.iter().peekable();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--write" => write = it.next().map(String::as_str),
-            // `--check` takes an OPTIONAL path: bare `--check` is the registry
-            // conformance gate, `--check PATH` adds the artifact byte gate.
-            "--check" => {
-                check = Some(match it.peek() {
-                    Some(v) if !v.starts_with("--") => {
-                        let v = it.next().map(String::as_str);
-                        v
-                    }
-                    _ => None,
-                })
-            }
-            "--roots" => {
-                if let Some(v) = it.next() {
-                    roots = v.split(',').map(str::to_string).collect();
-                }
-            }
-            "--self-test" => {
-                return crypto_inventory::self_test();
-            }
-            // Python's `--root` is repeatable and overrides the default roots
-            // entirely; used by the drift drills.
-            "--root" => match it.next() {
-                Some(v) => {
-                    if roots == reg.default_roots {
-                        roots.clear();
-                    }
-                    roots.push(v.to_string());
-                }
-                None => {
-                    eprintln!("crypto-inventory: --root requires a value");
-                    return 2;
-                }
-            },
-            other => {
-                eprintln!("crypto-inventory: unrecognized argument `{other}`");
-                return 2;
-            }
-        }
-    }
-
-    let inv = match crypto_inventory::scan(&root, &reg, &roots) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("crypto-inventory: {e}");
-            return 2;
-        }
-    };
-    let text = crypto_inventory::render(&inv, &reg.policy);
-
-    if let Some(path) = write {
-        let out = std::path::Path::new(path);
-        if let Some(parent) = out.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        if let Err(e) = std::fs::write(out, &text) {
-            eprintln!("crypto-inventory: cannot write {}: {e}", out.display());
-            return 2;
-        }
-        println!(
-            "crypto-inventory: wrote {} ({} registered, {} present, {} occurrences)",
-            out.display(),
-            inv.registry_entry_count,
-            inv.algorithm_count,
-            inv.total_occurrences
-        );
-        if !inv.unregistered.is_empty() {
-            eprintln!(
-                "crypto-inventory: note: {} unregistered candidate(s) recorded — \
-                 --check will fail until they are registered: {}",
-                inv.unregistered.len(),
-                inv.unregistered.join(", ")
-            );
-        }
-        if !inv.rejected_found.is_empty() {
-            let names: Vec<String> = inv.rejected_found.iter().map(|(n, _, _)| n.clone()).collect();
-            eprintln!(
-                "crypto-inventory: note: REJECTED primitive(s) present — fix the use site(s), \
-                 they cannot be registered: {}",
-                names.join(", ")
-            );
-        }
-        if !inv.novel_aeads.is_empty() {
-            eprintln!(
-                "crypto-inventory: note: {} novel AEAD token(s) recorded — --check will fail \
-                 until consciously registered or removed: {}",
-                inv.novel_aeads.len(),
-                inv.novel_aeads.join(", ")
-            );
-        }
-        if !inv.aegis_outside.is_empty() {
-            eprintln!(
-                "crypto-inventory: note: AEGIS (optional at most) used outside \
-                 crates/tallow-crypto/: {}",
-                inv.aegis_outside.join(", ")
-            );
-        }
-        return 0;
-    }
-
-    if let Some(path) = check {
-        // Problems are reported first and do not short-circuit the artifact
-        // comparison: the Python accumulates `drift` across both and reports
-        // everything in one run.
-        let mut drift = false;
-        for problem in crypto_inventory::conformance_problems(&inv, &reg) {
-            drift = true;
-            eprintln!("crypto-inventory: REGISTRY DRIFT — {problem}");
-        }
-        let Some(path) = path else {
-            // Registry-conformance-only mode: no artifact to compare, and the
-            // OK line is the whole stdout contract.
-            if drift {
-                return 1;
-            }
-            println!(
-                "crypto-inventory: registry OK — {} registered, {} present, {} occurrences, \
-                 no unregistered tokens; guardrail enforced (no rejected primitives, \
-                 no novel AEADs, AEGIS inside tallow-crypto or the single annotated \
-                 occurrence-ceilinged allowance)",
-                inv.registry_entry_count, inv.algorithm_count, inv.total_occurrences
-            );
-            return 0;
-        };
-        let snapshot = std::path::Path::new(path);
-        if !snapshot.is_file() {
-            eprintln!("crypto-inventory: artifact {} not found", snapshot.display());
-            return 2;
-        }
-        let expected = std::fs::read_to_string(snapshot).unwrap_or_default();
-        if expected == text {
-            println!(
-                "crypto-inventory: CBOM drift gate OK — regenerated artifact matches {}",
-                snapshot.display()
-            );
-        } else {
-            drift = true;
-            let from = format!("{} (committed)", snapshot.display());
-            eprint!(
-                "{}",
-                sbom::unified_diff(&expected, &text, &from, "regenerated")
-            );
-            eprintln!(
-                "crypto-inventory: CBOM DRIFT — {} does not match the regenerated artifact; \
-                 update it in the same change:\n  python3 scripts/crypto-inventory.py --write {}",
-                snapshot.display(),
-                snapshot.display()
-            );
-        }
-        return if drift { 1 } else { 0 };
-    }
-
-    // No --write and no --check: emit the artifact itself, as the Python does.
-    print!("{text}");
-    0
+    bom_cli::run_crypto_inventory(&repo_root(), args)
 }
 
 /// `tallow gate docs-examples [--bin PATH] [--only SUBSTRING]`
 pub fn run_docs_examples(args: &[String]) -> i32 {
-    let root = repo_root();
+    let mut root = repo_root();
     let mut bin: Option<&str> = None;
     let mut only: Option<&str> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--bin" => bin = it.next().map(String::as_str),
-            "--only" => only = it.next().map(String::as_str),
+            "--bin" => match it.next() {
+                Some(path) => bin = Some(path),
+                None => {
+                    eprintln!("docs_examples: --bin needs a path");
+                    return 2;
+                }
+            },
+            "--only" => match it.next() {
+                Some(path) => only = Some(path),
+                None => {
+                    eprintln!("docs_examples: --only needs a path");
+                    return 2;
+                }
+            },
+            "--root" => match it.next() {
+                Some(path) => root = path.into(),
+                None => {
+                    eprintln!("docs_examples: --root needs a path");
+                    return 2;
+                }
+            },
             // Accepted for CI symmetry, as in the Python: failures always exit 1.
             "--check" => {}
             other => {
@@ -298,6 +159,10 @@ pub fn run_docs_examples(args: &[String]) -> i32 {
                 return 2;
             }
         }
+    }
+    if !root.is_dir() {
+        eprintln!("docs_examples: root is not a directory: {}", root.display());
+        return 1;
     }
     let Some(binary) = docs_examples::find_binary(bin, &root) else {
         eprintln!(
@@ -330,89 +195,7 @@ pub fn run_test_summary(args: &[String]) -> i32 {
 ///
 /// Exit codes mirror the Python: 0 ok, 1 drift, 2 generator/snapshot error.
 pub fn run_sbom(args: &[String]) -> i32 {
-    let root = repo_root();
-    let sbom = match sbom::build(&root) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("sbom-gen: {e}");
-            return 2;
-        }
-    };
-    let text = sbom::render(&sbom);
-
-    let mut write: Option<&str> = None;
-    let mut check: Option<&str> = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--write" => write = it.next().map(String::as_str),
-            "--check" => check = it.next().map(String::as_str),
-            "-h" | "--help" => {
-                println!("usage: tallow gate sbom [--write PATH] [--check PATH]");
-                return 0;
-            }
-            other => {
-                eprintln!("sbom-gen: unrecognized argument `{other}`");
-                return 2;
-            }
-        }
-    }
-
-    if let Some(path) = write {
-        let out = std::path::Path::new(path);
-        if let Some(parent) = out.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        if let Err(e) = std::fs::write(out, &text) {
-            eprintln!("sbom-gen: cannot write {}: {e}", out.display());
-            return 2;
-        }
-        println!(
-            "sbom-gen: wrote {} ({} packages)",
-            out.display(),
-            sbom.packages.len()
-        );
-        return 0;
-    }
-
-    if let Some(path) = check {
-        let snapshot = std::path::Path::new(path);
-        if !snapshot.is_file() {
-            eprintln!("sbom-gen: snapshot {} not found", snapshot.display());
-            return 2;
-        }
-        let expected = match std::fs::read_to_string(snapshot) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("sbom-gen: cannot read {}: {e}", snapshot.display());
-                return 2;
-            }
-        };
-        if expected == text {
-            println!(
-                "sbom-gen: SBOM drift gate OK — regenerated artifact matches {}",
-                snapshot.display()
-            );
-            return 0;
-        }
-        let from = format!("{} (committed)", snapshot.display());
-        eprint!(
-            "{}",
-            sbom::unified_diff(&expected, &text, &from, "regenerated")
-        );
-        eprintln!(
-            "sbom-gen: SBOM DRIFT — {} does not match the regenerated artifact; \
-             update the snapshot in the same change:\n  python3 scripts/sbom-gen.py --write {}",
-            snapshot.display(),
-            snapshot.display()
-        );
-        return 1;
-    }
-
-    print!("{text}");
-    0
+    bom_cli::run_sbom(&repo_root(), args)
 }
 
 /// `tallow gate panic-policy` — exit 0 when `docs/PANIC-POLICY.md` matches the
@@ -446,5 +229,9 @@ pub fn run_census_surface() -> i32 {
         println!("{line}");
     }
     println!("{}", report.summary_line());
-    if report.unmentioned == 0 { 0 } else { 1 }
+    if report.unmentioned == 0 {
+        0
+    } else {
+        1
+    }
 }

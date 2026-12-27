@@ -11,7 +11,7 @@ Before high-parallel scraper work, verify the runtime/toolchain substrate:
 ```bash
 cargo build --locked --bin tallow
 ./target/debug/tallow doctor
-python3 scripts/phase1_smoke_ladder.py
+cargo forge phase1-smoke
 ```
 
 Expected Phase 1 reports:

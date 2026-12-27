@@ -7,7 +7,7 @@
 For the Linux/CachyOS 1000x phase gates, use the Phase 9 local/no-secret compliance runner first:
 
 ```bash
-python3 scripts/compliance_gate.py \
+cargo forge compliance-gate \
   --target-manifest artifacts/phase9/local-no-secret-compliance-proof/phase9-local.target-manifest.v2.json \
   --output-dir artifacts/phase9/local-no-secret-compliance-proof \
   --scan-path artifacts/phase9/local-no-secret-compliance-proof/scan-input/redacted-response.txt
@@ -86,7 +86,7 @@ Each rate limit entry must define at least one of `requests_per_second`, `reques
 Linux/CachyOS Phase 9 local proof:
 
 ```bash
-python3 scripts/compliance_gate.py \
+cargo forge compliance-gate \
   --target-manifest artifacts/phase9/local-no-secret-compliance-proof/phase9-local.target-manifest.v2.json \
   --output-dir artifacts/phase9/local-no-secret-compliance-proof \
   --scan-path artifacts/phase9/local-no-secret-compliance-proof/scan-input/redacted-response.txt
@@ -95,7 +95,7 @@ python3 scripts/compliance_gate.py \
 Validate the Phase 9 contract/report bundle:
 
 ```bash
-python3 scripts/validate_tallow_contracts.py \
+cargo forge validate-contracts \
   --target-manifest artifacts/phase9/local-no-secret-compliance-proof/phase9-local.target-manifest.v2.json \
   --compliance-gate-report artifacts/phase9/local-no-secret-compliance-proof/compliance_audit_report.json \
   --report-path artifacts/phase9/local-no-secret-compliance-proof/contract_validation_report.json

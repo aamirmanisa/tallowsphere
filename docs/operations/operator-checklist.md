@@ -22,7 +22,7 @@ For batch root `artifacts/scraper_runs/<batch_id>/` the required artifacts are:
 ## Pre-Run Checklist
 - [ ] Confirm Linux/CachyOS Phase 1 runtime substrate is green before high-parallel scraper work:
   - `./target/debug/tallow doctor` passes.
-  - `python3 scripts/phase1_smoke_ladder.py` passes, or the latest accepted report is attached.
+  - `cargo forge phase1-smoke` passes, or the latest accepted report is attached.
   - Reports exist under `artifacts/doctor/` and `artifacts/phase1/`.
 - [ ] Confirm binary is the validated Linux runtime (`~/Nixe/target/debug/tallow`) unless a newer runtime was explicitly certified.
 - [ ] Confirm script exists and is readable (example: `scripts/tallow_max_scraper_graphql_json_parallel_v2.tl`).

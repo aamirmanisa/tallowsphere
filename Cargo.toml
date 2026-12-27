@@ -232,7 +232,7 @@ h2 = { version = "0.4", optional = true }
 # honest "not enabled" errors and no AEGIS code is linked. Gated here rather
 # than relocated into crates/tallow-crypto because the root crate has no
 # tallow-crypto dependency yet (W2-02 §OPEN P-2); relocation — and then deleting
-# AEGIS_OUTSIDE_ALLOWLIST in scripts/crypto-inventory.py — remains the recorded
+# AEGIS occurrence allowance in src/gate/cbom/registry.json — remains the recorded
 # long-term option.
 aegis = { version = "0.6", optional = true, default-features = false, features = ["std", "pure-rust"] }
 poly1305 = "0.8"

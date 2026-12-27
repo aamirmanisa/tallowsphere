@@ -7,7 +7,7 @@ Release-quality local fixture example for `http.batch` over public-source-style 
 Terminal 1:
 
 ```bash
-python3 examples/fixtures/mock_server.py --port 18080
+cargo forge mock-server --port 18080
 ```
 
 Terminal 2:
@@ -37,7 +37,7 @@ check passed: 2 items, 0 warning(s)
 
 ## Fixtures
 
-- `examples/fixtures/mock_server.py` binds `127.0.0.1` and serves `/status` and `/api/products`.
+- `cargo forge mock-server` binds `127.0.0.1` and serves `/status` and `/api/products`.
 - The TL file intentionally targets `http://127.0.0.1:18080/...` only.
 
 ## Non-claims

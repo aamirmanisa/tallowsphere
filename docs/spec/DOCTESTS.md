@@ -4,7 +4,7 @@ Status: **normative for Tallow 2.0**. Backlog row G14.
 
 ## Why
 
-A doc comment that shows code is a claim. `docs_examples.py` (G59) already executes
+A doc comment that shows code is a claim. `tallow gate docs-examples` (G59) already executes
 the claims in `docs/`, but the examples a user actually reads are the ones beside the
 function in `.tl` source. Those rot first, because nothing runs them.
 
@@ -21,7 +21,7 @@ A doctest is a fenced block inside a `///` doc comment on an item:
 pub fn double(x: Int) -> Int { x * 2 }
 ```
 
-The fence grammar is **exactly** the one `scripts/docs_examples.py` enforces, so
+The fence grammar is **exactly** the one `tallow gate docs-examples` enforces, so
 there is one vocabulary in the repository, not two:
 
 | Marker | Meaning |
@@ -65,4 +65,4 @@ what G09's visibility work just made thinkable, not what it delivered.
 - `tests/doctest.rs`: a passing block, a failing block (`run:fail:`), an unmarked
   block, a `skip:` block, and a block whose two planes disagree (must fail).
 - `--lib parser` unchanged; no parser change is expected.
-- `scripts/docs_examples.py` keeps enforcing the same grammar over `docs/`.
+- `tallow gate docs-examples` keeps enforcing the same grammar over `docs/`.

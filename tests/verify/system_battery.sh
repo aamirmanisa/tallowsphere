@@ -18,6 +18,12 @@ export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="$ROOT/target/debug/tallow"
+FORGE="${TALLOW_FORGE_BIN:-$ROOT/tools/forge/target/debug/tallow-forge}"
+if [ ! -x "$FORGE" ]; then
+    echo "missing native forge binary: $FORGE (build with cargo build --locked --manifest-path tools/forge/Cargo.toml or set TALLOW_FORGE_BIN)" >&2
+    exit 2
+fi
+FORGE="$(cd "$(dirname "$FORGE")" && pwd)/$(basename "$FORGE")"
 V="${1:-/tmp/nixe-verify}"
 rm -rf "$V"; mkdir -p "$V"/{work,home,logs}
 SB="$V/work"; HB="$V/home"; LOG="$V/logs"; RES="$V/results.tsv"; : > "$RES"
@@ -146,7 +152,7 @@ runc "rt/retain-dry-run" 30 "$BIN" retain ret --days 30 --dry-run
 [ -f ret/old.txt ]; ck "rt/retain-dry-run-kept" "file kept under --dry-run" $?
 runc "rt/retain-apply" 30 "$BIN" retain ret --days 30
 [ ! -f ret/old.txt ]; ck "rt/retain-deleted" "old file removed" $?
-python3 -c "import struct,zlib;d=open('p.png','wb');d.write(bytes.fromhex('89504e470d0a1a0a'));d.close()" 2>/dev/null || printf '\x89PNG\r\n\x1a\n' > p.png
+printf '\x89PNG\r\n\x1a\n' > p.png
 runc "rt/validate-file-png" 20 "$BIN" validate-file p.png
 head -c 256 /dev/urandom > unknown.bin
 runc "rt/validate-file-bin" 20 "$BIN" validate-file unknown.bin
@@ -199,7 +205,7 @@ vrun health health v.twv
 vrun info info v.twv
 vrun audit audit v.twv
 vrun export export v.twv export.json --format json
-python3 -c 'import json;json.load(open("export.json"))' 2>/dev/null; ck "vault/export-json" "valid JSON export" $?
+"$FORGE" validate-json export.json 2>/dev/null; ck "vault/export-json" "valid JSON export" $?
 vrun recovery-split recovery-split v.twv --threshold 3
 SHARES="$(find . -maxdepth 1 -type f -name '*share*' -o -maxdepth 1 -type f -name '*shard*' 2>/dev/null | head -5)"
 if [ -n "$SHARES" ]; then vrun recovery-combine recovery-combine v.twv $SHARES; else rec "vault/recovery-combine" SKIP "no share files written to cwd :: $(note vault/recovery-split)"; fi
@@ -234,7 +240,7 @@ runc "audit/lint-json" 60 "$BIN" lint "$SAMPLE" --format json
 if [ -d "$SB/lang/proj" ]; then
     ( cd "$ROOT" && runc "audit/sbom" 60 "$BIN" sbom --output "$SB/sbom.json" )
 else rec "audit/sbom" SKIP "no project dir"; fi
-[ -f "$SB/sbom.json" ] && python3 -c 'import json,sys;json.load(open(sys.argv[1]))' "$SB/sbom.json" 2>/dev/null; ck "audit/sbom-json" "valid CycloneDX JSON" $?
+[ -f "$SB/sbom.json" ] && "$FORGE" validate-json "$SB/sbom.json" 2>/dev/null; ck "audit/sbom-json" "valid CycloneDX JSON" $?
 
 # ─────────────────────────────────────────────────────────────────────────
 echo "== B7: ops tooling =="

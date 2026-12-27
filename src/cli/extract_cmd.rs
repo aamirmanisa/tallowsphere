@@ -21,7 +21,7 @@
 //! # The gate
 //!
 //! Output is JSONL and is meant to be checked by the repository's own validator:
-//! `scripts/validate_extraction_rows.py --rows <out> --fail-on-invalid`. Rows are
+//! `cargo forge validate-extraction-rows --rows <out> --fail-on-invalid`. Rows are
 //! written all-or-nothing (temp file + rename), so a failed run leaves no
 //! half-written artifact behind for the validator to judge.
 //!
@@ -348,7 +348,7 @@ fn build_rows(
         // threshold, not a number invented here.
         let row_confidence = selector_health;
 
-        // Status and reason vocabulary follow scripts/validate_extraction_rows.py
+        // Status and reason vocabulary follow tools/forge/src/extraction_rows.rs
         // exactly: it quarantines on `required_null_count > max_null_required_fields`
         // OR `row_confidence < min_row_confidence`, and it requires reasons it can
         // match — a `required_field_null…` prefix per null required field, and the

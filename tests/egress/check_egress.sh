@@ -34,6 +34,11 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FORGE="${TALLOW_FORGE_BIN:-$REPO/tools/forge/target/debug/tallow-forge}"
+if [ ! -x "$FORGE" ]; then
+  echo "missing native forge binary: $FORGE (build with cargo build --locked --manifest-path tools/forge/Cargo.toml or set TALLOW_FORGE_BIN)" >&2
+  exit 2
+fi
 # Resolve the binary under test. An explicit TALLOW_BIN always wins; otherwise
 # prefer the INSTALLED CLI over build artefacts.
 #
@@ -221,31 +226,7 @@ run_diversity_section() {
   local json="$evid/egress-diversity-$(date -u +%Y%m%dT%H%M%SZ).json"
   EXITS_JSON="$(printf '%s\n' ${exits[@]+"${exits[@]}"})" DISTINCT="$distinct" MIN="$min" N="$n" \
     OKRUNS="$ok_runs" BOX="$BOX_IP" S1="${s1:-}" S2="${s2:-}" SID="$sid" \
-    python3 - "$json" <<'PY'
-import datetime, json, os, sys
-exits = [line for line in os.environ.get("EXITS_JSON", "").splitlines() if line.strip()]
-s1, s2 = os.environ.get("S1", ""), os.environ.get("S2", "")
-doc = {
-    "schema": "tallow.egress_diversity.v1",
-    "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "runs": int(os.environ["N"]),
-    "ok_runs": int(os.environ["OKRUNS"]),
-    "distinct_exits": int(os.environ["DISTINCT"]),
-    "min_required": int(os.environ["MIN"]),
-    "box_ip": os.environ["BOX"],
-    "exits": exits,
-    "sticky": {
-        "stream_id": os.environ["SID"],
-        "first": s1,
-        "second": s2,
-        "held": bool(s1) and s1 == s2,
-    },
-}
-with open(sys.argv[1], "w", encoding="utf-8") as fh:
-    json.dump(doc, fh, indent=2, sort_keys=True)
-    fh.write("\n")
-print(f"       exit-set recorded: {sys.argv[1]}")
-PY
+    "$FORGE" egress-evidence "$json" || bad "L1 exit-set evidence could not be recorded"
 }
 
 # Section filter: `TALLOW_EGRESS_ONLY=div` runs ONLY the L1 exit-diversity

@@ -31,9 +31,9 @@ name: CI
 # short by 77 packages, including a dependency absent from the snapshot entirely). A gate that is
 # not wired into a runner is not a check; these two are now wired here and green:
 #
-#   cbom-drift   scripts/crypto-inventory.py --check scripts/crypto-inventory.json
+#   cbom-drift   cargo forge crypto-inventory --check scripts/crypto-inventory.json
 #                44 registered, 44 present, 2,124 occurrences, 0 unregistered candidates
-#   sbom-drift   scripts/sbom-gen.py --check scripts/sbom.snapshot.json   (751 packages)
+#   sbom-drift   cargo forge sbom --check scripts/sbom.snapshot.json   (751 packages)
 #
 # A stale figure still circulates in the development tree's ci.yml: "463 occurrences across 16
 # algorithms". The artifact says otherwise — 44 algorithms — and has for some time. The number is a
@@ -131,12 +131,14 @@ jobs:
           set -o pipefail
           cargo test --locked --lib -- --test-threads=4 2>&1 | tee "$RUNNER_TEMP/test.log"
       # Every failing test is labelled pre-existing or caused by RUNNING it at the
-      # base revision (scripts/attribute_failure.py, docs/FAILURE-ATTRIBUTION.md).
+      # base revision (scripts/attribute_failure.rs, docs/FAILURE-ATTRIBUTION.md).
       # That costs a build of the base tree, on failure only -- the label is proven
       # rather than guessed. The other two test jobs follow this shape.
       - name: Attribute failures
         if: failure()
-        run: python3 scripts/attribute_failure.py --log "$RUNNER_TEMP/test.log"
+        run: |
+          rustc --edition=2021 scripts/attribute_failure.rs -o "$RUNNER_TEMP/attribute-failure"
+          "$RUNNER_TEMP/attribute-failure" --log "$RUNNER_TEMP/test.log"
 
   test-windows:
     name: Test (Windows)
@@ -303,16 +305,27 @@ jobs:
           sudo apt-get install -y clang liblzma-dev libbz2-dev
       - name: Capability registry matches the code
         run: |
-          python3 scripts/census_page_methods.py
-          python3 scripts/census_surface.py
-          python3 scripts/check_ffi_symbols.py
-          python3 scripts/check_capability_registry.py
+          CARGO_MANIFEST_DIR="$PWD" rustc --edition=2024 scripts/static_gates.rs -o "$RUNNER_TEMP/static-gates"
+          rustc --edition=2021 scripts/attribute_failure.rs -o "$RUNNER_TEMP/attribute-failure"
+          "$RUNNER_TEMP/attribute-failure" --self-test
+          "$RUNNER_TEMP/static-gates" census-page-methods
+          "$RUNNER_TEMP/static-gates" census-surface
+          "$RUNNER_TEMP/static-gates" ffi-symbols
+          "$RUNNER_TEMP/static-gates" capability-registry
       - name: Every test target is run or explicitly excluded
-        run: python3 scripts/check_test_coverage.py
+        run: |
+          rustc --edition=2021 --test scripts/check_test_coverage.rs -o "$RUNNER_TEMP/coverage-tests"
+          "$RUNNER_TEMP/coverage-tests"
+          rustc --edition=2021 scripts/check_test_coverage.rs -o "$RUNNER_TEMP/check-coverage"
+          "$RUNNER_TEMP/check-coverage"
       - name: Every DONE backlog row cites a real path
         # A DONE claim whose evidence is `symbol:748` in an unnamed file cannot be
         # checked, and a stale line number is how the claim goes false silently.
-        run: python3 scripts/check_backlog_evidence.py
+        run: |
+          rustc --edition=2021 --test scripts/check_backlog_evidence.rs -o "$RUNNER_TEMP/evidence-tests"
+          "$RUNNER_TEMP/evidence-tests"
+          rustc --edition=2021 scripts/check_backlog_evidence.rs -o "$RUNNER_TEMP/check-evidence"
+          "$RUNNER_TEMP/check-evidence"
       - name: Build the engine for the parity runner
         # --lib as well as --bin: the runner needs target/debug/libtallow.a next
         # to the binary, which only the `staticlib` crate-type target produces.
@@ -321,12 +334,13 @@ jobs:
         # G59. Every ```tallow / ```tl block must carry `run`, `run:fail:<CODE>`
         # or `skip:<reason>`; the `run` ones are executed here. An unmarked block
         # is a failure, because silence is how an example rots into a lie.
-        run: python3 scripts/docs_examples.py
-      - name: Phase 9 compliance-gate tests (python)
-        # tests/test_phase9_compliance_gate.py was not referenced by ANY workflow,
-        # so the live-approval binding it covers could regress with the pipeline
-        # green. It runs standalone (unittest), so there is no pytest dependency.
-        run: python3 tests/test_phase9_compliance_gate.py
+        run: target/debug/tallow gate docs-examples --bin target/debug/tallow
+      - name: Native release example integration (engine dependent)
+        if: matrix.shard == 0
+        run: cargo test --locked --manifest-path tools/forge/Cargo.toml --test release_examples -- --include-ignored
+      - name: Phase 9 compliance-gate tests (Rust)
+        # Keep the live-approval binding and local no-secret proof under CI.
+        run: cargo test --locked --manifest-path tools/forge/Cargo.toml --test compliance
       # parity_runner is not run in the shards: the dedicated `parity` job runs
       # it once, and here it cost three extra full links of the 1.07 GB
       # libtallow.a for a suite that adds ~3 minutes. It also keeps the parity
@@ -337,7 +351,7 @@ jobs:
         # in exactly one shard and the rest spread evenly.
         #
         # The target list stays as literal `--test <name>` text on purpose:
-        # scripts/check_test_coverage.py scans ci.yml with
+        # scripts/check_test_coverage.rs scans ci.yml with
         # `re.findall(r"--test\s+([a-z0-9_]+)")` to prove every tests/*.rs file
         # is run or registered as debt. A bare bash array of names broke that
         # gate on the first attempt at this shard.
@@ -528,7 +542,7 @@ jobs:
   # --test-threads=2: each case spawns its own `tallow` process.
   abi-interop:
     name: C ABI and binding generator
-    # `scripts/check_test_coverage.py` scans `tests/*.rs` only, so a crate-local
+    # `scripts/check_test_coverage.rs` scans `tests/*.rs` only, so a crate-local
     # test target is enforced by nothing unless a job names it. The binding
     # generator's end-to-end test compiles a real `.so` with `cc` and dlopens it,
     # and `tallow build --emit=header` is exercised on both fixtures, because the
@@ -571,7 +585,7 @@ jobs:
       - name: The fixtures are programs the parser accepts
         # A fixture the language rejects cannot be evidence about the compiler.
         # This target lives in the root crate because the generator cannot depend
-        # on `tallow`; it is named here so check_test_coverage.py accounts for it.
+        # on `tallow`; it is named here so check_test_coverage.rs accounts for it.
         run: |
           cargo test --locked --test bindgen_fixtures_parse
           # The C-ABI return convention, checked against clang's own lowering for
@@ -947,7 +961,7 @@ jobs:
       # installed. Measured on run 42344762311: placed before that step, all 13
       # fixtures died with "ld.bfd: cannot find -lbz2".
       #
-      # scripts/check_test_coverage.py finds targets by the literal
+      # scripts/check_test_coverage.rs finds targets by the literal
       # `--test <name>` text, so the step that runs it must keep that text.
       - name: Ensure the native toolchain (clang + liblzma/libbz2)
         # The native plane links generated programs through clang, and the
@@ -1161,21 +1175,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.98.1
       - name: Regenerate SBOM and fail on drift
-        run: python3 scripts/sbom-gen.py --check scripts/sbom.snapshot.json
+        run: cargo forge sbom --check scripts/sbom.snapshot.json
 
   # ── CBOM drift gate (blocking) ─────────────────────────────────────────────
-  # Fully static, stdlib-only python3 — no toolchain, no build, no network. Fails when the committed
+  # Static source scan via the small native Forge tool. Fails when the committed
   # crypto inventory does not byte-match regeneration, when a crypto-shaped token is not covered by
   # the embedded agility registry, or when an active registered algorithm disappears from source.
-  # Update the artifact in the same change: python3 scripts/crypto-inventory.py --write scripts/crypto-inventory.json
+  # Update the artifact in the same change: cargo forge crypto-inventory --write scripts/crypto-inventory.json
   cbom-drift:
     name: CBOM drift gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.98.1
       - name: Regenerate CBOM seed and fail on drift
-        run: python3 scripts/crypto-inventory.py --check scripts/crypto-inventory.json
+        run: cargo forge crypto-inventory --check scripts/crypto-inventory.json
 
   # ── Installer tests (blocking) ─────────────────────────────────────────────
   # No toolchain, no network: a local file:// mock release with stand-in cosign
@@ -1201,16 +1221,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install the ledger's one dependency
-        run: python3 -m pip install --quiet pyyaml
       - name: Check the claims ledger
         # rc 0 = clean, 2 = warnings only (the adopted baseline), 1 = hard findings.
         run: |
           set +e
-          python3 scripts/claims_ledger_check.py --format text
+          cargo forge claims-ledger --format text
           rc=$?
           echo "claims-ledger rc=$rc"
-          if [ "$rc" -eq 1 ]; then exit 1; fi
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then exit "$rc"; fi
 
   # ── Canonical-pin gate (blocking) ──────────────────────────────────────────
   # tallow-crypto, tallow-net, tallow-protocol and tallow-svid are canonical in THIS repository and
@@ -1275,7 +1293,7 @@ jobs:
   # success_rate and unresolved — plus wide target ranges on timing/memory. Timing is compared
   # against a baseline only when (arch, build profile, corpus) all match; the selection is by
   # directory so a per-architecture capture slots in without code change. Two other things:
-  #   * it re-verifies the pin (scripts/pin_perf_corpus.py --check) and the gate's own
+  #   * it re-verifies the pin (cargo forge perf pin --check) and the gate's own
   #     --self-test, so a broken gate or a hand-edited corpus fails HERE.
   #   * the live examples/*.tl tree is measured separately, so pinning the perf corpus does not
   #     stop CI noticing that a current example stopped type-checking.
@@ -1295,14 +1313,14 @@ jobs:
           # compiler archives that actually deliver the speedup.
           shared-key: tallow-ci
       - name: Gate self-test (proves the gate fails on a seeded regression)
-        run: python3 scripts/no_regression_gate.py --self-test
+        run: cargo forge perf-gate --self-test
       - name: Verify the pinned benchmark corpus
-        run: python3 scripts/pin_perf_corpus.py --check
+        run: cargo forge perf pin --check
       - name: Build debug tallow
         run: cargo build --locked --bin tallow
       - name: Measure the pinned corpus (compiler/parser)
         run: >-
-          python3 benchmarks/run_compiler_parser.py --tallow target/debug/tallow
+          cargo forge perf compiler --tallow target/debug/tallow
           --corpus-manifest benchmarks/corpus/manifest.json
           --iters 3 --warmup 1 --out benchmarks/out/current.json
       # Live-tree coverage is kept separate from the perf measurement: the pinned
@@ -1311,12 +1329,12 @@ jobs:
       # examples/*.tl stopped type-checking. Same harness, no baseline, ranges only.
       - name: Measure the live examples tree (correctness coverage)
         run: >-
-          python3 benchmarks/run_compiler_parser.py --tallow target/debug/tallow
+          cargo forge perf compiler --tallow target/debug/tallow
           --corpus-glob 'examples/*.tl' --iters 1 --warmup 1
           --out benchmarks/out/examples.json
       - name: Examples still type-check (inside the committed ranges)
         run: >-
-          python3 scripts/no_regression_gate.py --targets benchmarks/targets/v1-targets.json
+          cargo forge perf-gate --targets benchmarks/targets/v1-targets.json
           --current benchmarks/out/examples.json
       # BLOCKING, and it gates on BOTH surfaces:
       #
@@ -1337,7 +1355,7 @@ jobs:
       # gate picks it up with no code change.
       - name: Block on regression (target ranges + environment-independent baseline)
         run: >-
-          python3 scripts/no_regression_gate.py --targets benchmarks/targets/v1-targets.json
+          cargo forge perf-gate --targets benchmarks/targets/v1-targets.json
           --baseline benchmarks/baseline
           --corpus-manifest benchmarks/corpus/manifest.json
           --current benchmarks/out/current.json --report perf-verdict.json

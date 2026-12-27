@@ -17,4 +17,4 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          python3 scripts/check_inventory.py ${BASE:+--base "$BASE"}
+          cargo forge inventory ${BASE:+--base "$BASE"}
