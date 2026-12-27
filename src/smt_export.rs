@@ -338,8 +338,8 @@ fn annotation_string_arg<'a>(f: &'a FnDecl, ann_name: &str, arg_name: &str) -> O
 /// `@legal`-annotated function as a protocol step. This allows verification
 /// of non-interference, authentication, and secrecy properties.
 ///
-/// Output can be fed directly to ProVerif:
-/// ```
+/// Run ProVerif on the generated model with the following command.
+/// ```sh
 /// proverif model.pv
 /// ```
 pub fn export_proverif(program: &Program) -> String {
