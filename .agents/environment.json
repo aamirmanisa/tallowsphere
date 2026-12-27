@@ -1,0 +1,9 @@
+{
+  "name": "tallow-ledger",
+  "description": "Offline Rust double-entry ledger and SHA-256 receipt vault with dual-plane Tallow 1.8.0 parity oracle",
+  "setup_script": ".agents/setup.sh",
+  "tools": {
+    "rust": ">=1.88",
+    "tallow": "1.8.0"
+  }
+}
