@@ -1281,7 +1281,7 @@ jobs:
   # success_rate and unresolved — plus wide target ranges on timing/memory. Timing is compared
   # against a baseline only when (arch, build profile, corpus) all match; the selection is by
   # directory so a per-architecture capture slots in without code change. Two other things:
-  #   * it re-verifies the pin (scripts/pin_perf_corpus.py --check) and the gate's own
+  #   * it re-verifies the pin (cargo forge perf pin --check) and the gate's own
   #     --self-test, so a broken gate or a hand-edited corpus fails HERE.
   #   * the live examples/*.tl tree is measured separately, so pinning the perf corpus does not
   #     stop CI noticing that a current example stopped type-checking.
@@ -1301,14 +1301,14 @@ jobs:
           # compiler archives that actually deliver the speedup.
           shared-key: tallow-ci
       - name: Gate self-test (proves the gate fails on a seeded regression)
-        run: python3 scripts/no_regression_gate.py --self-test
+        run: cargo forge perf-gate --self-test
       - name: Verify the pinned benchmark corpus
-        run: python3 scripts/pin_perf_corpus.py --check
+        run: cargo forge perf pin --check
       - name: Build debug tallow
         run: cargo build --locked --bin tallow
       - name: Measure the pinned corpus (compiler/parser)
         run: >-
-          python3 benchmarks/run_compiler_parser.py --tallow target/debug/tallow
+          cargo forge perf compiler --tallow target/debug/tallow
           --corpus-manifest benchmarks/corpus/manifest.json
           --iters 3 --warmup 1 --out benchmarks/out/current.json
       # Live-tree coverage is kept separate from the perf measurement: the pinned
@@ -1317,12 +1317,12 @@ jobs:
       # examples/*.tl stopped type-checking. Same harness, no baseline, ranges only.
       - name: Measure the live examples tree (correctness coverage)
         run: >-
-          python3 benchmarks/run_compiler_parser.py --tallow target/debug/tallow
+          cargo forge perf compiler --tallow target/debug/tallow
           --corpus-glob 'examples/*.tl' --iters 1 --warmup 1
           --out benchmarks/out/examples.json
       - name: Examples still type-check (inside the committed ranges)
         run: >-
-          python3 scripts/no_regression_gate.py --targets benchmarks/targets/v1-targets.json
+          cargo forge perf-gate --targets benchmarks/targets/v1-targets.json
           --current benchmarks/out/examples.json
       # BLOCKING, and it gates on BOTH surfaces:
       #
@@ -1343,7 +1343,7 @@ jobs:
       # gate picks it up with no code change.
       - name: Block on regression (target ranges + environment-independent baseline)
         run: >-
-          python3 scripts/no_regression_gate.py --targets benchmarks/targets/v1-targets.json
+          cargo forge perf-gate --targets benchmarks/targets/v1-targets.json
           --baseline benchmarks/baseline
           --corpus-manifest benchmarks/corpus/manifest.json
           --current benchmarks/out/current.json --report perf-verdict.json

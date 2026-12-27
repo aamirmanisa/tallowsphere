@@ -182,7 +182,7 @@ trade, not an oversight.
 | `claims-ledger` | `scripts/claims_ledger_check.py`; accepts rc 0 or 2 (warnings-only baseline) |
 | `canonical-pins` | `sha256sum -c crates/CANONICAL-SYNC.sha256`, the manifest is regenerable, and the manifest names repositories rather than filesystem paths |
 | `wire-conformance` | the room-id derivation matches its committed vectors, in the crate and on the language surface, on both engines |
-| `perf-regression` | `benchmarks/run_compiler_parser.py` over `examples/*.tl`, then `scripts/no_regression_gate.py` on target ranges plus the platform-independent baseline counts. Timing is deliberately **not** gated on the x86_64 runner against the committed aarch64 baseline — the skip is printed, and an unknown arch fails closed |
+| `perf-regression` | `cargo forge perf compiler` over `examples/*.tl`, then `cargo forge perf-gate` on target ranges plus the platform-independent baseline counts. Timing is deliberately **not** gated on the x86_64 runner against the committed aarch64 baseline — the skip is printed, and an unknown arch fails closed |
 
 ### Feature-gated builds
 

@@ -9,6 +9,8 @@ use std::{
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 mod conformance;
 mod inventory;
+mod perf;
+mod perf_gate;
 fn engine() -> PathBuf {
     env::var_os("TALLOW_BIN").map_or_else(|| "target/debug/tallow".into(), PathBuf::from)
 }
@@ -201,6 +203,8 @@ fn main() -> Res<()> {
     let args = a.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {
         ["inventory", rest @ ..] => inventory::run(rest),
+        ["perf", rest @ ..] => perf::run(rest),
+        ["perf-gate", rest @ ..] => perf_gate::run(rest),
         ["check"] => cargo(&[
             "check",
             "--locked",

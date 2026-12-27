@@ -19,6 +19,7 @@ the Forge CLI or its conformance reader.
   FORGE_SCCACHE=1 opts into installed sccache. FORGE_JOBS sets a positive
   worker count. Cargo reuses the same engine target directory across calls.
 - `cargo forge benchmark` runs the existing reliability bench.
+- `cargo forge perf compiler` measures a corpus. `cargo forge perf pin --check` verifies its SHA-256 pin, and `cargo forge perf-gate` compares measurements against targets and baselines.
 - `cargo forge audit` runs eight engine gates. Set TALLOW_BIN to an
   executable path or build target/debug/tallow first.
 - `cargo forge conformance` reads TALLOW_LANGUAGE_DIR/conformance/cases.
