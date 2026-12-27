@@ -487,3 +487,121 @@ fn test_cli_ingest_uses_extract_receipt() {
         "expected clean txt receipt to ingest as ready, got: {stdout}"
     );
 }
+
+#[test]
+fn test_total_decimal_comma_and_rejects_truncated_candidates() {
+    let tmp = TempDir::new("total-edge");
+
+    // EUR 19,90 -> 19.90 EUR
+    let eur_prefix = tmp.path().join("eur-prefix.txt");
+    fs::write(
+        &eur_prefix,
+        "Boulangerie Lyon\n2026-12-07\nTotal: EUR 19,90\n",
+    )
+    .unwrap();
+    let res1 = extract_receipt(&eur_prefix, "USD");
+    let t1 = res1.total.expect("expected EUR 19,90 total");
+    assert_eq!(t1.qty, Dec128::parse("19.90").unwrap());
+    assert_eq!(t1.commodity, "EUR");
+    assert!(res1.confidence_bp >= 8500);
+    assert!(res1.reasons.is_empty());
+
+    // 19,99 EUR -> 19.99 EUR
+    let eur_suffix = tmp.path().join("eur-suffix.txt");
+    fs::write(&eur_suffix, "Cafe Berlin\n2026-12-08\nTotal: 19,99 EUR\n").unwrap();
+    let res2 = extract_receipt(&eur_suffix, "USD");
+    let t2 = res2.total.expect("expected 19,99 EUR total");
+    assert_eq!(t2.qty, Dec128::parse("19.99").unwrap());
+    assert_eq!(t2.commodity, "EUR");
+    assert!(res2.confidence_bp >= 8500);
+    assert!(res2.reasons.is_empty());
+
+    // Ambiguous / truncated candidates must NEVER silently produce a wrong total.
+    for (name, body) in [
+        (
+            "over_scale.txt",
+            "Fuel Station\n2026-12-09\nTotal: $14.12345\n",
+        ),
+        (
+            "date_as_total.txt",
+            "Acme Corp\n2026-12-09\nTotal: 2026-12-01\n",
+        ),
+        (
+            "eu_grouped.txt",
+            "Euro Shop\n2026-12-09\nTotal: 1.234,56 EUR\n",
+        ),
+        ("percent_total.txt", "Promo Shop\n2026-12-09\nTotal: 50%\n"),
+    ] {
+        let p = tmp.path().join(name);
+        fs::write(&p, body).unwrap();
+        let res = extract_receipt(&p, "USD");
+        assert!(
+            res.total.is_none(),
+            "{name} must not truncate into a bogus total, got {:?}",
+            res.total
+        );
+        assert!(
+            res.confidence_bp < 8000,
+            "{name} must stay below threshold, got {}",
+            res.confidence_bp
+        );
+        assert!(
+            res.reasons.iter().any(|r| r.contains("total")),
+            "{name} expected missing total reason, got {:?}",
+            res.reasons
+        );
+    }
+}
+
+#[test]
+fn test_adversarial_unclosed_html_and_long_jsonld_string() {
+    let tmp = TempDir::new("perf-safety");
+
+    // Many unclosed `<` tokens must stay O(n) without panic or hang.
+    let unclosed_path = tmp.path().join("unclosed.html");
+    let mut unclosed =
+        String::from("<title>Quick Mart - Receipt</title><p>2026-12-11</p><p>Total: $5.00</p>");
+    unclosed.push_str(&"<".repeat(120_000));
+    fs::write(&unclosed_path, &unclosed).unwrap();
+    let res = extract_receipt(&unclosed_path, "USD");
+    assert_eq!(res.vendor.as_deref(), Some("Quick Mart"));
+    assert_eq!(res.date, Some(Date::parse("2026-12-11").unwrap()));
+    assert_eq!(res.total.unwrap().qty, Dec128::parse("5.00").unwrap());
+
+    // Large `<script>` block must be stripped linearly without leaking into snippet.
+    let big_script_path = tmp.path().join("big-script.html");
+    let mut big_script = String::from("<html><head><title>Safe Store</title><script>");
+    big_script.push_str(&"var x = 1;\n".repeat(15_000));
+    big_script.push_str("</script></head><body><p>2026-12-12</p><p>Total: $8.25</p></body></html>");
+    fs::write(&big_script_path, &big_script).unwrap();
+    let sr = extract_receipt(&big_script_path, "USD");
+    assert_eq!(sr.vendor.as_deref(), Some("Safe Store"));
+    assert_eq!(sr.total.unwrap().qty, Dec128::parse("8.25").unwrap());
+    assert!(!sr.snippet.contains("var x = 1"));
+
+    // Long UTF-8 JSON-LD string must parse cleanly in O(n).
+    let long_json_path = tmp.path().join("long-json.html");
+    let long_desc = "café ".repeat(20_000);
+    let long_html = format!(
+        r#"<!doctype html><html><head><script type="application/ld+json">
+        {{
+          "@context": "https://schema.org",
+          "@type": "Order",
+          "description": "{long_desc}",
+          "merchant": {{ "@type": "Organization", "name": "Nordic Bakery" }},
+          "orderDate": "2026-12-14",
+          "totalPrice": "21.50",
+          "priceCurrency": "EUR"
+        }}
+        </script></head><body><p>Thanks</p></body></html>"#
+    );
+    fs::write(&long_json_path, &long_html).unwrap();
+    let jr = extract_receipt(&long_json_path, "USD");
+    assert_eq!(jr.vendor.as_deref(), Some("Nordic Bakery"));
+    assert_eq!(jr.date, Some(Date::parse("2026-12-14").unwrap()));
+    let jt = jr.total.expect("expected total from long JSON-LD");
+    assert_eq!(jt.qty, Dec128::parse("21.50").unwrap());
+    assert_eq!(jt.commodity, "EUR");
+    assert!(jr.confidence_bp >= 8500);
+    assert!(jr.reasons.is_empty());
+}

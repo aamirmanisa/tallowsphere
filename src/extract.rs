@@ -11,16 +11,23 @@
 //! - Performs all money parsing with exact fixed-point [`Dec128::parse`] (zero `f32`/`f64`).
 
 use std::env;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use regex_lite::Regex;
 
 use crate::money::{Amount, Date, Dec128};
+
+/// Embedded `tallow.extraction_schema.v1` contract so `tallow extract` never relies on CWD.
+const RECEIPT_SCHEMA_JSON: &str = include_str!("../schemas/receipt-generic.extraction.schema.json");
+
+/// Maximum runtime allowed for optional external CLI adapters (`pdftotext`, `tesseract`, `tallow`).
+const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Maximum receipt bytes read into memory during extraction (2 MiB).
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
@@ -154,13 +161,28 @@ struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn create() -> Result<Self, String> {
         let id = TMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            env::temp_dir().join(format!("tallow-ledger-extract-{}-{id}", std::process::id()));
-        fs::create_dir_all(&dir).map_err(|e| format!("create temp dir: {e}"))?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!(
+            "tallow-ledger-extract-{}-{nanos}-{id}",
+            std::process::id()
+        ));
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&dir)
+            .map_err(|e| format!("create temp dir: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("set temp dir permissions: {e}"))?;
         }
         Ok(Self(dir))
     }
@@ -174,6 +196,89 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn write_owner_only_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("create temp file {}: {e}", path.display()))?;
+    file.write_all(contents)
+        .map_err(|e| format!("write temp file {}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// Runs a subprocess with `stdin`/`stderr` closed, capped `stdout`, and a wall-clock timeout.
+fn run_bounded_command(
+    cmd: &mut Command,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("failed to start: {e}"))?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("failed to capture subprocess stdout".to_owned());
+    };
+
+    let overflow = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut buf = Vec::new();
+            let limit = (max_bytes as u64).saturating_add(1);
+            let res = stdout.take(limit).read_to_end(&mut buf);
+            if buf.len() > max_bytes {
+                overflow.store(true, Ordering::Release);
+            }
+            res.map(|_| buf)
+        });
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if overflow.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("subprocess output exceeds maximum size (2 MiB)".to_owned());
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("subprocess timed out".to_owned());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("subprocess wait failed: {e}"));
+                }
+            }
+        };
+
+        let read_res = reader
+            .join()
+            .map_err(|_| "subprocess reader thread panicked".to_owned())?;
+        let buf = read_res.map_err(|e| format!("failed to read subprocess output: {e}"))?;
+        if overflow.load(Ordering::Acquire) || buf.len() > max_bytes {
+            return Err("subprocess output exceeds maximum size (2 MiB)".to_owned());
+        }
+        if !status.success() {
+            return Err(format!("subprocess exited with status {status}"));
+        }
+        Ok(buf)
+    })
 }
 
 fn find_on_path(bin: &str) -> Option<PathBuf> {
@@ -218,24 +323,6 @@ fn safe_cli_path(path: &Path) -> PathBuf {
     }
 }
 
-fn find_receipt_schema() -> Option<PathBuf> {
-    let rel = Path::new("schemas/receipt-generic.extraction.schema.json");
-    if rel.is_file() {
-        return fs::canonicalize(rel)
-            .ok()
-            .or_else(|| Some(rel.to_path_buf()));
-    }
-    if let Ok(exe) = env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let beside = dir.join("schemas/receipt-generic.extraction.schema.json");
-        if beside.is_file() {
-            return Some(beside);
-        }
-    }
-    None
-}
-
 fn extract_pdf(path: &Path, default_commodity: &str) -> ExtractedReceipt {
     if !path.is_file() {
         return quarantine("pdf-pdftotext", "failed to open PDF receipt");
@@ -244,24 +331,21 @@ fn extract_pdf(path: &Path, default_commodity: &str) -> ExtractedReceipt {
         return quarantine("pdf-pdftotext", "pdftotext not available");
     };
     let safe_path = safe_cli_path(path);
-    let output = match Command::new(pdftotext)
-        .arg("-layout")
-        .arg(&safe_path)
-        .arg("-")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => {
-            return quarantine("pdf-pdftotext", format!("pdftotext failed to start: {e}"));
+    let mut cmd = Command::new(pdftotext);
+    cmd.arg("-layout").arg("--").arg(&safe_path).arg("-");
+    let stdout = match run_bounded_command(&mut cmd, MAX_READ_BYTES as usize, SUBPROCESS_TIMEOUT) {
+        Ok(bytes) => bytes,
+        Err(reason) if reason.starts_with("failed to start:") => {
+            return quarantine("pdf-pdftotext", format!("pdftotext {reason}"));
+        }
+        Err(reason) if reason.contains("size") || reason.contains("timed out") => {
+            return quarantine("pdf-pdftotext", reason);
+        }
+        Err(_) => {
+            return quarantine("pdf-pdftotext", "PDF contains no extractable text");
         }
     };
-    if !output.status.success() {
-        return quarantine("pdf-pdftotext", "PDF contains no extractable text");
-    }
-    let text = match validate_text_bytes(&output.stdout) {
+    let text = match validate_text_bytes(&stdout) {
         Ok(t) => t,
         Err(reason) => return quarantine("pdf-pdftotext", reason),
     };
@@ -284,23 +368,21 @@ fn extract_image(path: &Path, default_commodity: &str) -> ExtractedReceipt {
         return quarantine("image-tesseract", "tesseract not available");
     };
     let safe_path = safe_cli_path(path);
-    let output = match Command::new(tesseract)
-        .arg(&safe_path)
-        .arg("stdout")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => {
-            return quarantine("image-tesseract", format!("tesseract failed to start: {e}"));
+    let mut cmd = Command::new(tesseract);
+    cmd.arg(&safe_path).arg("stdout");
+    let stdout = match run_bounded_command(&mut cmd, MAX_READ_BYTES as usize, SUBPROCESS_TIMEOUT) {
+        Ok(bytes) => bytes,
+        Err(reason) if reason.starts_with("failed to start:") => {
+            return quarantine("image-tesseract", format!("tesseract {reason}"));
+        }
+        Err(reason) if reason.contains("size") || reason.contains("timed out") => {
+            return quarantine("image-tesseract", reason);
+        }
+        Err(_) => {
+            return quarantine("image-tesseract", "OCR produced no extractable text");
         }
     };
-    if !output.status.success() {
-        return quarantine("image-tesseract", "OCR produced no extractable text");
-    }
-    let text = match validate_text_bytes(&output.stdout) {
+    let text = match validate_text_bytes(&stdout) {
         Ok(t) => t,
         Err(reason) => return quarantine("image-tesseract", reason),
     };
@@ -317,35 +399,31 @@ fn extract_image(path: &Path, default_commodity: &str) -> ExtractedReceipt {
 
 /// Optional `tallow extract` probe for HTML files.
 ///
-/// Only extracts non-money fields (`vendor`, `date`) because `tallow 1.8.0`'s `parse_money`
-/// strips decimal points (e.g. `"$14.75"` -> `"1475"`), so exact totals always come from
-/// JSON-LD or exact `Dec128::parse` regex extraction.
+/// Writes the embedded `receipt-generic.extraction.schema.json` into a private `0o700`
+/// temp directory (never trusting a CWD-relative schema file). Only extracts non-money
+/// fields (`vendor`, `date`) because `tallow 1.8.0`'s `parse_money` strips decimal points
+/// (e.g. `"$14.75"` -> `"1475"`), so exact totals always come from JSON-LD or exact
+/// `Dec128::parse` regex extraction.
 fn probe_tallow_html_fields(path: &Path) -> (Option<String>, Option<Date>) {
     let Some(tallow) = find_on_path("tallow") else {
-        return (None, None);
-    };
-    let Some(schema) = find_receipt_schema() else {
         return (None, None);
     };
     let Ok(tmp) = TempDirGuard::create() else {
         return (None, None);
     };
+    let schema_path = tmp.path().join("schema.json");
+    if write_owner_only_file(&schema_path, RECEIPT_SCHEMA_JSON.as_bytes()).is_err() {
+        return (None, None);
+    }
     let safe_html = safe_cli_path(path);
-    let output = Command::new(tallow)
-        .args(["extract", "--schema"])
-        .arg(&schema)
+    let mut cmd = Command::new(tallow);
+    cmd.args(["extract", "--schema"])
+        .arg(&schema_path)
         .arg("--html")
         .arg(&safe_html)
         .arg("--out")
-        .arg(tmp.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(out) = output else {
-        return (None, None);
-    };
-    if !out.status.success() {
+        .arg(tmp.path());
+    if run_bounded_command(&mut cmd, MAX_READ_BYTES as usize, SUBPROCESS_TIMEOUT).is_err() {
         return (None, None);
     }
 
@@ -871,92 +949,92 @@ fn clean_title_vendor(title: &str) -> Option<String> {
     clean_vendor(trimmed)
 }
 
-/// Strips comments, `<script>`, `<style>`, and HTML tags without executing or rendering anything.
+/// Strips comments, `<script>`, `<style>`, and HTML tags in O(n) without executing or rendering anything.
 fn strip_html(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    debug_assert_eq!(lower.len(), html.len());
     let bytes = html.as_bytes();
     let mut out = String::with_capacity(html.len() / 2);
     let mut i = 0;
+    let mut no_more_gt = false;
 
     while i < bytes.len() {
         if bytes[i] == b'<' {
             // HTML comment: <!-- ... -->
-            if html[i..].starts_with("<!--") {
-                if let Some(end) = html[i + 4..].find("-->") {
+            if lower[i..].starts_with("<!--") {
+                if let Some(end) = lower[i + 4..].find("-->") {
                     i += 4 + end + 3;
                     continue;
                 }
                 break;
             }
             // Skip <script>...</script> and <style>...</style> completely.
-            let rest = &html[i + 1..];
-            let lower_tag = rest
-                .chars()
-                .take(8)
-                .collect::<String>()
-                .to_ascii_lowercase();
-            if lower_tag.starts_with("script")
-                && lower_tag
+            let rest_lower = &lower[i + 1..];
+            if rest_lower.starts_with("script")
+                && rest_lower
                     .as_bytes()
                     .get(6)
                     .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>')
             {
-                if let Some(end) = find_closing_tag_ci(html, i + 1, "script") {
+                if let Some(end) = find_closing_tag_ci(&lower, i + 1, "</script") {
                     i = end;
                     out.push('\n');
                     continue;
                 }
                 break;
             }
-            if lower_tag.starts_with("style")
-                && lower_tag
+            if rest_lower.starts_with("style")
+                && rest_lower
                     .as_bytes()
                     .get(5)
                     .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>')
             {
-                if let Some(end) = find_closing_tag_ci(html, i + 1, "style") {
+                if let Some(end) = find_closing_tag_ci(&lower, i + 1, "</style") {
                     i = end;
                     out.push('\n');
                     continue;
                 }
                 break;
             }
-            // Regular HTML tag: find closing '>'.
-            if let Some(gt) = html[i..].find('>') {
-                let tag_body = html[i + 1..i + gt].trim_start();
-                let tag_name: String = tag_body
-                    .trim_start_matches('/')
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric())
-                    .collect::<String>()
-                    .to_ascii_lowercase();
-                if matches!(
-                    tag_name.as_str(),
-                    "br" | "p"
-                        | "div"
-                        | "tr"
-                        | "li"
-                        | "h1"
-                        | "h2"
-                        | "h3"
-                        | "h4"
-                        | "h5"
-                        | "h6"
-                        | "section"
-                        | "article"
-                        | "header"
-                        | "footer"
-                        | "title"
-                        | "table"
-                        | "thead"
-                        | "tbody"
-                        | "hr"
-                ) {
-                    out.push('\n');
-                } else if matches!(tag_name.as_str(), "td" | "th" | "span") {
-                    out.push(' ');
+            // Regular HTML tag: find closing '>' (at most one failed scan to EOF).
+            if !no_more_gt {
+                if let Some(gt) = lower[i..].find('>') {
+                    let tag_body = lower[i + 1..i + gt].trim_start().trim_start_matches('/');
+                    let name_len = tag_body
+                        .bytes()
+                        .take_while(|b| b.is_ascii_alphanumeric())
+                        .count();
+                    let tag_name = &tag_body[..name_len];
+                    if matches!(
+                        tag_name,
+                        "br" | "p"
+                            | "div"
+                            | "tr"
+                            | "li"
+                            | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "section"
+                            | "article"
+                            | "header"
+                            | "footer"
+                            | "title"
+                            | "table"
+                            | "thead"
+                            | "tbody"
+                            | "hr"
+                    ) {
+                        out.push('\n');
+                    } else if matches!(tag_name, "td" | "th" | "span") {
+                        out.push(' ');
+                    }
+                    i += gt + 1;
+                    continue;
                 }
-                i += gt + 1;
-                continue;
+                no_more_gt = true;
             }
         }
         // Safe UTF-8 character advance.
@@ -968,12 +1046,10 @@ fn strip_html(html: &str) -> String {
     decode_html_entities(&out)
 }
 
-fn find_closing_tag_ci(html: &str, start: usize, tag: &str) -> Option<usize> {
-    let needle = format!("</{tag}");
-    let lower = html[start..].to_ascii_lowercase();
-    let rel = lower.find(&needle)?;
+fn find_closing_tag_ci(lower: &str, start: usize, needle: &str) -> Option<usize> {
+    let rel = lower[start..].find(needle)?;
     let close_start = start + rel;
-    let gt = html[close_start..].find('>')?;
+    let gt = lower[close_start..].find('>')?;
     Some(close_start + gt + 1)
 }
 
@@ -1252,10 +1328,14 @@ fn parse_us_date_in_str(s: &str) -> Option<Date> {
     None
 }
 
+fn is_disallowed_amount_trailer(next: Option<char>) -> bool {
+    matches!(next, Some(',' | '.' | '-' | '/' | '%' | '0'..='9'))
+}
+
 fn extract_text_total(text: &str, default_commodity: &str) -> (Option<Amount>, u16) {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
-        let amount_pat = r"(USD|EUR|GBP|CAD|AUD|JPY|CHF|\$|€|£)?\s*([0-9]+(?:,[0-9]{3})*\.[0-9]{1,4}|[0-9]+(?:,[0-9]{3})*)\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF)?";
+        let amount_pat = r"(USD|EUR|GBP|CAD|AUD|JPY|CHF|\$|€|£)?\s*([0-9]+(?:,[0-9]{3})*\.[0-9]{1,4}|[0-9]+,[0-9]{2}|[0-9]+(?:,[0-9]{3})*)\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF)?";
         vec![
             Regex::new(&format!(r"(?im)\bgrand\s+total\b\s*[:\s]\s*{amount_pat}"))
                 .expect("grand total regex"),
@@ -1273,7 +1353,7 @@ fn extract_text_total(text: &str, default_commodity: &str) -> (Option<Amount>, u
     });
 
     for (idx, re) in patterns.iter().enumerate() {
-        // Use the last match for a label so summary footers beat item lines.
+        // Use the last valid match for a label so summary footers beat item lines.
         let mut last_hit: Option<Amount> = None;
         for caps in re.captures_iter(text) {
             if idx == 5
@@ -1284,17 +1364,21 @@ fn extract_text_total(text: &str, default_commodity: &str) -> (Option<Amount>, u
                     continue;
                 }
             }
-            let prefix_curr = caps.get(1).map(|m| m.as_str());
-            let raw_num = match caps.get(2) {
-                Some(m) => m.as_str(),
-                None => continue,
+            let Some(num_match) = caps.get(2) else {
+                continue;
             };
+            // Reject silently truncated numbers (e.g. `$14.12345`, `2026-12-01`, `1.234,56`).
+            let next_after_num = text[num_match.end()..].chars().next();
+            if is_disallowed_amount_trailer(next_after_num) {
+                continue;
+            }
+            let prefix_curr = caps.get(1).map(|m| m.as_str());
             let suffix_curr = caps.get(3).map(|m| m.as_str());
             let commodity = prefix_curr
                 .or(suffix_curr)
                 .and_then(normalize_currency)
                 .unwrap_or_else(|| default_commodity.to_owned());
-            if let Some(qty) = parse_exact_amount(raw_num) {
+            if let Some(qty) = parse_exact_amount(num_match.as_str()) {
                 last_hit = Some(Amount { qty, commodity });
             }
         }
@@ -1309,7 +1393,7 @@ fn extract_text_total(text: &str, default_commodity: &str) -> (Option<Amount>, u
 fn parse_money_token(raw: &str, fallback_currency: &str) -> Option<Amount> {
     static TOKEN_RE: OnceLock<Regex> = OnceLock::new();
     let re = TOKEN_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF|\$|€|£)?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF)?\s*$")
+        Regex::new(r"(?i)^\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF|\$|€|£)?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,4})?|[0-9]+,[0-9]{2})\s*(USD|EUR|GBP|CAD|AUD|JPY|CHF)?\s*$")
             .expect("valid money token regex")
     });
     let caps = re.captures(raw)?;
@@ -1325,7 +1409,17 @@ fn parse_money_token(raw: &str, fallback_currency: &str) -> Option<Amount> {
 }
 
 fn parse_exact_amount(raw: &str) -> Option<Dec128> {
-    let cleaned = raw.trim().replace(',', "");
+    let trimmed = raw.trim();
+    if !trimmed.contains('.')
+        && let Some((int_part, frac_part)) = trimmed.split_once(',')
+        && !frac_part.contains(',')
+        && frac_part.len() == 2
+        && int_part.bytes().all(|b| b.is_ascii_digit())
+        && frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Dec128::parse(&format!("{int_part}.{frac_part}")).ok();
+    }
+    let cleaned = trimmed.replace(',', "");
     Dec128::parse(&cleaned).ok()
 }
 
@@ -1400,6 +1494,7 @@ fn json_str<'a>(entries: &'a [(String, JsonVal)], key: &str) -> Option<&'a str> 
 
 fn parse_json(input: &str) -> Option<JsonVal> {
     let mut parser = JsonParser {
+        input,
         bytes: input.as_bytes(),
         pos: 0,
     };
@@ -1413,6 +1508,7 @@ fn parse_json(input: &str) -> Option<JsonVal> {
 }
 
 struct JsonParser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -1555,8 +1651,7 @@ impl<'a> JsonParser<'a> {
             } else if b < 0x20 {
                 return None;
             } else {
-                let s = std::str::from_utf8(&self.bytes[self.pos..]).ok()?;
-                let ch = s.chars().next()?;
+                let ch = self.input.get(self.pos..)?.chars().next()?;
                 out.push(ch);
                 self.pos += ch.len_utf8();
             }
