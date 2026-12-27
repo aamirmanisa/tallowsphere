@@ -7,6 +7,7 @@ the Forge CLI or its conformance reader.
 
 - `cargo forge status` prints worker settings and migration scope.
 - `cargo forge check` checks all workspace targets with Cargo timings.
+- `cargo forge inventory` checks tracked package and protocol tables. Use `--write` to regenerate and `--base REF` to check new protocol declarations.
 - `cargo forge plan` prints affected packages. Set FORGE_BASE to a local
   merge base for a branch comparison. The default compares HEAD to disk,
   including untracked files. Only direct crate source changes narrow the

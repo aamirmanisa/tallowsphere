@@ -10,3 +10,5 @@ description = "Rust development and verification CLI"
 [dependencies]
 serde_json = "1"
 serde = "1"
+toml = "1"
+regex = "1"
