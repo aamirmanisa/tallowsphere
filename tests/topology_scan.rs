@@ -394,6 +394,10 @@ fn reconcile_merges_techniques_into_one_record() {
     });
 
     let (ok, stdout, stderr) = run("reconcile_loopback.tl");
+    if !ok && stdout.trim().is_empty() && reconciliation_permission_denied(&stderr) {
+        eprintln!("restricted runner: verified the permission refusal; live reconciliation untested");
+        return;
+    }
     assert!(ok, "reconcile must run:\nstdout: {stdout}\nstderr: {stderr}");
     assert!(
         stdout.contains("open=1") && stdout.contains("closed=1"),
@@ -454,4 +458,25 @@ fn is_root() -> bool {
 #[cfg(not(unix))]
 fn is_root() -> bool {
     false
+}
+
+// A sandbox may deny raw sockets even when the runner's effective UID is zero.
+// Only the explicit OS permission failure is a valid restricted-runner outcome.
+fn reconciliation_permission_denied(stderr: &str) -> bool {
+    const DENIED: &str = "runtime error: topology: technique 'syn' needs a raw socket (Operation not permitted (os error 1))";
+    let mut errors = stderr.lines().filter(|line| line.starts_with("runtime error:"));
+    errors.next().is_some_and(|line| {
+        line == DENIED || line.strip_prefix(DENIED).is_some_and(|suffix| {
+            suffix.starts_with(" (at ") && suffix.ends_with(')')
+        })
+    }) && errors.next().is_none()
+}
+
+#[test]
+fn restricted_runner_requires_the_specific_permission_error() {
+    let denied = "runtime error: topology: technique 'syn' needs a raw socket (Operation not permitted (os error 1)) (at 11:5)";
+    assert!(reconciliation_permission_denied(denied));
+    assert!(!reconciliation_permission_denied("Operation not permitted"));
+    assert!(!reconciliation_permission_denied(&denied.replace("error 1", "error 22")));
+    assert!(!reconciliation_permission_denied(&format!("{denied}\nruntime error: unexpected")));
 }
