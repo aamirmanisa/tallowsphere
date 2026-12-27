@@ -5,7 +5,7 @@
 
 **Ultra-light, offline-only double-entry ledger, SHA-256 content-addressed receipt vault, and 6-tab `ratatui` TUI — compatible with `hledger 2.0`.**
 
-`tallow-ledger` bridges plain-text accounting (`hledger 2.0`), personal finance automation (budgets with rollover, virtual savings goals, recurring queues, bank CSV import with merchant rules), and an inert, deduplicated receipt/invoice vault into a **single stripped `1.32 MiB` Rust binary** with zero runtime dependencies and zero network code.
+`tallow-ledger` bridges plain-text accounting (`hledger 2.0`), personal finance automation (budgets with rollover, virtual savings goals, recurring queues, bank CSV import with merchant rules), a strictly read-only MCP stdio server (`tallow-ledger mcp`), and an inert, deduplicated receipt/invoice vault into a **single stripped `1.36 MiB` Rust binary** (`1.49 MiB` with `--features pq-vault`) with zero runtime dependencies and zero network code.
 
 ---
 
@@ -34,24 +34,23 @@ my-finances/
 
 ---
 
-## Measured Benchmarks (`v0.1.0`)
+## Measured Benchmarks (`v0.2.0`)
 
-All numbers below were measured directly on `linux-x86_64` (4× Intel(R) Xeon(R) CPU @ 2.30 GHz) using the shipped release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
+All numbers below were measured directly on `linux-x86_64` using the shipped release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
 
-| Metric | Measured Value | Design Target | Notes |
+| Metric | Measured Value (`v0.2.0`) | vs `v0.1.0` | Notes |
 |---|---:|---:|---|
-| Stripped release binary size | **`1,382,104` bytes (`1.32 MiB`)** | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
-| CLI startup floor (`--version`) | **`3.11 ms`** median (3.03–3.77 ms) | — | 10 runs |
-| 10,000-txn `parse_journal` | **`51.933 ms`** | — | `866,591` bytes, `tests/perf_tests.rs` (release) |
-| 10,000-txn `validate_transaction` | **`7.592 ms`** | — | All 10,000 balanced transactions |
-| 10,000-txn `balances` | **`10.609 ms`** | — | Exact `Dec128` aggregation |
-| 10,000-txn `parse + validate + balances` | **`70.134 ms`** | `< 5 ms` *(aspirational)* | See note below |
-| 10,000-txn `net_worth` (standalone) | **`10.040 ms`** | — | Includes `balances` pass |
-| CLI cold-start (`bal` on 10k-txn vault) | **`75.04 ms`** median (70.78–84.24 ms) | — | 10 runs, includes process spawn + disk read |
+| Stripped release binary (default) | **`1,422,992` bytes (`1.36 MiB`)** | `+40 KiB` | Includes read-only MCP server (`< 8 MB` gate) |
+| Stripped release binary (`--features pq-vault`) | **`1,565,792` bytes (`1.49 MiB`)** | new | Adds `Argon2id`, `XChaCha20-Poly1305`, `BLAKE3`, Merkle |
+| 10,000-txn `parse_journal` | **`37.585 ms`** | `−27.6%` | `866,591` bytes, `tests/perf_tests.rs` (release) |
+| 10,000-txn `validate_transaction` | **`1.376 ms`** | `−81.9%` | All 10,000 balanced transactions |
+| 10,000-txn `balances` | **`3.570 ms`** | `−66.3%` | Exact `Dec128` aggregation |
+| 10,000-txn `parse + validate + balances` | **`42.531 ms`** | `−39.4%` | `v0.1.0`: `70.134 ms` |
+| 10,000-txn `net_worth` (standalone) | **`3.576 ms`** | `−64.4%` | Includes `balances` pass |
 | `tallow-core` 3-way parity | **`57 / 57` vectors** | 100% | `--interpret` == `--require-native` == built == Rust |
 | Extraction schema check | **`5` fields valid** | Pass | `schemas/receipt-generic.extraction.schema.json` |
 
-> **Honest note on the `5 ms` target:** The initial design doc set an aspirational `< 5 ms` goal for 10,000 transactions. The current lossless parser and validator prioritize binary lightness (`opt-level = "z"` -> `1.32 MiB`), code simplicity, and exactness over zero-copy arena parsing, landing at **`70.1 ms`** in-process / **`75.0 ms`** CLI cold start for 10k transactions (~1 year of heavy personal accounting is ~1,000–2,000 transactions, so typical vaults complete in `< 15 ms`). Zero-copy borrowing and `opt-level = 3` benchmarks are tracked as future optimizations.
+> **Honest note on the `5 ms` target:** The initial design doc set an aspirational `< 5 ms` goal for 10,000 transactions. With `v0.2.0`, `validate` (`1.38 ms`), `balances` (`3.57 ms`), and `net_worth` (`3.58 ms`) are each under `5 ms`, while full `parse + validate + balances` stands at **`42.5 ms`** under `opt-level = "z"` (keeping the default binary at `1.36 MiB`).
 
 Reproduce these measurements yourself:
 
@@ -59,6 +58,8 @@ Reproduce these measurements yourself:
 cargo build --release --locked
 stat -c%s target/release/tallow-ledger
 cargo test --release --locked --test perf_tests -- --nocapture
+cargo build --release --locked --features pq-vault
+stat -c%s target/release/tallow-ledger
 ```
 
 ---
@@ -133,6 +134,27 @@ Every data command accepts `--json` and returns a single stable envelope on stdo
 ```
 
 Errors emit `{"ok":false,"command":"...","error":"..."}` and exit non-zero.
+
+### Read-only MCP Server & Agent Skill
+
+```bash
+tallow-ledger mcp --vault ~/finances
+```
+
+Starts a zero-dependency, strictly read-only MCP stdio JSON-RPC 2.0 server exposing 7 tools: `ledger_check`, `ledger_balances`, `ledger_register`, `ledger_networth`, `ledger_budget`, `ledger_goals`, and `vault_list` (omits raw blob bytes, original filenames, and extracted snippets). See [`skills/tallow-ledger/SKILL.md`](skills/tallow-ledger/SKILL.md) for the lean agent playbook and [`AI.md`](AI.md) for the AI-usage disclosure.
+
+### Opt-in `pq-vault` Feature (Pure Rust, Zero C/OpenSSL)
+
+Build with `--features pq-vault` to enable `TLVQ1\0` chunked `XChaCha20-Poly1305` + `Argon2id` envelope encryption (`64 MiB` / `3` / `4` default floor), Padmé length padding, keyed-`BLAKE3` blind IDs, and RFC 9162 Merkle epoch proofs:
+
+```bash
+cargo build --release --locked --features pq-vault
+TALLOW_LEDGER_PASSPHRASE='...' ./target/release/tallow-ledger vault-seal in.bin out.enc
+TALLOW_LEDGER_PASSPHRASE='...' ./target/release/tallow-ledger vault-open out.enc out.bin
+./target/release/tallow-ledger blind-id <64-hex-key> <sha256-digest>
+```
+
+*(Passphrases are read strictly from `TALLOW_LEDGER_PASSPHRASE` — never command-line arguments.)*
 
 ### Optional external extractors
 

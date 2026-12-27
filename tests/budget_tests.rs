@@ -364,6 +364,42 @@ fn test_multi_commodity_isolation_and_skips_unbalanced_virtual() {
 }
 
 #[test]
+fn test_unbalanced_and_multiple_elided_groups_do_not_leak_into_budget_spend() {
+    let journal = parse_journal(
+        "\
+2026-06-01 Valid Groceries
+    Expenses:Food:Groceries   100.00 USD
+    Assets:Checking
+
+2026-06-02 Unbalanced Transaction
+    Expenses:Food:Dining       75.00 USD
+    Assets:Checking           -50.00 USD
+
+2026-06-03 Multiple Elided Postings
+    Expenses:Food:Coffee       10.00 USD
+    Expenses:Food:Snacks
+    Assets:Checking
+
+2026-06-04 Unbalanced Balanced Virtual
+    [Expenses:Food:Virtual]    40.00 USD
+    [Assets:Envelope]         -30.00 USD
+",
+    )
+    .expect("parse journal");
+
+    let budgets = vec![BudgetLine {
+        account: "Expenses:Food".to_owned(),
+        monthly_limit: dec("300.00"),
+        commodity: "USD".to_owned(),
+        rollover: Rollover::Positive,
+    }];
+
+    let june = &compute_budget_status(&budgets, &journal, (2026, 6))[0];
+    assert_eq!(june.spent.format_fixed(), "100.00");
+    assert_eq!(june.remaining.format_fixed(), "200.00");
+}
+
+#[test]
 fn test_recurring_detects_missed_and_respects_skipped_and_posted_tags() {
     let journal = parse_journal(
         "\

@@ -26,7 +26,7 @@ fn generate_synthetic_journal(count: usize) -> (String, i128, i128) {
         let month = ((i / 28) % 12) + 1;
         let year = 2020 + (i / (28 * 12));
         if i % 20 == 0 {
-            let cents: i128 = 250_000 + ((i as i128 % 5) * 10_000);
+            let cents: i128 = 250_000 + (((i / 20) as i128 % 5) * 10_000);
             total_income_cents += cents;
             out.push_str(&format!(
                 "{year:04}-{month:02}-{day:02} * Acme Payroll\n    \

@@ -4,6 +4,26 @@ All notable changes to `tallow-ledger` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-27
+
+Performance push, zero-dependency read-only MCP server, agent skill & AI disclosure, and opt-in `pq-vault` cryptographic envelope crate feature.
+
+### Added
+
+- **Read-only MCP stdio server (`src/mcp.rs`, `tallow-ledger mcp [--vault <dir>]`)**: Zero-dependency JSON-RPC 2.0 server with embedded RFC 8259 parser/serializer exposing 7 read-only tools (`ledger_check`, `ledger_balances`, `ledger_register`, `ledger_networth`, `ledger_budget`, `ledger_goals`, `vault_list`).
+- **Agent skill & AI disclosure**: Added lean progressive-disclosure `skills/tallow-ledger/SKILL.md` and `AI.md`.
+- **Opt-in `pq-vault` feature (`src/pq_vault.rs`, `--features pq-vault`)**: Pure-Rust (zero C/OpenSSL) `TLVQ1\0` chunked `XChaCha20-Poly1305` + `Argon2id` envelope encryption (`default_floor()` 64 MiB / 3 / 4), Padmé length padding, keyed-`BLAKE3` blind IDs, RFC 9162 Merkle proofs & epoch sealing, and zeroized key buffers. Wired CLI commands `vault-seal <in> <out>`, `vault-open <in> <out>` (reading passphrase strictly from `TALLOW_LEDGER_PASSPHRASE`), and `blind-id <hex-key-64> <digest>`.
+- **CI release hardening (`.github/workflows/release.yml`)**: Added `timeout-minutes: 25` to `build` and `release` jobs alongside `fail-fast: false`.
+
+### Changed
+
+- **Parser, validator & balances performance (`src/journal.rs`)**: Single-commodity inline accumulator, zero-allocation `validate_posting_group`, borrowed `Cow` balance keys, pre-sized collections, combined `@`/`@@` scan, and allocation-free `strip_thousands_commas` fast path. 10k-txn release total dropped from `70.134 ms` to `42.531 ms` (`validate` `7.592 ms` -> `1.376 ms`, `balances` `10.609 ms` -> `3.570 ms`).
+- **Shared posting-group resolution (`src/budget.rs`)**: Reused `journal::resolve_posting_group` and `journal::resolve_alias`, skipping unbalanced or multiple-elided groups cleanly instead of leaking partial postings.
+
+### Fixed
+
+- Fixed paycheck variation modulo inside `if i % 20 == 0` in `tests/perf_tests.rs`.
+
 ## [0.1.0] - 2026-12-27
 
 Initial public release of `tallow-ledger` — an ultra-light, offline-only double-entry ledger, SHA-256 content-addressed receipt vault, and 6-tab `ratatui` TUI compatible with `hledger 2.0`.

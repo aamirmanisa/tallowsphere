@@ -59,12 +59,154 @@ fn main() -> ExitCode {
         CliAction::Goals { vault, json } => run_goals(&vault, json),
         CliAction::Recurring(args) => run_recurring(&args),
         CliAction::Tui { vault } => run_tui_cmd(&vault),
+        CliAction::Mcp { vault } => run_mcp_cmd(&vault),
+        #[cfg(feature = "pq-vault")]
+        CliAction::VaultSeal { input, output } => run_vault_seal(&input, &output),
+        #[cfg(feature = "pq-vault")]
+        CliAction::VaultOpen { input, output } => run_vault_open(&input, &output),
+        #[cfg(feature = "pq-vault")]
+        CliAction::BlindId { key_hex, digest } => run_blind_id(&key_hex, &digest),
         CliAction::Unknown(arg) => {
             eprintln!("error: unknown argument `{arg}`");
             eprint!("{}", help_text());
             ExitCode::from(2)
         }
     }
+}
+
+fn run_mcp_cmd(vault_dir: &Path) -> ExitCode {
+    match tallow_ledger::mcp::run_mcp_stdio(vault_dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(feature = "pq-vault")]
+fn read_passphrase_env() -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    match std::env::var("TALLOW_LEDGER_PASSPHRASE") {
+        Ok(val) if !val.is_empty() => Ok(zeroize::Zeroizing::new(val.into_bytes())),
+        Ok(_) => Err("TALLOW_LEDGER_PASSPHRASE is set but empty".to_owned()),
+        Err(_) => Err("TALLOW_LEDGER_PASSPHRASE environment variable is not set".to_owned()),
+    }
+}
+
+#[cfg(feature = "pq-vault")]
+fn parse_hex_key_32(hex: &str) -> Result<[u8; 32], String> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return Err(format!(
+            "expected 64 hex characters (32-byte key), got {}",
+            bytes.len()
+        ));
+    }
+    let nibble = |b: u8| -> Result<u8, String> {
+        match b {
+            b'0'..=b'9' => Ok(b - b'0'),
+            b'a'..=b'f' => Ok(b - b'a' + 10),
+            b'A'..=b'F' => Ok(b - b'A' + 10),
+            _ => Err(format!("invalid hex byte `0x{b:02x}` in key")),
+        }
+    };
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = (nibble(bytes[2 * i])? << 4) | nibble(bytes[2 * i + 1])?;
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "pq-vault")]
+fn run_vault_seal(input: &Path, output: &Path) -> ExitCode {
+    let passphrase = match read_passphrase_env() {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let plaintext = match std::fs::read(input) {
+        Ok(b) => zeroize::Zeroizing::new(b),
+        Err(err) => {
+            eprintln!("error: failed to read `{}`: {err}", input.display());
+            return ExitCode::from(1);
+        }
+    };
+    let envelope = match tallow_ledger::pq_vault::seal_bytes(
+        &plaintext,
+        &passphrase,
+        tallow_ledger::pq_vault::KdfParams::default_floor(),
+        true,
+    ) {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Err(err) = std::fs::write(output, &envelope) {
+        eprintln!("error: failed to write `{}`: {err}", output.display());
+        return ExitCode::from(1);
+    }
+    println!(
+        "sealed {} ({} bytes) -> {} ({} bytes)",
+        input.display(),
+        plaintext.len(),
+        output.display(),
+        envelope.len()
+    );
+    ExitCode::SUCCESS
+}
+
+#[cfg(feature = "pq-vault")]
+fn run_vault_open(input: &Path, output: &Path) -> ExitCode {
+    let passphrase = match read_passphrase_env() {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let envelope = match std::fs::read(input) {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("error: failed to read `{}`: {err}", input.display());
+            return ExitCode::from(1);
+        }
+    };
+    let plaintext = match tallow_ledger::pq_vault::open_bytes(&envelope, &passphrase) {
+        Ok(pt) => zeroize::Zeroizing::new(pt),
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Err(err) = std::fs::write(output, &plaintext) {
+        eprintln!("error: failed to write `{}`: {err}", output.display());
+        return ExitCode::from(1);
+    }
+    println!(
+        "opened {} ({} bytes) -> {} ({} bytes)",
+        input.display(),
+        envelope.len(),
+        output.display(),
+        plaintext.len()
+    );
+    ExitCode::SUCCESS
+}
+
+#[cfg(feature = "pq-vault")]
+fn run_blind_id(key_hex: &str, digest: &str) -> ExitCode {
+    let key = match parse_hex_key_32(key_hex) {
+        Ok(k) => zeroize::Zeroizing::new(k),
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    println!("{}", tallow_ledger::pq_vault::blind_id(&key, digest));
+    ExitCode::SUCCESS
 }
 
 fn run_tui_cmd(vault_dir: &Path) -> ExitCode {

@@ -6,7 +6,6 @@
 //! Virtual savings goals are purely derived from real journal balances and never
 //! mutate `ledger.journal`.
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -19,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::journal::{
-    Cost, Entry, Journal, JournalError, Posting, Tag, Transaction, TxnStatus, VirtualKind,
-    append_transaction_atomic, balances, load_with_includes, validate_transaction,
+    Entry, Journal, JournalError, Posting, Tag, Transaction, TxnStatus, VirtualKind,
+    append_transaction_atomic, balances, load_with_includes, resolve_alias, resolve_posting_group,
+    validate_transaction,
 };
 use crate::money::{Amount, Date, Dec128, MoneyError};
 use crate::vault::sha256_hex;
@@ -938,114 +938,21 @@ fn collect_group_postings(
     aliases: &BTreeMap<String, String>,
     out: &mut Vec<((i32, u8), String, String, Dec128)>,
 ) {
-    let group: Vec<&Posting> = txn
-        .postings
-        .iter()
-        .filter(|p| p.virtual_kind == kind)
-        .collect();
-    if group.is_empty() {
+    if !txn.postings.iter().any(|p| p.virtual_kind == kind) {
         return;
     }
+    let Ok(resolved) = resolve_posting_group(txn, kind, commodities) else {
+        return;
+    };
 
     let ym = txn.date.ym();
-    let mut elided_acct: Option<&str> = None;
-    let mut bal_totals: BTreeMap<String, Dec128> = BTreeMap::new();
-    let mut multiple_elided = false;
-
-    for posting in group {
-        match &posting.amount {
-            None => {
-                if elided_acct.is_some() {
-                    multiple_elided = true;
-                } else {
-                    elided_acct = Some(posting.account.as_str());
-                }
-            }
-            Some(amt) => {
-                let acct = resolve_alias(&posting.account, aliases).into_owned();
-                out.push((ym, acct, amt.commodity.clone(), amt.qty));
-                if let Some((bal_comm, bal_qty)) =
-                    posting_bal_contribution(amt, posting.cost.as_ref(), commodities)
-                {
-                    bal_totals
-                        .entry(bal_comm)
-                        .and_modify(|cur| {
-                            if let Ok(sum) = cur.add(bal_qty) {
-                                *cur = sum;
-                            }
-                        })
-                        .or_insert(bal_qty);
-                }
-            }
+    for item in resolved {
+        if item.native_commodity.is_empty() {
+            continue;
         }
+        let acct = resolve_alias(item.account, aliases).into_owned();
+        out.push((ym, acct, item.native_commodity.to_owned(), item.native_qty));
     }
-
-    if !multiple_elided
-        && let Some(acct_raw) = elided_acct
-        && bal_totals.len() == 1
-        && let Some((comm, sum)) = bal_totals.into_iter().next()
-        && let Some(neg_val) = sum.value.checked_neg()
-    {
-        let inferred = Dec128 {
-            value: neg_val,
-            scale: sum.scale,
-        };
-        let acct = resolve_alias(acct_raw, aliases).into_owned();
-        out.push((ym, acct, comm, inferred));
-    }
-}
-
-fn posting_bal_contribution(
-    amt: &Amount,
-    cost: Option<&Cost>,
-    commodities: &BTreeMap<String, u8>,
-) -> Option<(String, Dec128)> {
-    let Some(cost) = cost else {
-        return Some((amt.commodity.clone(), amt.qty));
-    };
-    match cost {
-        Cost::Unit(unit) => {
-            let scale = commodities
-                .get(&unit.commodity)
-                .copied()
-                .unwrap_or(unit.qty.scale);
-            let total = amt.qty.mul_round(unit.qty, scale).ok()?;
-            Some((unit.commodity.clone(), total))
-        }
-        Cost::Total(total) => {
-            let signed_value = if amt.qty.value < 0 {
-                total.qty.value.checked_neg()?
-            } else {
-                total.qty.value
-            };
-            Some((
-                total.commodity.clone(),
-                Dec128 {
-                    value: signed_value,
-                    scale: total.qty.scale,
-                },
-            ))
-        }
-    }
-}
-
-fn resolve_alias<'a>(account: &'a str, aliases: &'a BTreeMap<String, String>) -> Cow<'a, str> {
-    if let Some(target) = aliases.get(account) {
-        return Cow::Borrowed(target.as_str());
-    }
-    let mut best: Option<(&str, &str, &str)> = None;
-    for (prefix, target) in aliases {
-        if let Some(suffix) = account.strip_prefix(prefix.as_str())
-            && suffix.starts_with(':')
-            && best.is_none_or(|(bp, _, _)| prefix.len() > bp.len())
-        {
-            best = Some((prefix.as_str(), target.as_str(), suffix));
-        }
-    }
-    if let Some((_, target, suffix)) = best {
-        return Cow::Owned(format!("{target}{suffix}"));
-    }
-    Cow::Borrowed(account)
 }
 
 fn write_file_atomic_0600(target: &Path, bytes: &[u8]) -> Result<(), BudgetError> {
