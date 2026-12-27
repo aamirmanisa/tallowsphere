@@ -1422,7 +1422,7 @@ fn build_contract_snapshot(schema: &ExtractionSchema) -> ExtractorContractVersio
 // The `predefined_schema` presets below are hardcoded Rust structs — the
 // "hardcoded product-listing path" B7 names. This loader is the generic
 // counterpart: it consumes an arbitrary `tallow.extraction_schema.v1` contract
-// document (the format the request-plan runner and `validate_extraction_rows.py`
+// document (the format the request-plan runner and `cargo forge validate-extraction-rows`
 // already use) so extraction can be driven by a schema FILE rather than a fixed
 // page-type list.
 //

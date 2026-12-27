@@ -1,18 +1,17 @@
-# Cross-language baseline — C / Rust / Go / Python / Ruby
+# Cross-language baseline — C / Rust / Go / Ruby
 
 The in-repo, reproducible half of the multi-runtime baseline (sheet items **U-K01** and **U-C07(b)**).
-Same kernels, same unit definitions, five languages, measured here by `run_bench.py`.
+Same kernels and unit definitions, measured by the native Forge driver. The active Python competitor was retired under the zero-Python migration; the old Python row below is historical measured evidence only.
 
 ```sh
-cd benchmarks/cross-language
-python3 run_bench.py                  # full run -> results.json
-python3 run_bench.py --quick          # 1 iteration, smoke
-python3 run_bench.py --check-sources  # guard: every source implements every kernel
+cargo forge cross-bench --out /tmp/cross-bench.json # full run, preserves committed snapshot
+cargo forge cross-bench --quick --out /tmp/cross-bench-quick.json
+cargo forge cross-bench --check-sources
 ```
 
 ## What is NOT here, on purpose
 
-**There is no Tallow row.** Tallow executes `.tl`; these are the C/Rust/Go/Python/Ruby implementations of the
+**There is no Tallow row.** Tallow executes `.tl`; these are the C/Rust/Go/Ruby implementations of the
 kernels. Equipping Tallow with the same kernels is separate work, so Tallow is absent from the measured table
 rather than present as a number that was not measured. A projected Tallow column belongs in prose with its
 derivation shown and labelled `[projected]` — never as a row in a table of measurements.
@@ -23,7 +22,7 @@ derivation shown and labelled `[projected]` — never as a row in a table of mea
 |---|---|
 | kernels | `mandelbrot`, `vec_sum`, `alloc_churn`, `str_build`, `startup` |
 | unit | identical in kind across languages; budgets differ so each language runs a measurable interval, and **s per million units** normalises the difference away |
-| timing | median wall ms over 3 runs, `perf_counter` around the child — GNU time's `%.2f` is 10 ms-quantized and useless below ~1 s |
+| timing | median wall ms over 3 runs, Rust `Instant` around the child — GNU time's `%.2f` is 10 ms-quantized and useless below ~1 s |
 | RSS | **separate** single run under `/usr/bin/time -f %M`, never the timed run |
 | spawn floor | `/bin/true` median subtracted from the `startup` row, both numbers reported |
 | identity | kernel, CPU, vCPU count, **load average**, tool versions and date are captured **at run time** into `results.json` — a hardcoded machine string rots silently |
@@ -31,7 +30,9 @@ derivation shown and labelled `[projected]` — never as a row in a table of mea
 Sources are dependency-free and were ported from the seed harness that produced the sheet's
 `BENCHMARK-RESULTS.md` (provenance: `tallow-redesign/bench/src`, 2026-10-16).
 
-## Read the load average before you read any number
+## Historical snapshot (legacy five-language harness)
+
+Read the load average before you read any number
 
 **This run was taken at loadavg `8.00 5.00 3.75` on 8 vCPUs — oversubscribed.** Three other `cargo` builds
 were running on the box at the time. Absolute figures here are therefore **inflated** and are not comparable

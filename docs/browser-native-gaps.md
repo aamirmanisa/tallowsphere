@@ -139,7 +139,7 @@ codegen arm existed, `cargo check` passed, and only a real link (`--require-nati
 failed with `undefined reference to tallow_page_fill`.
 
 That is the worst shape a defect can take here — a lowering that compiles and cannot
-link — so it is now checked mechanically: `scripts/check_ffi_symbols.py` fails when a
+link — so it is now checked mechanically: `tallow gate ffi-symbols` fails when a
 runtime `tallow_*` FFI lacks the attribute or when codegen emits a symbol nothing
 defines (LLVM IR and the embedded C async shim count as definitions). Negative
 control: removing the attribute from `fill` in a copy exits 1.

@@ -212,7 +212,7 @@ Gate: doc line + no code change.
 ### LLM
 
 **R8 — Providers are verified against a protocol mock, not vendors.** — **DONE** (2026-10-24)
-`scripts/llm_verify_matrix.py` reads the same `llm.toml` the engine reads, runs
+`cargo forge llm-verify-matrix` reads the same `llm.toml` the engine reads, runs
 `tallow llm verify <id>` per provider, and writes a dated table
 (`docs/operations/llm-verify-2026-10-24.md`: provider, protocol, model count,
 latency, status, detail). It refuses to run when a configured `key_file` is
@@ -222,7 +222,7 @@ provider config: `model_path` had been set to the chat path, so verification
 requested `/v1/v1/chat/completions` and got a 404; corrected to `/models`, and
 the provider now answers (1 model, 4 ms).
 Original evidence: `tests/llm_providers.rs` runs against a local server; no keys in CI.
-Fix: `scripts/llm_verify_matrix.py` — reads `~/.config/tallow/llm.toml`, calls
+Fix: `cargo forge llm-verify-matrix` — reads `~/.config/tallow/llm.toml`, calls
 `tallow llm verify <p>` for each configured provider, writes a dated table (provider,
 protocol, model count, latency, status) to `docs/operations/llm-verify-<date>.md`.
 Never prints keys; refuses to run if a key file is world-readable.

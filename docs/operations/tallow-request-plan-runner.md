@@ -4,7 +4,7 @@
 
 Status: Current Linux/CachyOS request-plan runner contract after P2-008 canonical error taxonomy.
 
-`scripts/run_tallow_request_plan.py` consumes `tallow.request_plan.v1` JSON directly. It is a stdlib-only Linux-native runner for local/mock verification of request-plan semantics. It does not use the legacy TL `http.batch` downgrade path.
+`cargo forge request-runner` consumes `tallow.request_plan.v1` JSON directly. It is a Rust-native runner for local/mock verification of request-plan semantics. It does not use the legacy TL `http.batch` downgrade path.
 
 This runner advances BLK-008 from producer-only request-plan generation toward runtime consumption, but it remains a bounded local/mock proof. It does not claim live external scraping, browser fallback execution, real vault-backed auth, benchmark readiness, or Windows/PowerShell support. Live-preflight gates now require a local/no-secret compliance gate report, but that report is proof metadata rather than a legal approval decision.
 
@@ -89,7 +89,7 @@ tallow package-report <run-dir> --output <package-report.json>
 Dry run / classify only:
 
 ```bash
-python3 scripts/run_tallow_request_plan.py \
+cargo forge request-runner \
   --plan artifacts/phase2/request-plans/local-get-post-graphql-runtime.request-plan.v1.json \
   --report-path /tmp/request-plan-dry-run.json \
   --output-dir /tmp/request-plan-dry-run-artifacts \
@@ -100,7 +100,7 @@ python3 scripts/run_tallow_request_plan.py \
 Local/mock execution:
 
 ```bash
-python3 scripts/run_tallow_request_plan.py \
+cargo forge request-runner \
   --plan artifacts/phase2/request-plans/local-get-post-graphql-runtime.request-plan.v1.json \
   --report-path artifacts/phase2/request-plan-runs/local-get-post-graphql-runtime-proof/execution_report.json \
   --output-dir artifacts/phase2/request-plan-runs/local-get-post-graphql-runtime-proof \
@@ -109,7 +109,7 @@ python3 scripts/run_tallow_request_plan.py \
   --max-response-bytes 1048576
 ```
 
-`--network-scope` supports `local`, `live-preflight`, and `live`. The Python compatibility runner still keeps actual live execution disabled; use `--network-scope live-preflight` (or legacy `--network-scope live --live-policy-preflight`) for zero-I/O policy validation. Live-preflight now requires `--compliance-gate-report path/to/compliance_audit_report.json`, produced by `scripts/compliance_gate.py` and carrying complete legal metadata, redaction pass, dry-run retention, and no-network/no-secret proof flags.
+`--network-scope` supports `local`, `live-preflight`, and `live`. The Python compatibility runner still keeps actual live execution disabled; use `--network-scope live-preflight` (or legacy `--network-scope live --live-policy-preflight`) for zero-I/O policy validation. Live-preflight now requires `--compliance-gate-report path/to/compliance_audit_report.json`, produced by `tools/forge/src/compliance.rs` and carrying complete legal metadata, redaction pass, dry-run retention, and no-network/no-secret proof flags.
 
 ## Local/mock extraction rows
 
@@ -117,7 +117,7 @@ P1-005 wires `extraction_schema_ref` into the Python compatibility runner for lo
 
 - `extraction/rows.jsonl` — `tallow.extraction_row.v1` rows;
 - `extraction/quarantine.jsonl` — quarantined rows with machine-readable reason codes such as `required_field_null:<field>`;
-- `extraction/validation_report.json` — output from `scripts/validate_extraction_rows.py`.
+- `extraction/validation_report.json` — output from `tools/forge/src/extraction_rows.rs`.
 
 Supported parser dispatch in this slice is intentionally local/mock and stdlib-only: JSON path selectors (`$.products[*].name` style), lightweight CSS class selectors for fixture HTML, regex selectors, meta selectors, and literal `source_url` fallback. The runner still does not claim production/live extraction readiness; row artifacts set `non_claims.live_scraping`, `external_dataset`, and `production_ready` to `false`.
 
@@ -190,26 +190,25 @@ report_hash_in_manifest_matches=True
 Targeted runner tests:
 
 ```bash
-python3 -B -m unittest tests.test_phase2_request_plan_runner -v
+cargo test --locked --manifest-path tools/forge/Cargo.toml --test request_runner
 ```
 
 Expected:
 
 ```text
-Ran 20+ tests (exact count depends on active roadmap regressions)
-OK
+test result: ok (exact count depends on active roadmap regressions)
 ```
 
 Full narrow Phase 2 runner loop:
 
 ```bash
-python3 -B -m unittest tests.test_phase2_request_plan_builder tests.test_phase2_request_plan_runner -v
-python3 -m py_compile scripts/build_tallow_request_plan.py scripts/run_tallow_request_plan.py tests/test_phase2_request_plan_runner.py
-python3 scripts/validate_tallow_contracts.py \
+cargo test --locked --manifest-path tools/forge/Cargo.toml --test request_builder
+cargo test --locked --manifest-path tools/forge/Cargo.toml --test request_runner
+cargo forge validate-contracts \
   --target-manifest artifacts/phase2/normalized-targets/targets.example.36b7ab6a20ea.target-manifest.v2.json \
   --report-path artifacts/phase2/contract_validation_report.json
 ./target/debug/tallow check artifacts/phase2/request-plans/get-only-legacy-safe.legacy-http-batch.tl
-python3 scripts/phase1_smoke_ladder.py --skip-build --skip-targeted-tests
+cargo forge phase1-smoke --skip-build --skip-targeted-tests
 ```
 
 ## Status boundary

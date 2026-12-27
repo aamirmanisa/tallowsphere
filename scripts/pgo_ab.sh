@@ -128,13 +128,13 @@ case "$ARM" in
     mkdir -p "$CORPUS"
     FE="$CORPUS/fe-20000.tl"
     if [ ! -f "$FE" ]; then
-      python3 - "$FE" <<'PY'
-import sys
-lines = ["// front-end corpus (generated)", ""]
-for i in range(20000):
-    lines += [f"fn f{i}(a: Int) -> Int {{", f"    return a + {i}", "}", ""]
-open(sys.argv[1], "w").write("\n".join(lines))
-PY
+      {
+        printf '// front-end corpus (generated)\n\n'
+        for ((i = 0; i < 20000; i++)); do
+          printf 'fn f%d(a: Int) -> Int {\n    return a + %d\n}\n' "$i" "$i"
+          if [ "$i" -lt 19999 ]; then printf '\n'; fi
+        done
+      } > "$FE"
     fi
     BIG="$CORPUS/big.bin"
     if [ ! -f "$BIG" ]; then

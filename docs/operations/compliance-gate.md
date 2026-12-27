@@ -4,7 +4,7 @@
 
 Status: Linux/CachyOS local/no-secret proof gate with P1-010/P2-008 report contracts.
 
-`scripts/compliance_gate.py` is the Phase 9 compliance/vault/redaction/retention proof runner. It is intentionally local and fail-closed by default.
+`tools/forge/src/compliance.rs` is the Phase 9 compliance/vault/redaction/retention proof runner. It is intentionally local and fail-closed by default.
 
 ## What this gate proves
 
@@ -31,7 +31,7 @@ Status: Linux/CachyOS local/no-secret proof gate with P1-010/P2-008 report contr
 ## Command
 
 ```bash
-python3 scripts/compliance_gate.py \
+cargo forge compliance-gate \
   --target-manifest artifacts/phase9/local-no-secret-compliance-proof/phase9-local.target-manifest.v2.json \
   --output-dir artifacts/phase9/local-no-secret-compliance-proof \
   --scan-path artifacts/phase9/local-no-secret-compliance-proof/scan-input/redacted-response.txt
@@ -62,7 +62,7 @@ The compliance report schema is indexed at `schemas/tallow/compliance-gate-repor
 P2-008 adds canonical error objects to compliance findings. Every violation includes an `error` object with `kind`, `message`, `retryable`, `policy_blocked`, `source_target_id`, `url`, and `phase`; compliance-policy violations canonicalize to `robots_policy` instead of leaking ad hoc strings into downstream request-plan reports.
 
 ```bash
-python3 scripts/validate_tallow_contracts.py \
+cargo forge validate-contracts \
   --target-manifest artifacts/phase9/local-no-secret-compliance-proof/phase9-local.target-manifest.v2.json \
   --compliance-gate-report artifacts/phase9/local-no-secret-compliance-proof/compliance_audit_report.json \
   --report-path artifacts/phase9/local-no-secret-compliance-proof/contract_validation_report.json

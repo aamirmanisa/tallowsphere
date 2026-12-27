@@ -1,7 +1,7 @@
 # Panic policy — per binary
 
 **Sheet item:** U-J02 · **Date:** 2026-10-16
-**Gate:** `python3 scripts/panic_policy_check.py` (fails if this document and the tree drift apart)
+**Gate:** `tallow gate panic-policy` (fails if this document and the tree drift apart)
 
 ## The policy
 
@@ -87,7 +87,7 @@ artifacts.**
 
 ## Drift gate
 
-`scripts/panic_policy_check.py` (and `tallow gate panic-policy`) parse the `| file | sites | lines |`
+`scripts/static_gates.rs` (and `tallow gate panic-policy`) parse the `| file | sites | lines |`
 table above as the declared census, read `Cargo.toml`, and count the call sites. They fail if a file
 is listed here and not in the tree, or in the tree and not here, or if a count or profile drifts —
 a new `catch_unwind`, or a changed profile, must update this policy rather than silently invalidate it.

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FORMAT: &str = "tallow-sbom-min/1";
+// Historical generator identifier is retained as part of the snapshot format.
 const GENERATOR: &str = "scripts/sbom-gen.py";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -247,9 +248,9 @@ pub fn unified_diff(expected: &str, actual: &str, fromfile: &str, tofile: &str) 
         if first > 0 && ops[first - 1].0 == "equal" {
             let (_, es, ee, _, _) = ops[first - 1];
             let from = ee.saturating_sub(N).max(es);
-            for k in from..ee {
+            for line in &e[from..ee] {
                 body.push(' ');
-                body.push_str(e[k]);
+                body.push_str(line);
                 body.push('\n');
                 old_len += 1;
                 new_len += 1;
@@ -269,31 +270,31 @@ pub fn unified_diff(expected: &str, actual: &str, fromfile: &str, tofile: &str) 
                     }
                 }
                 "delete" => {
-                    for k in es..ee {
+                    for line in &e[es..ee] {
                         body.push('-');
-                        body.push_str(e[k]);
+                        body.push_str(line);
                         body.push('\n');
                         old_len += 1;
                     }
                 }
                 "insert" => {
-                    for k in as_..ae {
+                    for line in &a[as_..ae] {
                         body.push('+');
-                        body.push_str(a[k]);
+                        body.push_str(line);
                         body.push('\n');
                         new_len += 1;
                     }
                 }
                 "replace" => {
-                    for k in es..ee {
+                    for line in &e[es..ee] {
                         body.push('-');
-                        body.push_str(e[k]);
+                        body.push_str(line);
                         body.push('\n');
                         old_len += 1;
                     }
-                    for k in as_..ae {
+                    for line in &a[as_..ae] {
                         body.push('+');
-                        body.push_str(a[k]);
+                        body.push_str(line);
                         body.push('\n');
                         new_len += 1;
                     }
@@ -306,9 +307,9 @@ pub fn unified_diff(expected: &str, actual: &str, fromfile: &str, tofile: &str) 
         if last + 1 < ops.len() && ops[last + 1].0 == "equal" {
             let (_, es, ee, _, _) = ops[last + 1];
             let to = (es + N).min(ee);
-            for k in es..to {
+            for line in &e[es..to] {
                 body.push(' ');
-                body.push_str(e[k]);
+                body.push_str(line);
                 body.push('\n');
                 old_len += 1;
                 new_len += 1;
@@ -319,18 +320,26 @@ pub fn unified_diff(expected: &str, actual: &str, fromfile: &str, tofile: &str) 
         // clamps a zero-length range to the preceding line.
         let e_begin = ops[first].1;
         let a_begin = ops[first].3;
-        let old_start = if old_len == 0 { e_begin } else { e_begin.saturating_sub(
-            if first > 0 && ops[first - 1].0 == "equal" {
+        let old_start = if old_len == 0 {
+            e_begin
+        } else {
+            e_begin.saturating_sub(if first > 0 && ops[first - 1].0 == "equal" {
                 let (_, es, ee, _, _) = ops[first - 1];
-                (ee - (ee.saturating_sub(N).max(es)))
-            } else { 0 },
-        ) + 1 };
-        let new_start = if new_len == 0 { a_begin } else { a_begin.saturating_sub(
-            if first > 0 && ops[first - 1].0 == "equal" {
+                ee - (ee.saturating_sub(N).max(es))
+            } else {
+                0
+            }) + 1
+        };
+        let new_start = if new_len == 0 {
+            a_begin
+        } else {
+            a_begin.saturating_sub(if first > 0 && ops[first - 1].0 == "equal" {
                 let (_, es, ee, _, _) = ops[first - 1];
-                (ee - (ee.saturating_sub(N).max(es)))
-            } else { 0 },
-        ) + 1 };
+                ee - (ee.saturating_sub(N).max(es))
+            } else {
+                0
+            }) + 1
+        };
 
         out.push_str("@@ ");
         out.push_str(&fmt_range("-", old_start, old_len));
@@ -425,7 +434,7 @@ mod tests {
         // Python sorts on (name, version, source, license) as strings. These
         // crate names have no natural version order, so the tiebreak must be
         // the string form: 1.10.0 sorts BEFORE 1.9.0 lexically.
-        let mut v = vec![
+        let mut v = [
             Pkg {
                 name: "a".into(),
                 version: "1.9.0".into(),

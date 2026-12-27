@@ -19,5 +19,5 @@ One separate transfer family has [v1 over TCP](https://github.com/aamirmanisa/Ta
 and [v2 over QUIC](https://github.com/aamirmanisa/Tallow-Copy/blob/a75117c/docs/PROTOCOL-V2.md).
 These links are a pinned snapshot. Verify both endpoints before assuming interoperability.
 
-Register new families in `scripts/check_inventory.py` and regenerate both tables with `--write`.
+Register new families in `tools/forge/src/inventory.rs` and regenerate both tables with `cargo forge inventory --write`.
 See [architecture](ARCHITECTURE.md) for review rules.

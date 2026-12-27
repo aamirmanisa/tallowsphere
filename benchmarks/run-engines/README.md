@@ -4,9 +4,11 @@ Publishes the startup/turnaround numbers for **U-C14** (gate: *"Startup number p
 that both engines compute the same answer. User-facing half: [`docs/RUN-ENGINES.md`](../../docs/RUN-ENGINES.md).
 
 ```sh
-python3 run_engine_bench.py [--binary target/release/tallow] [--iters 6]
-python3 run_engine_bench.py --json
+cargo forge engine-bench --binary target/release/tallow --iters 6 --out /tmp/engine-bench.json
+cargo forge engine-bench --json
 ```
+
+Native runner records actual exit codes, stable stdout, independent expected output, JIT return values when observable, and known JIT crashes. Retained snapshot below is historical.
 
 ## Result — median wall of the whole `tallow run` invocation
 
