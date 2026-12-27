@@ -227,6 +227,18 @@ fn bench_interpreter_loop() {
 
 #[test]
 fn bench_interpreter_fibonacci() {
+    // Recursive interpreter frames in debug builds can exhaust the test
+    // harness stack. Match the CLI stack and keep startup outside the timer.
+    std::thread::Builder::new()
+        .name("interp-fib".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_interpreter_fibonacci)
+        .expect("start interpreter benchmark")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn run_interpreter_fibonacci() {
     let source = r#"
 fn fib(n: i32) -> i32 {
     if n <= 1 { return n }
