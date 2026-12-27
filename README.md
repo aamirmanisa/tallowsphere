@@ -8,7 +8,7 @@
 
 # Tallow Ledger (`tallow-ledger`)
 
-**Your personal finances and receipts in plain text — 100% offline, verified to the cent, in a single 1.32 MiB binary.**
+**Your personal finances and receipts in plain text — 100% offline, verified to the cent, in a single 1.36 MiB binary.**
 
 <p>
   <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;·&nbsp;
@@ -20,8 +20,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/aamirmanisa/tallow-ledger/releases"><img src="https://img.shields.io/badge/version-0.1.0-E39B3E?style=flat-square&labelColor=171513" alt="Version 0.1.0"></a>
-  <img src="https://img.shields.io/badge/binary-1.32%20MiB-E39B3E?style=flat-square&labelColor=171513" alt="1.32 MiB stripped release binary">
+  <a href="https://github.com/aamirmanisa/tallow-ledger/releases"><img src="https://img.shields.io/badge/version-0.2.0-E39B3E?style=flat-square&labelColor=171513" alt="Version 0.2.0"></a>
+  <img src="https://img.shields.io/badge/binary-1.36%20MiB-E39B3E?style=flat-square&labelColor=171513" alt="1.36 MiB stripped release binary">
   <img src="https://img.shields.io/badge/hledger-2.0%20compatible-6E675D?style=flat-square&labelColor=171513" alt="hledger 2.0 compatible">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6E675D?style=flat-square&labelColor=171513" alt="MIT License"></a>
   <a href="https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml"><img src="https://github.com/aamirmanisa/tallow-ledger/actions/workflows/ci.yml/badge.svg" alt="CI build status"></a>
@@ -56,7 +56,7 @@
     </td>
     <td width="50%" valign="top">
       <strong>🔒 Offline &amp; Hardened by Design</strong><br>
-      Single <strong>1.32 MiB</strong> stripped binary, zero network libraries, owner-only Unix permissions (<code>0700</code>/<code>0600</code>) on new vaults, and <code>RLIMIT_CORE = 0</code> dump hardening on startup.
+      Single <strong>1.36 MiB</strong> stripped binary, zero network libraries, owner-only Unix permissions (<code>0700</code>/<code>0600</code>) on new vaults, and <code>RLIMIT_CORE = 0</code> dump hardening on startup.
     </td>
   </tr>
 </table>
@@ -196,31 +196,30 @@ Launch with `tallow-ledger tui --vault <dir>` (or simply `tallow-ledger` inside 
 
 Measured directly on `linux-x86_64` (4× Intel Xeon @ 2.30 GHz) using the shipped release profile (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`):
 
-- **Binary size:** `1.32 MiB` (`1,382,104` bytes) — well under the `< 8 MB` target.
-- **CLI startup (`--version`):** `3.11 ms` median.
-- **Typical personal vault (1k–2k txns/year):** completes in **< 15 ms**.
-- **Heavy stress test (10,000 txns):** `70.13 ms` in-process / `75.04 ms` CLI cold start.
+- **Binary size:** `1.36 MiB` (`1,422,992` bytes) default · **`1.49 MiB`** (`1,565,792` bytes) with `--features pq-vault`.
+- **CLI startup (`--version`):** `3.11 ms` median *(measured in v0.1.0)*.
+- **Typical personal vault (1k–2k txns/year):** completes in **< 10 ms**.
+- **Heavy stress test (10,000 txns):** **`42.531 ms`** in-process (**−39.4%** vs v0.1.0 `70.134 ms`).
 - **Tallow oracle parity:** `57 / 57` golden vectors (100% 3-way match).
 
 <details>
-<summary><strong>View full v0.1.0 benchmark table, 5 ms target note &amp; reproduce commands</strong></summary>
+<summary><strong>View full v0.2.0 benchmark table, 5 ms target note &amp; reproduce commands</strong></summary>
 
 <br>
 
-| Metric | Measured Value | Design Target | Notes |
-| :--- | ---: | :---: | :--- |
-| Stripped release binary size | `1,382,104 B` (**1.32 MiB**) | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
-| CLI startup floor (`--version`) | **3.11 ms** median | — | 10 runs (`3.03–3.77 ms`) |
-| 10,000-txn `parse_journal` | **51.933 ms** | — | `866,591 B`, `tests/perf_tests.rs` |
-| 10,000-txn `validate_transaction` | **7.592 ms** | — | All 10,000 balanced transactions |
-| 10,000-txn `balances` | **10.609 ms** | — | Exact `Dec128` aggregation |
-| 10,000-txn parse + validate + balances | **70.134 ms** | `< 5 ms` *(aspirational)* | See honest note below |
-| 10,000-txn `net_worth` (standalone) | **10.040 ms** | — | Includes balances pass |
-| CLI cold-start (`bal` on 10k-txn vault) | **75.04 ms** median | — | 10 runs (`70.78–84.24 ms`), includes spawn + disk read |
-| `tallow-core` 3-way parity | **57 / 57 vectors** | `100%` | `--interpret == --require-native == built == Rust` |
-| Extraction schema check | **5 fields valid** | Pass | `schemas/receipt-generic.extraction.schema.json` |
+| Metric | Measured Value (`v0.2.0`) | `v0.1.0` | Target | Notes |
+| :--- | ---: | ---: | :---: | :--- |
+| Stripped binary (default) | `1,422,992 B` (**1.36 MiB**) | `1.32 MiB` | `< 8 MB` | `stat -c%s target/release/tallow-ledger` |
+| Stripped binary (`--features pq-vault`) | `1,565,792 B` (**1.49 MiB**) | — | `< 8 MB` | Adds `XChaCha20-Poly1305` + `Argon2id` + `BLAKE3` |
+| 10,000-txn `parse_journal` | **37.585 ms** | 51.933 ms | — | `866,591 B`, `tests/perf_tests.rs` (−27.6%) |
+| 10,000-txn `validate_transaction` | **1.376 ms** | 7.592 ms | — | Inline single-commodity totals (−81.9%) |
+| 10,000-txn `balances` | **3.570 ms** | 10.609 ms | — | `Cow` key lookup (−66.3%) |
+| 10,000-txn parse + validate + balances | **42.531 ms** | 70.134 ms | `< 5 ms` *(asp.)* | **−39.4%** total speedup |
+| 10,000-txn `net_worth` (standalone) | **3.576 ms** | 10.040 ms | — | Includes balances pass (−64.4%) |
+| `tallow-core` 3-way parity | **57 / 57 vectors** | 57 / 57 | `100%` | `--interpret == --require-native == built == Rust` |
+| Extraction schema check | **5 fields valid** | 5 fields | Pass | `schemas/receipt-generic.extraction.schema.json` |
 
-**Honest note on the `< 5 ms` target:** The initial design doc set an aspirational `< 5 ms` target for 10,000 transactions. v0.1.0 prioritizes binary lightness (`opt-level = "z"` → 1.32 MiB), code clarity, and exactness over zero-copy arena parsing. Zero-copy borrowing and `opt-level = 3` benchmarks are tracked as future optimizations.
+**Honest note on the `< 5 ms` target:** `v0.2.0` prioritizes binary lightness (`opt-level = "z"` → 1.36 MiB), code clarity, and exactness over zero-copy arena parsing, cutting 10k-txn total time from `70.1 ms` to **`42.5 ms`** (validation + balance math together take under **`5 ms`**!). Zero-copy parsing and `opt-level = 3` benchmarks remain future options.
 
 ```bash
 cargo build --release --locked
@@ -254,6 +253,16 @@ cargo test --release --locked --test perf_tests -- --nocapture
 
 ```bash
 tallow-ledger check --vault ~/finances --verify-core tallow-core/core
+```
+
+**Read-Only MCP Server & Agent Skill (`v0.2.0`):** Run `tallow-ledger mcp --vault ~/finances` for a zero-dependency stdio JSON-RPC 2.0 MCP server exposing 7 strictly read-only tools (`ledger_check`, `ledger_balances`, `ledger_register`, `ledger_networth`, `ledger_budget`, `ledger_goals`, `vault_list`). See [`skills/tallow-ledger/SKILL.md`](skills/tallow-ledger/SKILL.md).
+
+**Opt-In `--features pq-vault` (`v0.2.0`):** Build with `cargo build --release --locked --features pq-vault` (`1.49 MiB` stripped) to unlock chunked `XChaCha20-Poly1305` + `Argon2id` (64 MiB floor) envelopes, Padmé padding, keyed BLAKE3 blind IDs, and RFC 9162 Merkle epoch seals:
+
+```bash
+TALLOW_LEDGER_PASSPHRASE="..." tallow-ledger vault-seal in.bin out.tlvq
+TALLOW_LEDGER_PASSPHRASE="..." tallow-ledger vault-open out.tlvq in.bin
+tallow-ledger blind-id <64-hex-key> <digest>
 ```
 
 </details>
@@ -322,7 +331,7 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and vulnerability rep
 
 ## AI-Usage Disclosure
 
-Inspired by `hledger 2.0`'s transparent disclosure practice:
+Inspired by `hledger 2.0`'s transparent disclosure practice — full statement in [`AI.md`](AI.md):
 
 - **Development:** This repository, its tests, documentation, and CI/release workflows were developed with substantial AI coding and review assistance.
 - **Verification:** Changes are gated by `cargo test --locked`, strict linting (`cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`), supply-chain audits (`cargo-deny`, `cargo-audit`), the `< 8 MB` stripped binary gate, 3-way `tallow-core` parity tests (57 golden vectors), and independent review passes. All benchmark numbers were measured directly from compiled binaries on the stated host.

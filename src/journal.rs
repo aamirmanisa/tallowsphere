@@ -250,7 +250,7 @@ impl Transaction {
             .into_iter()
             .map(|r| {
                 min_scale = min_scale.max(r.bal_qty.scale);
-                (r.bal_commodity, r.bal_qty.format_fixed())
+                (r.bal_commodity.to_owned(), r.bal_qty.format_fixed())
             })
             .collect();
         Ok(BalanceCheckItem {
@@ -268,6 +268,7 @@ impl Transaction {
 pub fn parse_journal(input: &str) -> Result<Journal, JournalError> {
     let mut journal = Journal::default();
     let lines: Vec<&str> = input.lines().collect();
+    journal.entries.reserve(lines.len() / 4);
     let mut i = 0;
 
     while i < lines.len() {
@@ -442,8 +443,8 @@ pub fn validate_transaction(
         });
     }
 
-    // Validate real postings.
-    let _ = resolve_posting_group(txn, VirtualKind::None, commodities)?;
+    // Validate real postings without allocating a resolved Vec.
+    validate_posting_group(txn, VirtualKind::None, commodities)?;
 
     // Validate balanced virtual postings separately if present.
     if txn
@@ -451,7 +452,7 @@ pub fn validate_transaction(
         .iter()
         .any(|p| p.virtual_kind == VirtualKind::Balanced)
     {
-        let _ = resolve_posting_group(txn, VirtualKind::Balanced, commodities)?;
+        validate_posting_group(txn, VirtualKind::Balanced, commodities)?;
     }
 
     Ok(())
@@ -604,7 +605,7 @@ pub fn append_transaction_atomic(path: &Path, txn: &Transaction) -> Result<(), J
 /// (`(...)` and `[...]`) are excluded so balances represent real accounts only.
 #[must_use]
 pub fn balances(journal: &Journal) -> BTreeMap<(String, String), Dec128> {
-    let mut totals: BTreeMap<(String, String), Dec128> = BTreeMap::new();
+    let mut totals: BTreeMap<(Cow<'_, str>, &str), Dec128> = BTreeMap::new();
 
     for entry in &journal.entries {
         let Entry::Transaction(txn) = entry else {
@@ -619,20 +620,22 @@ pub fn balances(journal: &Journal) -> BTreeMap<(String, String), Dec128> {
             if item.native_commodity.is_empty() {
                 continue;
             }
-            let acct = resolve_alias(&item.account, &journal.aliases).into_owned();
+            let acct = resolve_alias(item.account, &journal.aliases);
             let key = (acct, item.native_commodity);
-            totals
-                .entry(key)
-                .and_modify(|cur| {
-                    if let Ok(sum) = cur.add(item.native_qty) {
-                        *cur = sum;
-                    }
-                })
-                .or_insert(item.native_qty);
+            if let Some(cur) = totals.get_mut(&key) {
+                if let Ok(sum) = cur.add(item.native_qty) {
+                    *cur = sum;
+                }
+            } else {
+                totals.insert(key, item.native_qty);
+            }
         }
     }
 
     totals
+        .into_iter()
+        .map(|((acct, comm), qty)| ((acct.into_owned(), comm.to_owned()), qty))
+        .collect()
 }
 
 /// Computes per-commodity net worth (`Assets` minus liability debt magnitude).
@@ -657,23 +660,155 @@ pub fn net_worth(journal: &Journal) -> BTreeMap<String, Dec128> {
     nw
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedPosting {
-    account: String,
-    native_commodity: String,
-    native_qty: Dec128,
-    bal_commodity: String,
-    bal_qty: Dec128,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResolvedPosting<'a> {
+    pub(crate) account: &'a str,
+    pub(crate) native_commodity: &'a str,
+    pub(crate) native_qty: Dec128,
+    pub(crate) bal_commodity: &'a str,
+    pub(crate) bal_qty: Dec128,
 }
 
-fn resolve_posting_group(
+enum CommodityTotals<'a> {
+    Empty,
+    Single(&'a str, Dec128),
+    Multi(BTreeMap<&'a str, Dec128>),
+}
+
+impl<'a> CommodityTotals<'a> {
+    fn add(&mut self, key: &'a str, qty: Dec128) -> Result<(), MoneyError> {
+        match self {
+            Self::Empty => {
+                *self = Self::Single(key, qty);
+            }
+            Self::Single(existing_key, existing_qty) => {
+                if *existing_key == key {
+                    *existing_qty = existing_qty.add(qty)?;
+                } else {
+                    let mut map = BTreeMap::new();
+                    map.insert(*existing_key, *existing_qty);
+                    map.insert(key, qty);
+                    *self = Self::Multi(map);
+                }
+            }
+            Self::Multi(map) => {
+                if let Some(cur) = map.get_mut(key) {
+                    *cur = cur.add(qty)?;
+                } else {
+                    map.insert(key, qty);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_balance(self, txn: &Transaction, kind: VirtualKind) -> Result<(), JournalError> {
+        match self {
+            Self::Empty => Ok(()),
+            Self::Single(comm, sum) => {
+                if sum.value != 0 {
+                    return Err(unbalanced_error(txn, kind, comm, sum));
+                }
+                Ok(())
+            }
+            Self::Multi(map) => {
+                for (comm, sum) in map {
+                    if sum.value != 0 {
+                        return Err(unbalanced_error(txn, kind, comm, sum));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn unbalanced_error(
+    txn: &Transaction,
+    kind: VirtualKind,
+    commodity: &str,
+    sum: Dec128,
+) -> JournalError {
+    let delta = sum.format_fixed();
+    if kind == VirtualKind::Balanced {
+        JournalError::UnbalancedVirtual {
+            date: txn.date,
+            description: txn.description.clone(),
+            commodity: commodity.to_owned(),
+            delta,
+        }
+    } else {
+        JournalError::Unbalanced {
+            date: txn.date,
+            description: txn.description.clone(),
+            commodity: commodity.to_owned(),
+            delta,
+        }
+    }
+}
+
+fn validate_posting_group(
     txn: &Transaction,
     kind: VirtualKind,
     commodities: &BTreeMap<String, u8>,
-) -> Result<Vec<ResolvedPosting>, JournalError> {
-    let mut resolved = Vec::new();
+) -> Result<(), JournalError> {
+    let mut has_elided = false;
+    let mut totals = CommodityTotals::Empty;
+
+    for posting in &txn.postings {
+        if posting.virtual_kind != kind {
+            continue;
+        }
+        match &posting.amount {
+            None => {
+                if has_elided {
+                    return Err(JournalError::MultipleElided {
+                        date: txn.date,
+                        description: txn.description.clone(),
+                    });
+                }
+                has_elided = true;
+            }
+            Some(amt) => {
+                let (bal_comm, bal_qty) =
+                    posting_balance_contribution(amt, posting.cost.as_ref(), commodities)?;
+                totals.add(bal_comm, bal_qty)?;
+            }
+        }
+    }
+
+    if has_elided {
+        match totals {
+            CommodityTotals::Multi(ref map) if map.len() > 1 => {
+                return Err(JournalError::ElidedMultiCommodity {
+                    date: txn.date,
+                    description: txn.description.clone(),
+                });
+            }
+            CommodityTotals::Single(_, sum) => {
+                let _ = sum.value.checked_neg().ok_or(MoneyError::Overflow)?;
+            }
+            CommodityTotals::Multi(map) => {
+                if let Some((_, sum)) = map.into_iter().next() {
+                    let _ = sum.value.checked_neg().ok_or(MoneyError::Overflow)?;
+                }
+            }
+            CommodityTotals::Empty => {}
+        }
+        return Ok(());
+    }
+
+    totals.check_balance(txn, kind)
+}
+
+pub(crate) fn resolve_posting_group<'a>(
+    txn: &'a Transaction,
+    kind: VirtualKind,
+    commodities: &BTreeMap<String, u8>,
+) -> Result<Vec<ResolvedPosting<'a>>, JournalError> {
+    let mut resolved = Vec::with_capacity(txn.postings.len());
     let mut elided_idx: Option<usize> = None;
-    let mut totals: BTreeMap<String, Dec128> = BTreeMap::new();
+    let mut totals = CommodityTotals::Empty;
 
     for posting in &txn.postings {
         if posting.virtual_kind != kind {
@@ -689,20 +824,20 @@ fn resolve_posting_group(
                 }
                 elided_idx = Some(resolved.len());
                 resolved.push(ResolvedPosting {
-                    account: posting.account.clone(),
-                    native_commodity: String::new(),
+                    account: posting.account.as_str(),
+                    native_commodity: "",
                     native_qty: Dec128 { value: 0, scale: 0 },
-                    bal_commodity: String::new(),
+                    bal_commodity: "",
                     bal_qty: Dec128 { value: 0, scale: 0 },
                 });
             }
             Some(amt) => {
                 let (bal_comm, bal_qty) =
                     posting_balance_contribution(amt, posting.cost.as_ref(), commodities)?;
-                add_to_map(&mut totals, &bal_comm, bal_qty)?;
+                totals.add(bal_comm, bal_qty)?;
                 resolved.push(ResolvedPosting {
-                    account: posting.account.clone(),
-                    native_commodity: amt.commodity.clone(),
+                    account: posting.account.as_str(),
+                    native_commodity: amt.commodity.as_str(),
                     native_qty: amt.qty,
                     bal_commodity: bal_comm,
                     bal_qty,
@@ -712,19 +847,26 @@ fn resolve_posting_group(
     }
 
     if let Some(idx) = elided_idx {
-        if totals.len() > 1 {
-            return Err(JournalError::ElidedMultiCommodity {
-                date: txn.date,
-                description: txn.description.clone(),
-            });
-        }
-        if let Some((comm, sum)) = totals.into_iter().next() {
+        let single_total = match totals {
+            CommodityTotals::Empty => None,
+            CommodityTotals::Single(comm, sum) => Some((comm, sum)),
+            CommodityTotals::Multi(map) => {
+                if map.len() > 1 {
+                    return Err(JournalError::ElidedMultiCommodity {
+                        date: txn.date,
+                        description: txn.description.clone(),
+                    });
+                }
+                map.into_iter().next()
+            }
+        };
+        if let Some((comm, sum)) = single_total {
             let neg_val = sum.value.checked_neg().ok_or(MoneyError::Overflow)?;
             let inferred = Dec128 {
                 value: neg_val,
                 scale: sum.scale,
             };
-            resolved[idx].native_commodity.clone_from(&comm);
+            resolved[idx].native_commodity = comm;
             resolved[idx].native_qty = inferred;
             resolved[idx].bal_commodity = comm;
             resolved[idx].bal_qty = inferred;
@@ -732,37 +874,17 @@ fn resolve_posting_group(
         return Ok(resolved);
     }
 
-    for (commodity, sum) in totals {
-        if sum.value != 0 {
-            let delta = sum.format_fixed();
-            return if kind == VirtualKind::Balanced {
-                Err(JournalError::UnbalancedVirtual {
-                    date: txn.date,
-                    description: txn.description.clone(),
-                    commodity,
-                    delta,
-                })
-            } else {
-                Err(JournalError::Unbalanced {
-                    date: txn.date,
-                    description: txn.description.clone(),
-                    commodity,
-                    delta,
-                })
-            };
-        }
-    }
-
+    totals.check_balance(txn, kind)?;
     Ok(resolved)
 }
 
-fn posting_balance_contribution(
-    amt: &Amount,
-    cost: Option<&Cost>,
+fn posting_balance_contribution<'a>(
+    amt: &'a Amount,
+    cost: Option<&'a Cost>,
     commodities: &BTreeMap<String, u8>,
-) -> Result<(String, Dec128), JournalError> {
+) -> Result<(&'a str, Dec128), JournalError> {
     let Some(cost) = cost else {
-        return Ok((amt.commodity.clone(), amt.qty));
+        return Ok((amt.commodity.as_str(), amt.qty));
     };
 
     match cost {
@@ -778,7 +900,7 @@ fn posting_balance_contribution(
                 .copied()
                 .unwrap_or(unit.qty.scale);
             let total = amt.qty.mul_round(unit.qty, target_scale)?;
-            Ok((unit.commodity.clone(), total))
+            Ok((unit.commodity.as_str(), total))
         }
         Cost::Total(total) => {
             if total.qty.value < 0 {
@@ -793,7 +915,7 @@ fn posting_balance_contribution(
                 total.qty.value
             };
             Ok((
-                total.commodity.clone(),
+                total.commodity.as_str(),
                 Dec128 {
                     value: signed_value,
                     scale: total.qty.scale,
@@ -801,19 +923,6 @@ fn posting_balance_contribution(
             ))
         }
     }
-}
-
-fn add_to_map(
-    map: &mut BTreeMap<String, Dec128>,
-    key: &str,
-    qty: Dec128,
-) -> Result<(), MoneyError> {
-    if let Some(cur) = map.get_mut(key) {
-        *cur = cur.add(qty)?;
-    } else {
-        map.insert(key.to_owned(), qty);
-    }
-    Ok(())
 }
 
 fn starts_with_date(line: &str) -> bool {
@@ -898,9 +1007,14 @@ fn parse_transaction(lines: &[&str], start: usize) -> Result<(Transaction, usize
 
     let description = rest.trim().to_owned();
     let mut comment = header_comment_raw.trim().to_owned();
-    let mut tags = parse_tags(&comment);
-    let mut postings: Vec<Posting> = Vec::new();
-    let mut raw_lines = vec![header_line.to_owned()];
+    let mut tags = if comment.contains(':') {
+        parse_tags(&comment)
+    } else {
+        Vec::new()
+    };
+    let mut postings: Vec<Posting> = Vec::with_capacity(2);
+    let mut raw_lines = Vec::with_capacity(4);
+    raw_lines.push(header_line.to_owned());
 
     let mut i = start + 1;
     while i < lines.len() {
@@ -916,7 +1030,6 @@ fn parse_transaction(lines: &[&str], start: usize) -> Result<(Transaction, usize
         raw_lines.push(line.to_owned());
         if let Some(after_semi) = trimmed.strip_prefix(';') {
             let note = after_semi.trim();
-            let line_tags = parse_tags(note);
             if let Some(last_posting) = postings.last_mut() {
                 if !note.is_empty() {
                     if !last_posting.comment.is_empty() {
@@ -924,7 +1037,9 @@ fn parse_transaction(lines: &[&str], start: usize) -> Result<(Transaction, usize
                     }
                     last_posting.comment.push_str(note);
                 }
-                last_posting.tags.extend(line_tags);
+                if note.contains(':') {
+                    last_posting.tags.extend(parse_tags(note));
+                }
             } else {
                 if !note.is_empty() {
                     if !comment.is_empty() {
@@ -932,7 +1047,9 @@ fn parse_transaction(lines: &[&str], start: usize) -> Result<(Transaction, usize
                     }
                     comment.push_str(note);
                 }
-                tags.extend(line_tags);
+                if note.contains(':') {
+                    tags.extend(parse_tags(note));
+                }
             }
             i += 1;
             continue;
@@ -998,7 +1115,11 @@ fn parse_posting(line: &str, line_no: usize) -> Result<Posting, JournalError> {
     };
 
     let comment = comment_raw.trim().to_owned();
-    let tags = parse_tags(&comment);
+    let tags = if comment.contains(':') {
+        parse_tags(&comment)
+    } else {
+        Vec::new()
+    };
 
     Ok(Posting {
         account,
@@ -1064,58 +1185,43 @@ fn parse_posting_tail(tail: &str, line_no: usize) -> Result<PostingTail, Journal
         });
     }
 
-    let (amt_str, cost) = if let Some(idx) = before_assert.find("@@") {
+    let (amt_str, cost) = if let Some(idx) = before_assert.find('@') {
+        let is_total = before_assert.as_bytes().get(idx + 1) == Some(&b'@');
         let lhs = before_assert[..idx].trim();
-        let rhs = before_assert[idx + 2..].trim();
+        let rhs = before_assert[idx + if is_total { 2 } else { 1 }..].trim();
+        let (op_label, kind_label) = if is_total {
+            ("@@", "total")
+        } else {
+            ("@", "unit")
+        };
         if lhs.is_empty() {
             return Err(JournalError::InvalidCost {
                 line: line_no,
-                message: "missing posting amount before '@@'".to_owned(),
+                message: format!("missing posting amount before '{op_label}'"),
             });
         }
         if rhs.is_empty() {
             return Err(JournalError::InvalidCost {
                 line: line_no,
-                message: "missing cost amount after '@@'".to_owned(),
+                message: format!("missing cost amount after '{op_label}'"),
             });
         }
         let cost_amt = parse_amount(rhs, line_no).map_err(|_| JournalError::InvalidCost {
             line: line_no,
-            message: format!("invalid total cost amount '{rhs}'"),
+            message: format!("invalid {kind_label} cost amount '{rhs}'"),
         })?;
         if cost_amt.qty.value < 0 {
             return Err(JournalError::InvalidCost {
                 line: line_no,
-                message: "total cost '@@' cannot be negative".to_owned(),
+                message: format!("{kind_label} cost '{op_label}' cannot be negative"),
             });
         }
-        (lhs, Some(Cost::Total(cost_amt)))
-    } else if let Some(idx) = before_assert.find('@') {
-        let lhs = before_assert[..idx].trim();
-        let rhs = before_assert[idx + 1..].trim();
-        if lhs.is_empty() {
-            return Err(JournalError::InvalidCost {
-                line: line_no,
-                message: "missing posting amount before '@'".to_owned(),
-            });
-        }
-        if rhs.is_empty() {
-            return Err(JournalError::InvalidCost {
-                line: line_no,
-                message: "missing cost amount after '@'".to_owned(),
-            });
-        }
-        let cost_amt = parse_amount(rhs, line_no).map_err(|_| JournalError::InvalidCost {
-            line: line_no,
-            message: format!("invalid unit cost amount '{rhs}'"),
-        })?;
-        if cost_amt.qty.value < 0 {
-            return Err(JournalError::InvalidCost {
-                line: line_no,
-                message: "unit cost '@' cannot be negative".to_owned(),
-            });
-        }
-        (lhs, Some(Cost::Unit(cost_amt)))
+        let cost = if is_total {
+            Cost::Total(cost_amt)
+        } else {
+            Cost::Unit(cost_amt)
+        };
+        (lhs, Some(cost))
     } else {
         (before_assert, None)
     };
@@ -1263,51 +1369,47 @@ fn unquote_commodity(raw: &str, full_input: &str, line_no: usize) -> Result<Stri
     }
 }
 
-fn strip_thousands_commas(num: &str) -> Option<String> {
+fn strip_thousands_commas(num: &str) -> Option<Cow<'_, str>> {
     if num.is_empty() {
         return None;
     }
-    let mut parts = num.split('.');
-    let int_part = parts.next()?;
-    let frac_part = parts.next();
-    if parts.next().is_some() {
-        return None;
-    }
+    let (int_part, frac_part) = match num.split_once('.') {
+        Some((i, f)) => {
+            if f.contains('.') || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (i, Some(f))
+        }
+        None => (num, None),
+    };
     if int_part.is_empty() && frac_part.is_none_or(str::is_empty) {
         return None;
     }
 
-    if let Some(frac) = frac_part
-        && !frac.bytes().all(|b| b.is_ascii_digit())
-    {
+    if !int_part.contains(',') {
+        if int_part.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(Cow::Borrowed(num));
+        }
         return None;
     }
 
-    let clean_int = if int_part.contains(',') {
-        let groups: Vec<&str> = int_part.split(',').collect();
-        if groups.is_empty()
-            || groups[0].is_empty()
-            || groups[0].len() > 3
-            || !groups[0].bytes().all(|b| b.is_ascii_digit())
-        {
+    let mut clean = String::with_capacity(num.len());
+    for (idx, group) in int_part.split(',').enumerate() {
+        let valid_len = if idx == 0 {
+            !group.is_empty() && group.len() <= 3
+        } else {
+            group.len() == 3
+        };
+        if !valid_len || !group.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        for group in &groups[1..] {
-            if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-        }
-        groups.concat()
-    } else if int_part.bytes().all(|b| b.is_ascii_digit()) {
-        int_part.to_owned()
-    } else {
-        return None;
-    };
-
-    Some(match frac_part {
-        Some(frac) => format!("{clean_int}.{frac}"),
-        None => clean_int,
-    })
+        clean.push_str(group);
+    }
+    if let Some(frac) = frac_part {
+        clean.push('.');
+        clean.push_str(frac);
+    }
+    Some(Cow::Owned(clean))
 }
 
 fn split_comment(line: &str) -> (&str, &str) {
@@ -1466,7 +1568,10 @@ fn write_comment_and_tags(out: &mut String, comment: &str, tags: &[Tag]) {
     }
 }
 
-fn resolve_alias<'a>(account: &'a str, aliases: &'a BTreeMap<String, String>) -> Cow<'a, str> {
+pub(crate) fn resolve_alias<'a>(
+    account: &'a str,
+    aliases: &'a BTreeMap<String, String>,
+) -> Cow<'a, str> {
     if let Some(target) = aliases.get(account) {
         return Cow::Borrowed(target.as_str());
     }

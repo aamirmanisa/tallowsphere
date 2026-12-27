@@ -5,7 +5,10 @@ pub mod core_verify;
 pub mod extract;
 pub mod journal;
 pub mod link;
+pub mod mcp;
 pub mod money;
+#[cfg(feature = "pq-vault")]
+pub mod pq_vault;
 pub mod rules;
 pub mod tui;
 pub mod vault;
@@ -61,12 +64,18 @@ COMMANDS:
               [--skip <id:YYYY-MM>]
               [--today YYYY-MM-DD] [--json]     List, confirm, or skip recurring items
     tui [--vault <dir>]                         Launch interactive 6-tab split-pane TUI
+    mcp [--vault <dir>]                         Run read-only MCP stdio JSON-RPC 2.0 server{pq_help}
 
 OPTIONS:
     --core-selftest <PATH>                      Run parity vectors TSV and print outputs
     -h, --help                                  Print help information
     -V, --version                               Print version information
-"
+",
+        pq_help = if cfg!(feature = "pq-vault") {
+            "\n    vault-seal <in> <out>                       Encrypt file (TALLOW_LEDGER_PASSPHRASE env)\n    vault-open <in> <out>                       Decrypt file (TALLOW_LEDGER_PASSPHRASE env)\n    blind-id <hex-key-64> <digest>              Compute keyed BLAKE3 blind identifier"
+        } else {
+            ""
+        }
     )
 }
 
@@ -172,6 +181,17 @@ pub enum CliAction {
     Recurring(RecurringArgs),
     /// Launch interactive 6-tab split-pane TUI.
     Tui { vault: PathBuf },
+    /// Run strictly read-only MCP stdio JSON-RPC 2.0 server.
+    Mcp { vault: PathBuf },
+    /// Encrypt a file into a `TLVQ1\0` envelope using `TALLOW_LEDGER_PASSPHRASE`.
+    #[cfg(feature = "pq-vault")]
+    VaultSeal { input: PathBuf, output: PathBuf },
+    /// Decrypt a `TLVQ1\0` envelope using `TALLOW_LEDGER_PASSPHRASE`.
+    #[cfg(feature = "pq-vault")]
+    VaultOpen { input: PathBuf, output: PathBuf },
+    /// Compute a keyed BLAKE3 blind identifier from a 64-hex-char key and digest.
+    #[cfg(feature = "pq-vault")]
+    BlindId { key_hex: String, digest: String },
     /// Unknown or malformed argument supplied; print error and exit 2.
     Unknown(String),
 }
@@ -207,12 +227,40 @@ where
         "budget" => parse_budget(&rest),
         "goals" => parse_vault_only(&rest, |vault, json| CliAction::Goals { vault, json }),
         "recurring" => parse_recurring(&rest),
-        "tui" => parse_tui(&rest),
+        "tui" => parse_vault_path_only(&rest, |vault| CliAction::Tui { vault }),
+        "mcp" => parse_vault_path_only(&rest, |vault| CliAction::Mcp { vault }),
+        #[cfg(feature = "pq-vault")]
+        "vault-seal" => match rest.as_slice() {
+            [input, output] if !input.is_empty() && !output.is_empty() => CliAction::VaultSeal {
+                input: PathBuf::from(input),
+                output: PathBuf::from(output),
+            },
+            _ => CliAction::Unknown("vault-seal (expected <in> <out>)".to_owned()),
+        },
+        #[cfg(feature = "pq-vault")]
+        "vault-open" => match rest.as_slice() {
+            [input, output] if !input.is_empty() && !output.is_empty() => CliAction::VaultOpen {
+                input: PathBuf::from(input),
+                output: PathBuf::from(output),
+            },
+            _ => CliAction::Unknown("vault-open (expected <in> <out>)".to_owned()),
+        },
+        #[cfg(feature = "pq-vault")]
+        "blind-id" => match rest.as_slice() {
+            [key_hex, digest] if !key_hex.is_empty() && !digest.is_empty() => CliAction::BlindId {
+                key_hex: key_hex.clone(),
+                digest: digest.clone(),
+            },
+            _ => CliAction::Unknown("blind-id (expected <hex-key-64> <digest>)".to_owned()),
+        },
         _ => CliAction::Unknown(first),
     }
 }
 
-fn parse_tui(args: &[String]) -> CliAction {
+fn parse_vault_path_only<F>(args: &[String], build: F) -> CliAction
+where
+    F: FnOnce(PathBuf) -> CliAction,
+{
     let mut vault = PathBuf::from(".");
     let mut i = 0;
     while i < args.len() {
@@ -228,7 +276,7 @@ fn parse_tui(args: &[String]) -> CliAction {
         }
         i += 1;
     }
-    CliAction::Tui { vault }
+    build(vault)
 }
 
 fn parse_init(args: &[String]) -> CliAction {
@@ -689,6 +737,53 @@ mod tests {
         assert_eq!(
             parse_args(["tui", "--vault"]),
             CliAction::Unknown("--vault (missing path)".to_owned())
+        );
+    }
+
+    #[test]
+    fn parse_args_handles_mcp_subcommand() {
+        assert_eq!(
+            parse_args(["mcp"]),
+            CliAction::Mcp {
+                vault: PathBuf::from(".")
+            }
+        );
+        assert_eq!(
+            parse_args(["mcp", "--vault", "/tmp/my-vault"]),
+            CliAction::Mcp {
+                vault: PathBuf::from("/tmp/my-vault")
+            }
+        );
+        assert_eq!(
+            parse_args(["mcp", "--vault"]),
+            CliAction::Unknown("--vault (missing path)".to_owned())
+        );
+    }
+
+    #[cfg(feature = "pq-vault")]
+    #[test]
+    fn parse_args_handles_pq_vault_subcommands() {
+        assert_eq!(
+            parse_args(["vault-seal", "in.bin", "out.enc"]),
+            CliAction::VaultSeal {
+                input: PathBuf::from("in.bin"),
+                output: PathBuf::from("out.enc"),
+            }
+        );
+        assert_eq!(
+            parse_args(["vault-open", "in.enc", "out.bin"]),
+            CliAction::VaultOpen {
+                input: PathBuf::from("in.enc"),
+                output: PathBuf::from("out.bin"),
+            }
+        );
+        let key = "a".repeat(64);
+        assert_eq!(
+            parse_args(["blind-id", key.as_str(), "deadbeef"]),
+            CliAction::BlindId {
+                key_hex: key,
+                digest: "deadbeef".to_owned(),
+            }
         );
     }
 }
