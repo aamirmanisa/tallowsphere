@@ -12,7 +12,7 @@ type Counts = BTreeMap<String, u64>;
 fn increment(counts: &mut Counts, label: String) {
     *counts.entry(label).or_default() += 1;
 }
-fn text(v: &Value, default: &str) -> String {
+pub(crate) fn text(v: &Value, default: &str) -> String {
     match v {
         Value::Null => default.into(),
         Value::String(s) if s.is_empty() => default.into(),
@@ -31,7 +31,7 @@ fn count(v: &Value) -> Res<u64> {
         _ => Err("count must be a nonnegative integer".into()),
     }
 }
-fn truth(v: &Value) -> bool {
+pub(crate) fn truth(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(x) => *x,
@@ -48,7 +48,7 @@ fn ratio(a: u64, b: u64) -> f64 {
         a as f64 / b as f64
     }
 }
-fn requests(report: &Value) -> Res<Vec<&Value>> {
+pub(crate) fn requests(report: &Value) -> Res<Vec<&Value>> {
     if report["schema_version"] != "tallow.request_plan_run_report.v1" {
         return Err(format!(
             "unsupported execution report schema_version: {}",
@@ -63,7 +63,7 @@ fn requests(report: &Value) -> Res<Vec<&Value>> {
     }
 }
 // Gregorian civil date conversion from UTC epoch seconds; no platform clock command.
-fn timestamp(secs: u64) -> String {
+pub(crate) fn timestamp(secs: u64) -> String {
     let z = (secs / 86400) as i64 + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -81,12 +81,12 @@ fn timestamp(secs: u64) -> String {
         secs % 60
     )
 }
-fn now() -> Res<String> {
+pub(crate) fn now() -> Res<String> {
     Ok(timestamp(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     ))
 }
-fn absolute(path: &Path) -> std::path::PathBuf {
+pub(crate) fn absolute(path: &Path) -> std::path::PathBuf {
     let joined = std::env::current_dir().unwrap_or_default().join(path);
     let mut normalized = std::path::PathBuf::new();
     for part in joined.components() {
@@ -105,7 +105,7 @@ fn absolute(path: &Path) -> std::path::PathBuf {
     }
     normalized
 }
-fn display(path: &Path) -> String {
+pub(crate) fn display(path: &Path) -> String {
     let abs = absolute(path);
     let root = std::env::current_dir().unwrap_or_default();
     abs.strip_prefix(&root)
@@ -151,11 +151,12 @@ fn metrics(report: &Value, source: &str, generated: &str) -> Res<Value> {
         increment(&mut errors, text(&r["error_kind"], "none"));
         graphql += u64::from(truth(&r["is_graphql"]));
         if let Some(records) = r["attempt_records"].as_array() {
-            samples.extend(records.iter().filter_map(|a| {
-                a["duration_ms"]
-                    .is_number()
-                    .then(|| a["duration_ms"].clone())
-            }));
+            samples.extend(
+                records
+                    .iter()
+                    .filter(|a| a["duration_ms"].is_number())
+                    .map(|a| a["duration_ms"].clone()),
+            );
         }
     }
     samples.sort_by(|a, b| a.as_f64().unwrap().total_cmp(&b.as_f64().unwrap()));
@@ -306,7 +307,7 @@ fn csv(p: &Value) -> String {
     }
     result
 }
-fn write(path: &Path, data: &str) -> Res<()> {
+pub(crate) fn write(path: &Path, data: &str) -> Res<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }

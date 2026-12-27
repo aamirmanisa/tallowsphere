@@ -13,6 +13,7 @@ mod inventory;
 mod observability;
 mod perf;
 mod perf_gate;
+mod phase7;
 fn engine() -> PathBuf {
     env::var_os("TALLOW_BIN").map_or_else(|| "target/debug/tallow".into(), PathBuf::from)
 }
@@ -209,6 +210,8 @@ fn main() -> Res<()> {
         ["perf-gate", rest @ ..] => perf_gate::run(rest),
         [command @ ("metrics" | "dashboard"), rest @ ..] => observability::run(command, rest),
         ["mock-server", rest @ ..] => fixture_server::run(rest),
+        ["replay", rest @ ..] => std::process::exit(phase7::replay(rest)?),
+        ["bundle", rest @ ..] => std::process::exit(phase7::bundle(rest)?),
         ["check"] => cargo(&[
             "check",
             "--locked",
