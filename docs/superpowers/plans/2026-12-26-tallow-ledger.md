@@ -23,13 +23,20 @@
 - Banker's rounding (`half-even`) everywhere.
 - Tool-managed comment tags allowed on created/edited txns: `; id:<short>`, `; fp:<12hex>`, `; receipt:sha256:<hex>`, `; recurring:<id>:<period>`.
 - GitHub workflow: Conventional Commits, branch + PR per milestone into `main`, green CI before merge, tagged releases (`v0.1.0`).
+- **P0 Security & Supply Chain (from intelligence research):**
+  - Owner-only vault permissions (`0700` dirs / `0600` files) on Unix and disable core dumps (`RLIMIT_CORE=0` on Unix) at startup in `main.rs` (zero extra crate or direct `libc` optional syscall via minimal `extern "C"`).
+  - Strictly inert receipts: never auto-render PDFs/HTML, never bundle Ghostscript/ImageMagick, sanitize extensions AND verify canonical parent path stays inside `docs/sha256/`.
+  - Strict data/instruction isolation in `tallow-core/core.tl` (no shell/FS/net side effects from receipt text).
+  - Add `--json` envelope output on CLI commands (`bal`, `reg`, `check`, `budget`, `goals`, `ingest`) for clean scripting/agent ergonomics.
+  - Ship `SECURITY.md` (endpoint/spyware & SSD/NVMe erase limits, non-FIPS/CMVP honesty, v1+ feature-gated roadmap) and explicit AI-usage disclosure in `README.md` (inspired by `hledger 2.0`).
+  - Hardened CI/release supply chain: SHA-pinned GitHub Actions, `cargo-deny` (`deny.toml`), `cargo-audit`, `cargo-auditable` artifact-hashed SBOM, Sigstore/SLSA v1.2 provenance on releases.
 
 ## Review Focus
 
 1. **Duplicate identical same-day purchases vs overlapping bank CSV re-exports:** `occ_idx` scoped to `(account, date, canonical_amount, normalized_desc)` inside each CSV must keep two identical `$5.00` coffees on the same day distinct while deduplicating both on re-import (pinned in Task 7).
 2. **Rounding edge cases & `decimal_mul` double-scale:** `half-even` rounding on `.005` / `.015` / negative half-ties and `12.50 * 3.00` at scale 2 producing `37.50` (not `37.5000`) must match across `money.rs`, `tallow run --interpret`, and `tallow run --require-native` (pinned in Tasks 2 & 4).
 3. **Malformed, cyclic, or missing `include` files & unknown `hledger` directives:** `journal.rs` must reject cyclic `include`s loudly without infinite recursion, preserve unknown directives (`P`, `=`, `~`, comments, `= $100` assertions) verbatim on atomic append, and handle Windows CRLF line endings cleanly (pinned in Task 5).
-4. **Tampered/missing vault blobs and path traversal in filenames:** `vault.rs` must detect a bit-flipped blob under `docs/sha256/` during `check`, and sanitize untrusted receipt filenames/extensions so `../../etc/passwd` cannot escape the vault (pinned in Task 6).
+4. **Tampered/missing vault blobs and path traversal in filenames:** `vault.rs` must detect a bit-flipped blob under `docs/sha256/` during `check`, verify owner-only `0700`/`0600` perms on Unix, and sanitize untrusted receipt filenames/extensions + canonical parent path so `../../etc/passwd` cannot escape the vault (pinned in Task 6).
 5. **Narrow terminal (`80×24`), empty vault, and non-UTF-8/binary receipt dropped into `inbox/`:** `tui` must render all 6 tabs at `80×24` without panicking on an empty vault, and `extract.rs` must quarantine binary/corrupt files cleanly with a reason instead of crashing (pinned in Tasks 9 & 10).
 
 ---
@@ -62,22 +69,20 @@
 ### Task 1 (M0): Bootstrap Repo, Lean `Cargo.toml`, `.agents/`, and CI
 
 **Files:**
-- Create: `Cargo.toml`, `LICENSE`, `.gitignore`, `.agents/environment.json`, `.agents/setup.sh`, `.github/workflows/ci.yml`, `src/lib.rs`, `src/main.rs`
+- Create: `Cargo.toml`, `LICENSE`, `SECURITY.md`, `deny.toml`, `.gitignore`, `.agents/environment.json`, `.agents/setup.sh`, `.github/workflows/ci.yml`, `src/lib.rs`, `src/main.rs`
 
 **Interfaces:**
-- Produces: runnable `tallow-ledger --version` binary and green GitHub Actions CI pipeline verifying `fmt`, `clippy`, `test`, and stripped release size `< 8 MB`.
+- Produces: runnable `tallow-ledger --version` binary (setting `RLIMIT_CORE=0` on Unix startup), `SECURITY.md` (honest endpoint/spyware & SSD/NVMe limits, non-FIPS, v1+ feature-gated roadmap), `deny.toml`, and green GitHub Actions CI pipeline verifying `fmt`, `clippy`, `test`, and stripped release size `< 8 MB`.
 
 - [ ] **Step 1: Create `Cargo.toml` with minimal dependencies and lean release profile**
-  - Deps: `ratatui`, `crossterm`, `serde` (derive), `toml`, `csv`, `sha2`, `regex-lite`, `thiserror` (note: use a tiny pure-Rust ISO `NaiveDate` helper in `src/money.rs` or `src/journal.rs` to avoid pulling in `chrono` unless needed — fewer bytes and faster compile!).
-  - `[profile.release]`: `opt-level = "z"` (or `"3"` benchmarked in Task 11), `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`.
-- [ ] **Step 2: Create `LICENSE` (MIT), `.gitignore` (`/target`, `.cache/`), `.agents/environment.json` & `.agents/setup.sh` (installs `tallow 1.8.0` idempotently from public `aamirmanisa/tallowsphere` releases), and skeleton `src/lib.rs` + `src/main.rs` (`--version`, `--help`)**
+  - Deps: `ratatui`, `crossterm`, `serde` (derive), `toml`, `csv`, `sha2`, `regex-lite`, `thiserror` (note: use a tiny pure-Rust ISO `Date` helper in `src/money.rs` to avoid pulling in `chrono` — fewer bytes and faster compile!).
+  - `[profile.release]`: `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`.
+- [ ] **Step 2: Create `LICENSE` (MIT), `SECURITY.md`, `deny.toml`, `.gitignore` (`/target`, `.cache/`, `.superpowers/`), `.agents/environment.json` & `.agents/setup.sh` (installs `tallow 1.8.0` idempotently from public `aamirmanisa/tallowsphere` releases), and skeleton `src/lib.rs` + `src/main.rs` (`--version`, `--help`, Unix `RLIMIT_CORE=0` via minimal `extern "C"` `setrlimit`)**
 - [ ] **Step 3: Create `.github/workflows/ci.yml`**
-  - Jobs: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked` (once `Cargo.lock` committed), release build + assert binary size `< 8_388_608` bytes.
+  - Jobs: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo-deny` / `cargo-audit` check, release build + assert binary size `< 8_388_608` bytes.
 - [ ] **Step 4: Run `cargo check && cargo test && cargo clippy --all-targets -- -D warnings`**
   - Expected: PASS with 0 warnings.
-- [ ] **Step 5: Commit and push initial `main` branch**
-  - `git add . && git commit -m "chore: bootstrap tallow-ledger repo, lean Cargo profile, and CI"`
-  - `git push -u origin main`
+- [ ] **Step 5: Commit changes on `feat/m0-bootstrap` branch**
 
 ---
 
@@ -222,20 +227,20 @@
   - `pub struct Vault { pub root: PathBuf, pub config: VaultConfig }`
   - `Vault::init(root: &Path) -> Result<Self, VaultError>`
   - `Vault::open(root: &Path) -> Result<Self, VaultError>`
-  - `Vault::ingest_file(&self, src: &Path, extracted: ExtractedReceipt) -> Result<IngestResult, VaultError>` (SHA-256 dedup, path-traversal-safe extension sanitization, stages `meta` + `quarantine` — never mutates `ledger.journal` directly)
+  - `Vault::ingest_file(&self, src: &Path, extracted: ExtractedReceipt) -> Result<IngestResult, VaultError>` (SHA-256 dedup, path-traversal-safe extension sanitization + canonical parent-path check inside `docs/sha256/`, `0600` file perms, stages `meta` + `quarantine` — never mutates `ledger.journal` directly)
   - `Vault::approve_draft(&self, sha256: &str, account: &str, offset: &str) -> Result<Transaction, VaultError>`
   - `Vault::link_receipt_to_txn(&self, sha256: &str, txn_id: &str) -> Result<(), VaultError>` (many-to-many `receipt:sha256:...` tag)
   - `Vault::check_integrity(&self) -> Result<IntegrityReport, VaultError>` (checks balances, blob existence + recomputed SHA-256, orphan docs)
 
 - [ ] **Step 1: Write failing tests in `tests/vault_tests.rs`**
-  - `test_init_creates_expected_layout` (`ledger.toml`, `ledger.journal`, `accounts.journal`, `budgets.toml`, `recurring.toml`, `rules/merchants.toml`, `inbox/`, `docs/sha256/`, `docs/meta/`, `quarantine/`)
+  - `test_init_creates_expected_layout` (`ledger.toml`, `ledger.journal`, `accounts.journal`, `budgets.toml`, `recurring.toml`, `rules/merchants.toml`, `inbox/`, `docs/sha256/`, `docs/meta/`, `quarantine/`, Unix `0700`/`0600` permissions)
   - `test_ingest_deduplicates_by_sha256`
-  - `test_ingest_sanitizes_path_traversal_filename` (`../../evil.pdf` stays inside `docs/sha256/`)
+  - `test_ingest_sanitizes_path_traversal_filename` (`../../evil.pdf` stays inside canonical `docs/sha256/`)
   - `test_ingest_quarantines_missing_fields_with_reasons`
   - `test_check_integrity_detects_bitflipped_blob_and_missing_receipt`
   - `test_many_to_many_receipt_links`
 - [ ] **Step 2: Run `cargo test --test vault_tests` → verify FAIL**
-- [ ] **Step 3: Implement `src/vault.rs` and wire M1 CLI commands in `src/main.rs`**
+- [ ] **Step 3: Implement `src/vault.rs` and wire M1 CLI commands (`init`, `ingest`, `add`, `check`, `bal`, `reg`, `networth`, supporting `--json` envelope output) in `src/main.rs`**
 - [ ] **Step 4: Run `cargo test --test vault_tests` → verify PASS**
 - [ ] **Step 5: Commit `feat: add SHA-256 content-addressed vault, quarantine, and M1 CLI`** (open & merge M1 PR after green CI!)
 
@@ -360,7 +365,7 @@
 - [ ] **Step 1: Create `examples/demo-vault/` and verify `tallow-ledger check` + `bal` + `budget` succeed on it**
 - [ ] **Step 2: Write `tests/perf_tests.rs` generating 10,000 synthetic transactions and verifying exact total + cold parse/balance speed (target `< 5 ms` release)**
 - [ ] **Step 3: Build `cargo build --release --locked`, measure exact stripped binary size (target `< 8 MB`) and 10k-txn parse/balance time; record exact measured numbers in `README.md`**
-- [ ] **Step 4: Write `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and `.github/workflows/release.yml` (cross-platform release + `.sha256` on `v*` tags)**
+- [ ] **Step 4: Write `README.md` (with explicit AI-usage disclosure, honest limits, v1+ feature-gated roadmap, and Homebrew/AUR/Nix packaging notes), `CONTRIBUTING.md`, `CHANGELOG.md`, and `.github/workflows/release.yml` (cross-platform stripped release + `.sha256` + `cargo-auditable` SBOM + Sigstore/SLSA v1.2 attestation on `v*` tags)**
 - [ ] **Step 5: Commit, open & merge M5 PR, verify green CI, tag `v0.1.0` and push tag**
 
 ---
