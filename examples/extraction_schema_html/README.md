@@ -7,7 +7,7 @@ Release-quality local/mock example for schema-defined HTML extraction rows.
 Terminal 1:
 
 ```bash
-python3 examples/fixtures/mock_server.py --port 18080
+cargo forge mock-server --port 18080
 ```
 
 Terminal 2:
@@ -42,7 +42,7 @@ Rows are written to:
 
 ## Fixtures
 
-- `examples/fixtures/mock_server.py` serves deterministic product HTML at `/products`.
+- `cargo forge mock-server` serves deterministic product HTML at `/products`.
 - The request plan references `schemas/tallow/examples/product-listing.extraction.schema.json`.
 
 ## Non-claims

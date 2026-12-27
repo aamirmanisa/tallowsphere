@@ -8,7 +8,9 @@ use std::{
 };
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 mod conformance;
+mod fixture_server;
 mod inventory;
+mod observability;
 mod perf;
 mod perf_gate;
 fn engine() -> PathBuf {
@@ -205,6 +207,8 @@ fn main() -> Res<()> {
         ["inventory", rest @ ..] => inventory::run(rest),
         ["perf", rest @ ..] => perf::run(rest),
         ["perf-gate", rest @ ..] => perf_gate::run(rest),
+        [command @ ("metrics" | "dashboard"), rest @ ..] => observability::run(command, rest),
+        ["mock-server", rest @ ..] => fixture_server::run(rest),
         ["check"] => cargo(&[
             "check",
             "--locked",

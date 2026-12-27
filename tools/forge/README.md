@@ -20,6 +20,9 @@ the Forge CLI or its conformance reader.
   worker count. Cargo reuses the same engine target directory across calls.
 - `cargo forge benchmark` runs the existing reliability bench.
 - `cargo forge perf compiler` measures a corpus. `cargo forge perf pin --check` verifies its SHA-256 pin, and `cargo forge perf-gate` compares measurements against targets and baselines.
+- `cargo forge metrics --execution-report PATH --output-json PATH --output-markdown PATH` produces local run metrics without replay or network access.
+- `cargo forge dashboard --execution-report PATH --output-json PATH --output-csv PATH` produces local domain aggregates (historical last-two-label grouping, not a public suffix resolver).
+- `cargo forge mock-server --port 18080` runs the deterministic release-example fixture on loopback only; port 0 assigns a free port.
 - `cargo forge audit` runs eight engine gates. Set TALLOW_BIN to an
   executable path or build target/debug/tallow first.
 - `cargo forge conformance` reads TALLOW_LANGUAGE_DIR/conformance/cases.

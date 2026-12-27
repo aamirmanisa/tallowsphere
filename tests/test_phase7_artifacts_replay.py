@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-METRICS_SCRIPT = ROOT / "scripts" / "extract_run_metrics.py"
-DASHBOARD_SCRIPT = ROOT / "scripts" / "build_domain_dashboard.py"
+METRICS_SCRIPT = ROOT / "tools" / "forge" / "metrics"
+DASHBOARD_SCRIPT = ROOT / "tools" / "forge" / "dashboard"
 REPLAY_SCRIPT = ROOT / "scripts" / "replay_failed_requests.py"
 BUNDLE_SCRIPT = ROOT / "scripts" / "package_artifact_bundle.py"
 
@@ -103,6 +104,10 @@ def fixture_execution_report() -> dict[str, Any]:
 
 class Phase7ToolingTests(unittest.TestCase):
     def run_script(self, script: Path, *args: str, timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
+        if script in (METRICS_SCRIPT, DASHBOARD_SCRIPT):
+            binary = os.environ.get("TALLOW_FORGE_BIN")
+            cmd = [binary, script.name] if binary else ["cargo", "forge", script.name]
+            return subprocess.run(cmd + list(args), cwd=ROOT, text=True, capture_output=True, check=False, timeout=max(timeout, 120))
         return subprocess.run(
             [sys.executable, "-B", str(script), *args],
             cwd=ROOT,
