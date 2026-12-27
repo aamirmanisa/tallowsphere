@@ -19,12 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: fabebda505cda1cd1520482cb61fc3710fae2b36
+          ref: b36fde7126000b978c3ea6fa871afbc80f8720e5
           persist-credentials: false
       - name: Prepare disposable hosted runner
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD)" = fabebda505cda1cd1520482cb61fc3710fae2b36
+          test "$(git rev-parse HEAD)" = b36fde7126000b978c3ea6fa871afbc80f8720e5
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo apt-get update -qq
           sudo apt-get install -y age clang liblzma-dev libbz2-dev cmake
