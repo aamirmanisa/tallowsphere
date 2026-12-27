@@ -67,16 +67,25 @@ const IDENTITY_CERT_FILE: &str = "device-cert.der";
 const IDENTITY_KEY_FILE: &str = "device-key.der";
 
 /// Where the persistent identity lives: `$TALLOW_IDENTITY_DIR`, else
-/// `$HOME/.tallow/identity`.
+/// `.tallow/identity` under `$HOME`, or under `%USERPROFILE%` when `HOME` is
+/// unset (the normal case on Windows).
 fn identity_dir() -> Result<std::path::PathBuf, String> {
     if let Ok(dir) = std::env::var("TALLOW_IDENTITY_DIR") {
         if !dir.trim().is_empty() {
             return Ok(std::path::PathBuf::from(dir));
         }
     }
-    let home = std::env::var_os("HOME")
+    identity_dir_under_home(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+fn identity_dir_under_home(
+    home: Option<std::ffi::OsString>,
+    user_profile: Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf, String> {
+    let home = home
         .filter(|h| !h.is_empty())
-        .ok_or("QUIC identity: HOME is not set; set TALLOW_IDENTITY_DIR")?;
+        .or_else(|| user_profile.filter(|h| !h.is_empty()))
+        .ok_or("QUIC identity: neither HOME nor USERPROFILE is set; set TALLOW_IDENTITY_DIR")?;
     Ok(std::path::PathBuf::from(home)
         .join(".tallow")
         .join("identity"))
@@ -5292,6 +5301,19 @@ mod tests {
         } else {
             panic!("expected Struct, got: {:?}", result);
         }
+    }
+
+    #[test]
+    fn identity_dir_falls_back_to_user_profile() {
+        let under = |h: &str| std::path::Path::new(h).join(".tallow").join("identity");
+        let dir = |h: Option<&str>, p: Option<&str>| {
+            identity_dir_under_home(h.map(Into::into), p.map(Into::into))
+        };
+        assert_eq!(dir(Some("home"), Some("profile")).unwrap(), under("home"));
+        assert_eq!(dir(None, Some("profile")).unwrap(), under("profile"));
+        assert_eq!(dir(Some(""), Some("profile")).unwrap(), under("profile"));
+        assert!(dir(None, None).is_err());
+        assert!(dir(Some(""), Some("")).is_err());
     }
 
     #[test]
