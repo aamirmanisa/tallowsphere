@@ -1,0 +1,36 @@
+# Ordered merchant categorization rules (first match wins)
+
+[[rule]]
+pattern = "GREENLEAF MARKET"
+kind = "contains"
+payee = "Greenleaf Market"
+account = "Expenses:Food:Groceries"
+tags = ["category:groceries"]
+
+[[rule]]
+pattern = "CORNER BAKERY"
+kind = "contains"
+payee = "Corner Bakery"
+account = "Expenses:Food:Coffee"
+tags = ["category:coffee"]
+
+[[rule]]
+pattern = "(?i)fibernet.*isp"
+kind = "regex"
+payee = "FiberNet Home ISP"
+account = "Expenses:Utilities:Internet"
+tags = ["bill:utility"]
+
+[[rule]]
+pattern = "METRO BOOKS"
+kind = "contains"
+payee = "Metro Books"
+account = "Expenses:Books"
+tags = ["category:books"]
+
+[[rule]]
+pattern = "ACME PAYROLL"
+kind = "contains"
+payee = "Acme Corp Payroll"
+account = "Income:Salary"
+tags = ["income:payroll"]

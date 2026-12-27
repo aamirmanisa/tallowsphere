@@ -1,0 +1,10 @@
+Merchant: Metro Books
+Date: 2026-12-21
+Receipt: MB-8841
+
+Double-Entry Bookkeeping Handbook       28.00
+Field Notes Pocket Grid (2-pack)         9.95
+Tax                                      2.55
+---------------------------------------------
+Total: $40.50 USD
+Paid with Credit Card ending 0000
