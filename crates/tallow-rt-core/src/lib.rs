@@ -162,7 +162,7 @@ fn gcd_i64(a: i64, b: i64) -> Result<i64, String> {
         x = y;
         y = r;
     }
-    i64::try_from(x).map_err(|_| format!("math.gcd({a}, {b}): result overflows i64"))
+    i64::try_from(x).map_err(|_| "math.gcd: result overflows i64".to_string())
 }
 
 fn lcm_i64(a: i64, b: i64) -> Result<i64, String> {
@@ -171,7 +171,7 @@ fn lcm_i64(a: i64, b: i64) -> Result<i64, String> {
     }
     let g = u128::from(gcd_i64(a, b)? as u64);
     let p = (u128::from(a.unsigned_abs()) / g) * u128::from(b.unsigned_abs());
-    i64::try_from(p).map_err(|_| format!("math.lcm({a}, {b}): result overflows i64"))
+    i64::try_from(p).map_err(|_| "math.lcm: result overflows i64".to_string())
 }
 
 fn write_i64_result(r: Result<i64, String>, out: *mut i64) -> i32 {
@@ -367,7 +367,21 @@ mod tests {
         assert_eq!(tallow_math_lcm(12, 18, &mut out), 0);
         assert_eq!(out, 36);
         assert_eq!(tallow_math_gcd(i64::MIN, 0, &mut out), 1);
-        assert!(!tallow_last_error().is_null());
+        assert_eq!(
+            unsafe { cstr_to_str(tallow_last_error()) },
+            Some("math.gcd: result overflows i64")
+        );
+        assert_eq!(out, 36);
+
+        // Case 62 requires the same diagnostic on both execution planes.
+        assert_eq!(tallow_math_lcm(i64::MAX, i64::MAX - 1, &mut out), 1);
+        assert_eq!(
+            unsafe { cstr_to_str(tallow_last_error()) },
+            Some("math.lcm: result overflows i64")
+        );
+        assert_eq!(out, 36);
+        assert_eq!(tallow_math_lcm(i64::MIN, 0, &mut out), 0);
+        assert_eq!(out, 0);
     }
 
     #[test]
