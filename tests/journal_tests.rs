@@ -630,3 +630,89 @@ fn test_edge_cases_commas_negative_cost_and_indented_tags() {
         "expected both id:10 and id:1 in:\n{formatted}"
     );
 }
+
+#[test]
+fn test_multiline_comment_roundtrip_and_tag_dedup() {
+    let src = "\
+2026-07-01 Bookstore  ; id:10
+    ; receipt:sha256:deadbeef
+    Expenses:Books    $32.00  ; note: gift
+    ; category:gifts, sku:99
+    Assets:Checking
+";
+    let parsed = parse_journal(src).expect("parse multiline");
+    let Entry::Transaction(txn) = &parsed.entries[0] else {
+        panic!("expected txn");
+    };
+    let formatted = format_transaction(txn);
+    assert!(
+        formatted.contains("\n    ; receipt:sha256:deadbeef\n"),
+        "expected prefixed header continuation line in:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("\n    ; category:gifts, sku:99\n"),
+        "expected prefixed posting continuation line in:\n{formatted}"
+    );
+    // Re-parse formatted output and ensure no duplicated tags and intact postings.
+    let reparsed = parse_journal(&formatted).expect("re-parse formatted multiline");
+    assert_eq!(reparsed.entries.len(), 1);
+    let Entry::Transaction(rt) = &reparsed.entries[0] else {
+        panic!("expected txn");
+    };
+    assert_eq!(rt.postings.len(), 2);
+    assert_eq!(rt.tags, txn.tags);
+    assert_eq!(rt.postings[0].tags, txn.postings[0].tags);
+    assert_eq!(rt.comment, "id:10\nreceipt:sha256:deadbeef");
+    assert_eq!(rt.postings[0].comment, "note: gift\ncategory:gifts, sku:99");
+}
+
+#[test]
+fn test_include_precedence_parent_after_include_wins() {
+    let dir = make_temp_dir("precedence");
+    fs::write(
+        dir.join("defaults.journal"),
+        "commodity $1,000.00\nalias exp = Expenses\n",
+    )
+    .unwrap();
+    let main = dir.join("main.journal");
+    fs::write(
+        &main,
+        "include defaults.journal\ncommodity $1,000.0000\nalias exp = BizExpenses\n2026-08-01 Paper\n    exp:Office    $12.3456\n    Assets:Checking\n",
+    )
+    .unwrap();
+
+    let journal = load_with_includes(&main).expect("load with precedence");
+    assert_eq!(journal.commodities.get("$"), Some(&4));
+    assert_eq!(
+        journal.aliases.get("exp").map(String::as_str),
+        Some("BizExpenses")
+    );
+    let bals = balances(&journal);
+    assert_eq!(
+        bals.get(&("BizExpenses:Office".to_owned(), "$".to_owned())),
+        Some(&Dec128::parse("12.3456").unwrap())
+    );
+    assert!(!bals.contains_key(&("Expenses:Office".to_owned(), "$".to_owned())));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_assertion_only_elided_posting_has_no_empty_commodity_balance() {
+    let src = "\
+2026-09-01 Balance Check
+    Assets:Cash  = $500.00
+";
+    let journal = parse_journal(src).expect("parse assertion-only txn");
+    let Entry::Transaction(txn) = &journal.entries[0] else {
+        panic!("expected txn");
+    };
+    validate_transaction(txn, &journal.commodities).expect("assertion-only txn valid");
+
+    let bals = balances(&journal);
+    assert!(
+        !bals.contains_key(&("Assets:Cash".to_owned(), String::new())),
+        "expected no empty-commodity phantom entry, got {bals:?}"
+    );
+    assert!(bals.is_empty(), "expected empty balance map, got {bals:?}");
+}

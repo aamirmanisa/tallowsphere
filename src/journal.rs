@@ -371,42 +371,49 @@ fn load_with_includes_inner(
 
     let mut merged = Journal {
         entries: Vec::with_capacity(parsed.entries.len()),
-        commodities: parsed.commodities,
-        aliases: parsed.aliases,
+        commodities: BTreeMap::new(),
+        aliases: BTreeMap::new(),
     };
 
     for entry in parsed.entries {
-        if let Entry::Directive(ref dir_text) = entry
-            && let Some(target_spec) = parse_include_directive(dir_text)
-        {
-            if target_spec.is_empty() {
-                active.remove(&canonical);
-                return Err(JournalError::Parse {
-                    line: 0,
-                    message: "include directive requires a file path".to_owned(),
-                });
-            }
-            let target_path = if Path::new(target_spec).is_absolute() {
-                PathBuf::from(target_spec)
-            } else {
-                parent.join(target_spec)
-            };
-            let included = match load_with_includes_inner(&target_path, active, depth + 1) {
-                Ok(j) => j,
-                Err(err) => {
+        if let Entry::Directive(ref dir_text) = entry {
+            if let Some(target_spec) = parse_include_directive(dir_text) {
+                if target_spec.is_empty() {
                     active.remove(&canonical);
-                    return Err(err);
+                    return Err(JournalError::Parse {
+                        line: 0,
+                        message: "include directive requires a file path".to_owned(),
+                    });
                 }
-            };
-            merged.entries.push(entry);
-            merged.entries.extend(included.entries);
-            for (comm, scale) in included.commodities {
-                merged.commodities.insert(comm, scale);
+                let target_path = if Path::new(target_spec).is_absolute() {
+                    PathBuf::from(target_spec)
+                } else {
+                    parent.join(target_spec)
+                };
+                let included = match load_with_includes_inner(&target_path, active, depth + 1) {
+                    Ok(j) => j,
+                    Err(err) => {
+                        active.remove(&canonical);
+                        return Err(err);
+                    }
+                };
+                merged.entries.push(entry);
+                merged.entries.extend(included.entries);
+                for (comm, scale) in included.commodities {
+                    merged.commodities.insert(comm, scale);
+                }
+                for (alias, target) in included.aliases {
+                    merged.aliases.insert(alias, target);
+                }
+                continue;
             }
-            for (alias, target) in included.aliases {
-                merged.aliases.insert(alias, target);
+            let block_lines: Vec<&str> = dir_text.lines().collect();
+            if !block_lines.is_empty()
+                && let Err(err) = record_directive_metadata(&block_lines, 0, &mut merged)
+            {
+                active.remove(&canonical);
+                return Err(err);
             }
-            continue;
         }
         merged.entries.push(entry);
     }
@@ -472,11 +479,7 @@ pub fn format_transaction(txn: &Transaction) -> String {
         out.push_str(&txn.description);
     }
 
-    let header_comment = format_comment_and_tags(&txn.comment, &txn.tags);
-    if !header_comment.is_empty() {
-        out.push_str("  ; ");
-        out.push_str(&header_comment);
-    }
+    write_comment_and_tags(&mut out, &txn.comment, &txn.tags);
     out.push('\n');
 
     for posting in &txn.postings {
@@ -524,11 +527,7 @@ pub fn format_transaction(txn: &Transaction) -> String {
             out.push_str(&tail);
         }
 
-        let p_comment = format_comment_and_tags(&posting.comment, &posting.tags);
-        if !p_comment.is_empty() {
-            out.push_str("  ; ");
-            out.push_str(&p_comment);
-        }
+        write_comment_and_tags(&mut out, &posting.comment, &posting.tags);
         out.push('\n');
     }
 
@@ -617,6 +616,9 @@ pub fn balances(journal: &Journal) -> BTreeMap<(String, String), Dec128> {
         };
 
         for item in resolved {
+            if item.native_commodity.is_empty() {
+                continue;
+            }
             let acct = resolve_alias(&item.account, &journal.aliases).into_owned();
             let key = (acct, item.native_commodity);
             totals
@@ -1317,19 +1319,21 @@ fn split_comment(line: &str) -> (&str, &str) {
 
 fn parse_tags(comment: &str) -> Vec<Tag> {
     let mut tags = Vec::new();
-    for segment in comment.split(',') {
-        let seg = segment.trim();
-        let Some((raw_key, raw_val)) = seg.split_once(':') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        if !is_valid_tag_key(key) {
-            continue;
+    for line in comment.lines() {
+        for segment in line.split(',') {
+            let seg = segment.trim();
+            let Some((raw_key, raw_val)) = seg.split_once(':') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            if !is_valid_tag_key(key) {
+                continue;
+            }
+            tags.push(Tag {
+                key: key.to_owned(),
+                value: raw_val.trim().to_owned(),
+            });
         }
-        tags.push(Tag {
-            key: key.to_owned(),
-            value: raw_val.trim().to_owned(),
-        });
     }
     tags
 }
@@ -1418,19 +1422,48 @@ fn format_amount(amt: &Amount) -> String {
     }
 }
 
-fn format_comment_and_tags(comment: &str, tags: &[Tag]) -> String {
-    let mut parts: Vec<String> = Vec::new();
+fn write_comment_and_tags(out: &mut String, comment: &str, tags: &[Tag]) {
     let base = comment.trim();
     let existing_tags = parse_tags(base);
-    if !base.is_empty() {
-        parts.push(base.to_owned());
+    let extra_tags: Vec<String> = tags
+        .iter()
+        .filter(|tag| !existing_tags.contains(tag))
+        .map(|tag| format!("{}:{}", tag.key, tag.value))
+        .collect();
+
+    if base.is_empty() {
+        if !extra_tags.is_empty() {
+            out.push_str("  ; ");
+            out.push_str(&extra_tags.join(", "));
+        }
+        return;
     }
-    for tag in tags {
-        if !existing_tags.contains(tag) {
-            parts.push(format!("{}:{}", tag.key, tag.value));
+
+    let mut lines = base.lines();
+    let first = lines.next().unwrap_or("").trim_end();
+    out.push_str("  ; ");
+    out.push_str(first);
+
+    let mut multiline = false;
+    for cont in lines {
+        multiline = true;
+        let trimmed = cont.trim_end();
+        if trimmed.is_empty() {
+            out.push_str("\n    ;");
+        } else {
+            out.push_str("\n    ; ");
+            out.push_str(trimmed);
         }
     }
-    parts.join(", ")
+
+    if !extra_tags.is_empty() {
+        if multiline {
+            out.push_str("\n    ; ");
+        } else {
+            out.push_str(", ");
+        }
+        out.push_str(&extra_tags.join(", "));
+    }
 }
 
 fn resolve_alias<'a>(account: &'a str, aliases: &'a BTreeMap<String, String>) -> Cow<'a, str> {
