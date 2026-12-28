@@ -1,0 +1,7 @@
+/target
+.cache/
+.superpowers/
+*.swp
+*.bak
+.DS_Store
+tallow-core/core

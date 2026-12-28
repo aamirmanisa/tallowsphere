@@ -1,0 +1,16 @@
+[package]
+name = "tallow-money"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+include = ["src/**", "tests/**", "README.md", "LICENSE", "Cargo.toml"]
+description = "Exact i128 fixed-point decimal arithmetic with half-even rounding, commodity amounts and ISO dates"
+readme = "README.md"
+documentation = "https://docs.rs/tallow-money"
+keywords = ["decimal", "money", "accounting", "fixed-point", "tallow"]
+categories = ["mathematics", "finance"]
+repository = "https://github.com/aamirmanisa/tallowsphere"
+
+[dependencies]
+thiserror = "2"

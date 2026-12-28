@@ -120,6 +120,12 @@ const REGISTRY: &[(&str, &str, &str, &str)] = &[
         "Identity metadata and transparency binding",
     ),
     (
+        "Ledger MCP",
+        "crates/tallow-ledger/src/mcp.rs",
+        "MCP_PROTOCOL_VERSION",
+        "Read-only stdio server for a local ledger vault. Versioned by MCP",
+    ),
+    (
         "Transfer commands",
         "src/stdlib/transfer_net.rs",
         "@TALLOW-SEND @TALLOW-RECV",

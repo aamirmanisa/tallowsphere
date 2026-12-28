@@ -1,0 +1,13 @@
+sha256 = "bd5db75226ff46a27d673272f08e470f26f3c5a65823efa2f5ed7ba24b4ad220"
+orig_name = "blurry-parking-stub.txt"
+ext = "txt"
+status = "quarantined"
+vendor = "DOWNTOWN GARAGE"
+tags = []
+snippet = "DOWNTOWN GARAGE Ticket #4821 Unreadable thermal print — verify date and total before posting."
+confidence_bp = 2500
+reasons = [
+    "missing date",
+    "missing total",
+    "confidence 2500bp below threshold 8000bp",
+]

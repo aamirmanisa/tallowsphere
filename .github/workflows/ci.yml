@@ -580,6 +580,8 @@ jobs:
           set -euxo pipefail
           cargo test --locked -p tallow-abi
           cargo test --locked -p tallow-bindgen
+      - name: Exact decimal arithmetic (shared tallow-ledger vectors)
+        run: cargo test --locked -p tallow-money
       - name: The fixtures are programs the parser accepts
         # A fixture the language rejects cannot be evidence about the compiler.
         # This target lives in the root crate because the generator cannot depend
