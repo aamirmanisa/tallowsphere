@@ -34,6 +34,9 @@ for file in "$bins/tallowx$exe" "$bins/tallowx-net$exe"; do
   install -m755 "$file" "$stage/$name/"
 done
 install -m644 "$crate/LICENSE" "$crate/README.md" "$crate/CHANGELOG.md" "$stage/$name/"
+# The engine inside is licensed by the workspace, which states its composition.
+install -m644 "$crate/../../LICENSE" "$stage/$name/LICENSE-engine"
+install -m644 "$crate/../../NOTICE" "$stage/$name/"
 
 rm -f "$out/$archive" "$out/$archive.sha256"
 cd "$stage"

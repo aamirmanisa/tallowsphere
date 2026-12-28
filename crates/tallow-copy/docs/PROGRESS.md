@@ -5,7 +5,7 @@ Reviewed 2026-12-26 · [Roadmap](ROADMAP.md) · [Issue register](ISSUE_REGISTER.
 ## Phases 00–03
 
 - **00 · Historical comparison recorded.** See the [original snapshot](phases/PHASE-00.md) and the rerun below. Native coverage differs by engine build.
-- **01 · Test runners.** [PR #5](https://github.com/aamirmanisa/Tallow-Copy/pull/5) made the native CI build mandatory. The [workflow](../.github/workflows/ci.yml) sets TALLOW_REQUIRE_NATIVE=1 so a refused build fails the job. This closes TX-04 for the required build.
+- **01 · Test runners.** [PR #5](https://github.com/aamirmanisa/Tallow-Copy/pull/5) made the native CI build mandatory. The [workflow](https://github.com/aamirmanisa/Tallow-Copy/blob/0ee6f54/.github/workflows/ci.yml) sets TALLOW_REQUIRE_NATIVE=1 so a refused build fails the job. This closes TX-04 for the required build.
 - **02 · Repository synchronization complete for this revision.** [tallowsphere d00faf3](https://github.com/aamirmanisa/tallowsphere/commit/d00faf323f32616e7f6484cfe4a1d8b0aa22b8de), [Tallow-Language a8c23b0](https://github.com/aamirmanisa/Tallow-Language/commit/a8c23b012db4f83e33f6ad8fdee38b02ba144624), [Tallow-Copy 53750c4](https://github.com/aamirmanisa/Tallow-Copy/commit/53750c4ee8c91a2556f0fb3ea4addcec50b0c921). Both consumers pin engine source 1.8.0 at d00faf3.
 - **03 · Specification.** [Language CI](https://github.com/aamirmanisa/Tallow-Language/actions/runs/51997224142) verified reproducible generation and agreement with engine main. This covers generated content. Manual specification review remains open.
 

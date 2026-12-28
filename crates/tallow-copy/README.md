@@ -93,12 +93,13 @@ copy: 4 file(s), 6600006 bytes, 22 ms
 
 The engine is part of the executable, so nothing else has to be installed to run it.
 
-**Download.** Releases are on the [tallowsphere releases page](https://github.com/aamirmanisa/tallowsphere/releases) under tags that start with `tallow-copy-v`, for Linux, macOS and Windows. Unpack one and put `tallowx` and `tallowx-net` in a directory on your `PATH`. The first one, `tallow-copy-v0.9.0`, is not out yet; until then, build it.
+**Download.** Releases are on the [tallowsphere releases page](https://github.com/aamirmanisa/tallowsphere/releases) under tags that start with `tallow-copy-v`, for Linux, macOS and Windows. The Linux ones need glibc 2.39 or newer (Ubuntu 24.04, Debian 13). Unpack one and put `tallowx` and `tallowx-net` in a directory on your `PATH`. The first one, `tallow-copy-v0.9.0`, is not out yet; until then, build it.
 
 **Build.** This needs Rust, a C and C++ compiler and CMake, and takes 10 to 30 minutes, because it compiles the whole engine:
 
 ```console
-$ cargo install --locked --git https://github.com/aamirmanisa/tallowsphere tallow-copy
+$ git clone https://github.com/aamirmanisa/tallowsphere.git && cd tallowsphere
+$ cargo install --locked --path crates/tallow-copy
 ```
 
 **Arch and CachyOS.** See [`packaging/arch`](packaging/arch/README.md).
@@ -111,10 +112,9 @@ $ tallowx copy   SRC DST    # Copy and verify every file with BLAKE3
 $ tallowx verify SRC DST    # Re-check an existing destination against source
 ```
 
-Releases and the Arch package also carry `tallowx.tl` as compiled code, which is faster on many small files. To build that yourself, build the engine first and let it compile the program. This also needs `clang`, and on Debian or Ubuntu `liblzma-dev` and `libbz2-dev`:
+Releases and the Arch package also carry `tallowx.tl` as compiled code, which is faster on many small files. To build that yourself, build the engine first and let it compile the program, in the same checkout. This also needs `clang`, and on Debian or Ubuntu `liblzma-dev` and `libbz2-dev`:
 
 ```console
-$ git clone https://github.com/aamirmanisa/tallowsphere.git && cd tallowsphere
 $ cargo build --locked --release --bin tallow --lib
 $ TALLOW="$PWD/target/release/tallow" cargo build --locked --release -p tallow-copy --features native
 $ install -m755 target/release/tallowx target/release/tallowx-net ~/.local/bin/
@@ -271,7 +271,7 @@ $ rustc --edition 2021 -O bench/bench.rs -o /tmp/tallowx-bench && /tmp/tallowx-b
 
 <br>
 
-One executable holds both planes of the same `tallowx.tl`: the interpreter always, and compiled code when it is built with the `native` feature. `send`, `receive` and `discover` always run on the interpreter.
+One executable holds both planes of the same `tallowx.tl`: the interpreter always, and compiled code when it is built with the `native` feature, as the downloads for Linux and macOS are. The Windows one has the interpreter only: compiled Tallow code passes file names through the C runtime there, which can mangle names that are not plain ASCII and will not rename over an existing file. `send`, `receive` and `discover` always run on the interpreter.
 
 ```text
 tallowx …                         # Compiled code if it is built in, else the interpreter
@@ -287,7 +287,7 @@ TALLOWX_PLANE=interpret tallowx … # Force the interpreter
 | Linux ARM64 | ✅ | ✅ | ✅ |
 | macOS Apple silicon | ✅ | ✅ | ✅ |
 | macOS Intel | ✅ | ✅ | ✅ |
-| Windows x86_64 | ✅ | ✅ | ✅ |
+| Windows x86_64 | ✅ | not built | ✅ |
 
 Linux x86_64 also runs the Arch recipe and checks that the wire helper streams a pack in bounded memory.
 
@@ -303,6 +303,7 @@ Linux x86_64 also runs the Arch recipe and checks that the wire helper streams a
 - **Symlinks are dereferenced, not preserved** — Links are copied as regular target files; dangling links are reported and skipped.
 - **No uid/gid ownership or xattrs/ACLs** — Files are created as the invoking user (`--preserve=all` is out of scope).
 - **Skips trust size + `mtime` by default** — Fast for repeat runs, but won't detect silent in-place corruption that kept size and `mtime` identical. Pass `--checksum` to hash-check skips, or run `verify`. *(Exception: `move` always hash-proves before deleting a source.)*
+- **Encrypted transfers are not fast** — 300 MB took 12 s and 700 MB took 53 s between two processes on one machine, because each chunk is handled on the interpreter. For large trees on a trusted LAN, `--tcp` is much faster (0.5 s for the same 300 MB) and unencrypted.
 - **Max directory depth is 32** — Deeper trees fail cleanly with exit `1` rather than silently omitting files.
 - **Hard I/O errors abort the run** — `FileCopy.copy_metadata` returns a value rather than `Result` (the engine's `copy.try_file` returns `Result<CopyStats>` but does not preserve metadata yet).
 - **Older engine quirks (≤ 1.5.7)** — Earlier engines emitted 3 harmless `warning[W0102]` lines and mangled non-ASCII string literals (fixed in 1.5.8). `tallowx` keeps its own output ASCII so older accepted engines still render cleanly.
