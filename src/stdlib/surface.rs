@@ -16,7 +16,8 @@
 //!
 //! Declarations come from the embedded `stdlib/*.tl`, parsed by the real parser
 //! (so an `impl T { ... }` method is not mistaken for a module function). Each
-//! one is resolved against the Rust sources under a root directory:
+//! one is resolved against the Rust sources in a [`SourceTree`]: the copy packed
+//! into the binary for the doctor, the checkout for the gate:
 //!
 //! * a **module function** `m.f` is implemented in the interpreter when the
 //!   router (`src/stdlib/mod.rs` `dispatch`) sends `m` to a Rust module whose
@@ -38,9 +39,9 @@
 //! CI instead of surfacing as `undefined function` at a user's call site.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
 
 use crate::ast::{FnDecl, Item};
+use crate::engine_sources::SourceTree;
 
 /// A declaration is a free (module) function or a method on a type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -282,10 +283,6 @@ pub fn declarations() -> Vec<Decl> {
     out
 }
 
-fn read(root: &Path, rel: &str) -> String {
-    std::fs::read_to_string(root.join(rel)).unwrap_or_default()
-}
-
 fn quoted(hay: &str, needle: &str) -> bool {
     hay.contains(&format!("\"{needle}\""))
 }
@@ -350,7 +347,7 @@ fn router_table(router_src: &str) -> HashMap<String, BTreeSet<String>> {
 }
 
 /// Rust source files of a stdlib module, honouring `#[path = "..."]`.
-fn module_sources(root: &Path, router_src: &str, module: &str) -> Vec<String> {
+fn module_sources(sources: &SourceTree, router_src: &str, module: &str) -> Vec<String> {
     let mut out = Vec::new();
     let path_re = regex::Regex::new(&format!(
         r#"#\[path\s*=\s*"([^"]+)"\]\s*pub(?:\([a-z]+\))?\s+mod\s+{}\s*;"#,
@@ -358,25 +355,18 @@ fn module_sources(root: &Path, router_src: &str, module: &str) -> Vec<String> {
     ))
     .expect("module regex");
     if let Some(c) = path_re.captures(router_src) {
-        out.push(read(root, &format!("src/stdlib/{}", &c[1])));
+        out.extend(sources.get(&format!("src/stdlib/{}", &c[1])).map(str::to_string));
     }
-    let file = format!("src/stdlib/{module}.rs");
-    if root.join(&file).is_file() {
-        out.push(read(root, &file));
-    }
-    let dir = root.join(format!("src/stdlib/{module}"));
-    if dir.is_dir() {
-        let mut files: Vec<_> = walkdir::WalkDir::new(&dir)
-            .into_iter()
-            .flatten()
-            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("rs"))
-            .map(|e| e.path().to_path_buf())
-            .collect();
-        files.sort();
-        for f in files {
-            out.push(std::fs::read_to_string(f).unwrap_or_default());
-        }
-    }
+    out.extend(
+        sources
+            .get(&format!("src/stdlib/{module}.rs"))
+            .map(str::to_string),
+    );
+    out.extend(
+        sources
+            .under(&format!("src/stdlib/{module}"))
+            .map(|(_, text)| text.to_string()),
+    );
     out
 }
 
@@ -403,26 +393,20 @@ fn dispatch_keys(sources: &[String]) -> BTreeSet<String> {
     keys
 }
 
-/// Classify every declaration against the Rust sources under `root` (the
-/// crate directory, `env!("CARGO_MANIFEST_DIR")` for the doctor and the gate).
-pub fn audit(root: &Path) -> Audit {
-    let router_src = read(root, "src/stdlib/mod.rs");
+/// Classify every declaration against the Rust sources in `sources`.
+pub fn audit(sources: &SourceTree) -> Audit {
+    let read = |path: &str| sources.get(path).unwrap_or_default();
+    let router_src = read("src/stdlib/mod.rs");
     let interp_src = format!(
         "{}\n{}",
-        read(root, "src/interp.rs"),
-        read(root, "src/interp_browser_dispatch.rs")
+        read("src/interp.rs"),
+        read("src/interp_browser_dispatch.rs")
     );
-    let mut native_src = read(root, "src/codegen.rs");
-    if let Ok(entries) = std::fs::read_dir(root.join("src/runtime")) {
-        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-        files.sort();
-        for f in files {
-            if f.extension().and_then(|x| x.to_str()) == Some("rs") {
-                native_src.push_str(&std::fs::read_to_string(f).unwrap_or_default());
-            }
-        }
+    let mut native_src = read("src/codegen.rs").to_string();
+    for (_, text) in sources.under("src/runtime") {
+        native_src.push_str(text);
     }
-    let router = router_table(&router_src);
+    let router = router_table(router_src);
     let targets_of = |spelling: &str| -> BTreeSet<String> {
         let mut t = router.get(spelling).cloned().unwrap_or_default();
         if let Some(lower) = router.get(&spelling.to_ascii_lowercase()) {
@@ -445,7 +429,7 @@ pub fn audit(root: &Path) -> Audit {
         for m in &mods {
             let srcs = src_cache
                 .entry(m.clone())
-                .or_insert_with(|| module_sources(root, &router_src, m))
+                .or_insert_with(|| module_sources(sources, router_src, m))
                 .clone();
             if targets.contains(m) {
                 let k = keys_cache
@@ -461,7 +445,7 @@ pub fn audit(root: &Path) -> Audit {
         let tuple = format!("(\"{}\", \"{}\")", d.owner, d.name);
         let by_name = quoted(&interp_src, &d.name)
             || quoted(&interp_src, &full)
-            || quoted(&router_src, &d.name)
+            || quoted(router_src, &d.name)
             || quoted(&module_text, &d.name)
             || quoted(&module_text, &full);
         // `fn CookieJar.add(...)` at top level is a class-style spelling of a
@@ -544,7 +528,7 @@ pub fn audit(root: &Path) -> Audit {
         }
         let srcs = src_cache
             .entry(module.clone())
-            .or_insert_with(|| module_sources(root, &router_src, module))
+            .or_insert_with(|| module_sources(sources, router_src, module))
             .clone();
         for key in dispatch_keys(&srcs) {
             if !names.contains(&key) {
@@ -602,7 +586,8 @@ mod tests {
     use super::*;
 
     fn audit_here() -> Audit {
-        audit(Path::new(env!("CARGO_MANIFEST_DIR")))
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        audit(&SourceTree::from_dir(root).expect("engine sources in the checkout"))
     }
 
     #[test]

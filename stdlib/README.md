@@ -21,6 +21,10 @@ interpreter route (`dispatch`, `inline`, `method_by_name`, `tl_body_only` or
 `no_native_evidence`) and the status the declaration's own comments give (`real`,
 `simulated`, `refuses`). It exits 2 when any declaration is `unimplemented`.
 
+The reports read the engine sources packed into the binary when it was built
+(`src/engine_sources.rs`), so they describe the engine that is running and work without a
+source checkout. Rebuild after an edit here to see it in a report.
+
 `tests/stdlib_surface.rs` is the CI gate. It fails on any unimplemented declaration, with
 no allowlist. It also ratchets two known gaps against
 `tests/data/stdlib_surface_baseline.txt`, which may only shrink: module functions with no
