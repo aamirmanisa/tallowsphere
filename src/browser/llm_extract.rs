@@ -10,10 +10,11 @@
 //! When Ollama is unavailable, falls back to predefined schemas for common
 //! page types and then to `smart_extract` / `ai_extract` heuristics.
 
+use crate::browser::money_text::parse_money_decimal;
 use crate::browser::smart_extract::{SmartExtractor, parse_price_to_cents};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,6 +90,10 @@ pub enum TransformFn {
     TrimWhitespace,
     /// Parse price text ("$12.99") into cents string ("1299").
     ParsePrice,
+    /// Parse money text ("$14.75") into an exact decimal string ("14.75").
+    /// Text whose amount is ambiguous yields no value; see
+    /// [`crate::browser::money_text::parse_money_decimal`].
+    ParseMoney,
     /// Parse as integer.
     ParseInt,
     /// Parse as float.
@@ -101,6 +106,26 @@ pub enum TransformFn {
     RegexExtract(String),
     /// Custom JS-style expression (stored for documentation, applied as regex).
     Custom(String),
+}
+
+/// What one field's selectors and coercion came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FieldOutcome {
+    /// Matched and coerced.
+    Value(String),
+    /// Matched, but the coercion could not read the text.
+    Unparsed,
+    /// No selector matched.
+    Missing,
+}
+
+/// Items extracted by a schema, and the fields that matched unreadable text.
+#[derive(Debug, Clone)]
+pub struct SchemaExtraction {
+    /// One map per item: field name → value.
+    pub items: Vec<HashMap<String, String>>,
+    /// Fields absent from `items` because the matched text did not parse.
+    pub unparsed_fields: HashSet<String>,
 }
 
 /// Result of schema validation.
@@ -599,13 +624,30 @@ impl LlmExtractor {
         html: &str,
         schema: &ExtractionSchema,
     ) -> Result<Vec<HashMap<String, String>>, ExtractError> {
+        self.execute_schema_reporting(html, schema)
+            .map(|extraction| extraction.items)
+    }
+
+    /// [`Self::execute_schema`], also naming the fields that matched text the
+    /// coercion could not read.
+    fn execute_schema_reporting(
+        &self,
+        html: &str,
+        schema: &ExtractionSchema,
+    ) -> Result<SchemaExtraction, ExtractError> {
         let document = Html::parse_document(html);
         let mut item = HashMap::new();
+        let mut unparsed_fields = HashSet::new();
 
         for field in &schema.fields {
-            let value = self.extract_field(&document, field);
-            if let Some(val) = value {
-                item.insert(field.name.clone(), val);
+            match self.extract_field(&document, field) {
+                FieldOutcome::Value(val) => {
+                    item.insert(field.name.clone(), val);
+                }
+                FieldOutcome::Unparsed => {
+                    unparsed_fields.insert(field.name.clone());
+                }
+                FieldOutcome::Missing => {}
             }
         }
 
@@ -613,24 +655,27 @@ impl LlmExtractor {
             return Err(ExtractError::EmptyResult);
         }
 
-        Ok(vec![item])
+        Ok(SchemaExtraction {
+            items: vec![item],
+            unparsed_fields,
+        })
     }
 
     /// Extract a single field using its primary selector and fallbacks.
-    fn extract_field(&self, document: &Html, field: &FieldExtractor) -> Option<String> {
+    fn extract_field(&self, document: &Html, field: &FieldExtractor) -> FieldOutcome {
         // Try primary selector.
         if let Some(val) = self.try_selector(document, &field.selector, &field.attribute) {
-            return Some(self.apply_transform(&val, &field.transform));
+            return self.coerce(&val, &field.transform);
         }
 
         // Try fallback selectors.
         for fallback in &field.fallback_selectors {
             if let Some(val) = self.try_selector(document, fallback, &field.attribute) {
-                return Some(self.apply_transform(&val, &field.transform));
+                return self.coerce(&val, &field.transform);
             }
         }
 
-        None
+        FieldOutcome::Missing
     }
 
     /// Try a single CSS selector and extract text or attribute.
@@ -656,6 +701,20 @@ impl LlmExtractor {
         if raw.is_empty() { None } else { Some(raw) }
     }
 
+    /// Apply a transform that may legitimately have no answer.
+    ///
+    /// Money is the one coercion that must not fall back to the raw text: a
+    /// reader of a `money` cell would take whatever it holds as the amount.
+    fn coerce(&self, value: &str, transform: &Option<TransformFn>) -> FieldOutcome {
+        match transform {
+            Some(TransformFn::ParseMoney) => match parse_money_decimal(value) {
+                Some(amount) => FieldOutcome::Value(amount),
+                None => FieldOutcome::Unparsed,
+            },
+            _ => FieldOutcome::Value(self.apply_transform(value, transform)),
+        }
+    }
+
     /// Apply a transform function to an extracted value.
     fn apply_transform(&self, value: &str, transform: &Option<TransformFn>) -> String {
         match transform {
@@ -664,6 +723,9 @@ impl LlmExtractor {
             Some(TransformFn::ParsePrice) => parse_price_to_cents(value)
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| value.to_string()),
+            // `coerce` handles money before it gets here; kept total so a direct
+            // caller sees an empty value rather than text posing as an amount.
+            Some(TransformFn::ParseMoney) => parse_money_decimal(value).unwrap_or_default(),
             Some(TransformFn::ParseInt) => {
                 let cleaned: String = value
                     .chars()
@@ -1225,6 +1287,17 @@ impl LlmExtractor {
         self.execute_schema(html, schema)
     }
 
+    /// [`Self::extract_with_schema`], also naming the fields that matched text
+    /// the coercion could not read, so a caller can report "unreadable" apart
+    /// from "not on the page".
+    pub fn extract_with_schema_reporting(
+        &self,
+        html: &str,
+        schema: &ExtractionSchema,
+    ) -> Result<SchemaExtraction, ExtractError> {
+        self.execute_schema_reporting(html, schema)
+    }
+
     // -----------------------------------------------------------------------
     // Schema caching
     // -----------------------------------------------------------------------
@@ -1551,7 +1624,7 @@ pub fn v1_schema_metadata(json: &str) -> Result<SchemaMetadata, String> {
 fn coercion_to_transform(coercion: &str) -> Option<TransformFn> {
     match coercion {
         "trim" | "normalize_whitespace" => Some(TransformFn::TrimWhitespace),
-        "parse_money" => Some(TransformFn::ParsePrice),
+        "parse_money" => Some(TransformFn::ParseMoney),
         "parse_int" => Some(TransformFn::ParseInt),
         "parse_float" => Some(TransformFn::ParseFloat),
         "parse_url" => Some(TransformFn::ExtractUrl),
@@ -2896,7 +2969,7 @@ mod tests {
         // the whitespace trim.
         let price = &s.fields[1];
         assert_eq!(price.name, "price");
-        assert!(matches!(price.transform, Some(TransformFn::ParsePrice)));
+        assert!(matches!(price.transform, Some(TransformFn::ParseMoney)));
 
         // url: attribute capture + parse_url coercion.
         let url = &s.fields[2];

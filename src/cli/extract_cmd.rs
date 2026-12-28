@@ -29,13 +29,14 @@
 //! `0` = rows written · `1` = the schema or the page yielded nothing usable
 //! (the offending field is named) · `64` = usage error or unreadable file.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
-use crate::browser::llm_extract::{ExtractionSchema, LlmExtractor, v1_schema_metadata};
+use crate::browser::llm_extract::{
+    ExtractionSchema, LlmExtractor, SchemaExtraction, v1_schema_metadata,
+};
 
 const EXIT_OK: i32 = 0;
 const EXIT_INVALID: i32 = 1;
@@ -180,14 +181,14 @@ fn extract(args: &[String]) -> i32 {
         &cache.to_string_lossy(),
     );
 
-    let items = match extractor.extract_with_schema(&html, &schema) {
-        Ok(items) => items,
+    let extraction = match extractor.extract_with_schema_reporting(&html, &schema) {
+        Ok(extraction) => extraction,
         Err(e) => {
             eprintln!("extract: {}: {e}", parsed.html);
             return EXIT_INVALID;
         }
     };
-    if items.is_empty() {
+    if extraction.items.is_empty() {
         // An empty artifact that "succeeded" is worse than a refusal: it would be
         // indistinguishable from a page that was never read.
         eprintln!(
@@ -211,7 +212,7 @@ fn extract(args: &[String]) -> i32 {
     let (rows, limitations) = build_rows(
         &schema,
         &meta,
-        &items,
+        &extraction,
         &run_id,
         &target_id,
         &source_url,
@@ -244,7 +245,11 @@ fn extract(args: &[String]) -> i32 {
     // did not yield, so "we looked and it was not there" is recorded.
     crate::run_evidence::record_limitations(&limitations);
 
-    println!("extract: {} item(s) → {} row(s)", items.len(), rows.len());
+    println!(
+        "extract: {} item(s) → {} row(s)",
+        extraction.items.len(),
+        rows.len()
+    );
     println!("  rows:       {}", rows_path.display());
     println!("  quarantine: {}", quarantine_path.display());
     println!("  schema: {} (no egress performed)", meta.schema_id);
@@ -268,7 +273,7 @@ fn stem(path: &str) -> String {
 fn build_rows(
     schema: &ExtractionSchema,
     meta: &crate::browser::llm_extract::SchemaMetadata,
-    items: &[HashMap<String, String>],
+    extraction: &SchemaExtraction,
     run_id: &str,
     target_id: &str,
     source_url: &str,
@@ -293,10 +298,10 @@ fn build_rows(
         raw.chars().take(EVIDENCE_CAP).collect::<String>()
     };
 
-    let mut rows = Vec::with_capacity(items.len());
+    let mut rows = Vec::with_capacity(extraction.items.len());
     let mut limitations: Vec<String> = Vec::new();
 
-    for (idx, item) in items.iter().enumerate() {
+    for (idx, item) in extraction.items.iter().enumerate() {
         let mut cells = Map::new();
         let mut required_null_count = 0u64;
         let mut required_null_names: Vec<String> = Vec::new();
@@ -311,12 +316,25 @@ fn build_rows(
                 // The row gate keys off this exact prefix.
                 required_null_names.push(f.name.clone());
             }
-            if value.is_none() {
-                limitations.push(format!(
-                    "{target_id}: field {:?} not yielded by selector {:?}",
-                    f.name, f.selector
-                ));
-            }
+            // A selector that matched unreadable text is not a selector that
+            // missed: the page has the field, so say which of the two happened.
+            let null_reason = match value {
+                Some(_) => Value::Null,
+                None if extraction.unparsed_fields.contains(&f.name) => {
+                    limitations.push(format!(
+                        "{target_id}: field {:?} matched text that is not one clear amount",
+                        f.name
+                    ));
+                    Value::String("parse_failed".into())
+                }
+                None => {
+                    limitations.push(format!(
+                        "{target_id}: field {:?} not yielded by selector {:?}",
+                        f.name, f.selector
+                    ));
+                    Value::String("missing".into())
+                }
+            };
             // `type` must come from the contract; an undeclared type is a plain
             // string cell rather than an invented one.
             let declared = meta
@@ -332,7 +350,7 @@ fn build_rows(
                     "type": declared,
                     "required": f.required,
                     "confidence": if value.is_some() { 1.0 } else { 0.0 },
-                    "null_reason": if value.is_some() { Value::Null } else { Value::String("missing".into()) },
+                    "null_reason": null_reason,
                     "selector_kind": "css",
                     "selector": f.selector,
                     "degraded": false,
@@ -465,22 +483,23 @@ mod tests {
         <div class="product"><span class="price">$19.99</span></div>
         </body></html>"#;
 
-    fn extract_items(html: &str) -> Vec<HashMap<String, String>> {
+    fn extract(html: &str) -> SchemaExtraction {
         let schema = ExtractionSchema::from_v1_json(SCHEMA, "test").expect("schema loads");
         let cache = std::env::temp_dir().join("tallow-extract-schema-cache");
         let ex =
             LlmExtractor::with_config("http://127.0.0.1:1", "unused", &cache.to_string_lossy());
-        ex.extract_with_schema(html, &schema).expect("extracts")
+        ex.extract_with_schema_reporting(html, &schema)
+            .expect("extracts")
     }
 
     fn rows_for(html: &str) -> (Vec<Value>, Vec<String>) {
         let meta = v1_schema_metadata(SCHEMA).expect("metadata");
         let schema = ExtractionSchema::from_v1_json(SCHEMA, &meta.schema_id).expect("schema");
-        let items = extract_items(html);
+        let extraction = extract(html);
         build_rows(
             &schema,
             &meta,
-            &items,
+            &extraction,
             "run-1",
             "target",
             "file:///tmp/x.html",
@@ -562,6 +581,26 @@ mod tests {
         assert_eq!(fields["name"]["type"], "string");
         assert_eq!(fields["price"]["type"], "money");
         assert_eq!(fields["url"]["type"], "url");
+    }
+
+    /// Issue #99: this cell held "1999", a hundred times the price.
+    #[test]
+    fn a_money_cell_holds_the_amount_on_the_page() {
+        let (rows, _) = rows_for(FULL_HTML);
+        assert_eq!(rows[0]["fields"]["price"]["value"], "19.99");
+    }
+
+    #[test]
+    fn unreadable_money_is_null_and_says_why() {
+        let (rows, limitations) = rows_for(&FULL_HTML.replace("$19.99", "$10 - $20"));
+        let price = &rows[0]["fields"]["price"];
+        assert!(price["value"].is_null(), "{price}");
+        assert_eq!(price["null_reason"], "parse_failed");
+        assert_eq!(price["confidence"], 0.0);
+        assert!(
+            limitations.iter().any(|l| l.contains("price")),
+            "{limitations:?}"
+        );
     }
 
     #[test]
