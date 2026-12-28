@@ -441,6 +441,7 @@ jobs:
             --test browser_fallback_service
             --test closure_capture_return
             --test copy_engine_basic
+            --test copy_receive_identity
             --test derived_recompute
             --test export_gate_matrix
             --test extraction_migration
@@ -866,6 +867,7 @@ jobs:
             --test browser_network_callbacks_parity \
             --test browser_page_events_shared \
             --test browser_page_methods \
+            --test browser_pool_job_isolation \
             --test browser_result_field_refusal \
             --test browser_ui_events_parity \
             --test browser_unlowered_gaps \

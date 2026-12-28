@@ -403,5 +403,190 @@ else
   fail "pack/unpack of non-ASCII names rc=$rc/$rc2"
 fi
 
+# 15 · an entry that cannot be read fails the run, and nothing is deleted
+# because of it: not its last copy in a mirror, not the folder it sits in.
+mkdir -p "$ROOT/ur/src/sub" "$ROOT/ur/dst/vol/deep"
+printf 'data' > "$ROOT/ur/src/sub/f"
+printf 'last copy' > "$ROOT/ur/dst/vol/deep/g"
+if [ "$LINKS_OK" = 1 ]; then
+  ln -s nowhere "$ROOT/ur/src/vol"
+  run copy --delete "$ROOT/ur/src" "$ROOT/ur/dst"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/ur/dst/sub/f")" = data ] && [ "$(cat "$ROOT/ur/dst/vol/deep/g")" = 'last copy' ]; then
+    pass "copy --delete removes nothing while a source entry cannot be read"
+  else
+    fail "copy --delete with an unreadable entry rc=$rc"
+  fi
+  printf 'old pack' > "$ROOT/ur/p"
+  run pack "$ROOT/ur/src" "$ROOT/ur/p"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/ur/p")" = 'old pack' ]; then
+    pass "pack refuses to leave an entry out and keeps the pack that was there"
+  else
+    fail "pack with an unreadable entry rc=$rc"
+  fi
+  rm "$ROOT/ur/src/vol"
+fi
+if [ "$(uname -s)" = Linux ]; then
+  # Only Linux filesystems take a name that is not valid UTF-8.
+  printf 'only copy' > "$ROOT/ur/src/sub/"$'caf\xe9'
+  run copy "$ROOT/ur/src" "$ROOT/ur/out"; rc=$?
+  run move "$ROOT/ur/src" "$ROOT/ur/out"; rc2=$?
+  if [ "$rc" -eq 1 ] && [ "$rc2" -eq 1 ] && [ "$(cat "$ROOT/ur/src/sub/"$'caf\xe9')" = 'only copy' ] && [ "$(cat "$ROOT/ur/out/sub/f")" = data ]; then
+    pass "copy and move report a name they cannot represent"
+  else
+    fail "a name that is not UTF-8 rc=$rc/$rc2"
+  fi
+fi
+case "$(uname -s)" in Linux|Darwin) mkfifo "$ROOT/ur/pipe" ;; esac
+if [ -p "$ROOT/ur/pipe" ]; then
+  mkdir "$ROOT/ur/dev"; mv "$ROOT/ur/pipe" "$ROOT/ur/dev/"; printf 'x' > "$ROOT/ur/dev/x"
+  run copy "$ROOT/ur/dev" "$ROOT/ur/dev-out"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/ur/dev-out/x")" = x ]; then
+    pass "copy reports a pipe instead of reading it"
+  else
+    fail "copy of a pipe rc=$rc"
+  fi
+fi
+
+if [ "$LINKS_OK" = 1 ]; then
+# What lies behind a linked folder is copied, and stays where it is.
+mkdir -p "$ROOT/bl/src/real" "$ROOT/bl/ext"
+printf 'in' > "$ROOT/bl/src/real/x"
+printf 'out' > "$ROOT/bl/ext/y"
+ln -s real "$ROOT/bl/src/alias"
+ln -s ../ext "$ROOT/bl/src/away"
+ln -s real/x "$ROOT/bl/src/a-link"
+run move "$ROOT/bl/src" "$ROOT/bl/dst"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$ROOT/bl/src" ] && [ "$(cat "$ROOT/bl/ext/y")" = out ] && [ "$(cat "$ROOT/bl/dst/away/y")" = out ] &&
+   [ "$(cat "$ROOT/bl/dst/real/x" "$ROOT/bl/dst/alias/x" "$ROOT/bl/dst/a-link")" = ininin ]; then
+  pass "move copies through links and deletes nothing behind them"
+else
+  fail "move with links rc=$rc"; tail -5 "$ROOT/out.log"
+fi
+# A link in the destination may lead anywhere but into the source.
+for cmd in copy move; do
+  rm -rf "$ROOT/il"; mkdir -p "$ROOT/il/src/a" "$ROOT/il/src/b" "$ROOT/il/dst" "$ROOT/il/vol"
+  printf 'first' > "$ROOT/il/src/a/f"
+  printf 'second' > "$ROOT/il/src/b/f"
+  ln -s ../src/b "$ROOT/il/dst/a"
+  run $cmd "$ROOT/il/src" "$ROOT/il/dst"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/il/src/a/f" "$ROOT/il/src/b/f")" = firstsecond ]; then
+    pass "$cmd refuses a destination folder that is a source folder"
+  else
+    fail "$cmd through a link into the source rc=$rc"
+  fi
+  rm "$ROOT/il/dst/a"; ln -s ../vol "$ROOT/il/dst/a"
+  run $cmd "$ROOT/il/src" "$ROOT/il/dst"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(cat "$ROOT/il/vol/f" "$ROOT/il/dst/b/f")" = firstsecond ]; then
+    pass "$cmd still follows a destination link that leads elsewhere"
+  else
+    fail "$cmd through a link to another folder rc=$rc"
+  fi
+done
+# A link at the destination name is not a copy, even when it reads the same.
+mkdir -p "$ROOT/sl/src" "$ROOT/sl/dst"
+printf 'same' > "$ROOT/sl/src/a"; cp -p "$ROOT/sl/src/a" "$ROOT/sl/other"
+ln -s ../other "$ROOT/sl/dst/a"
+run move "$ROOT/sl/src" "$ROOT/sl/dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/sl/src/a")" = same ]; then
+  pass "move keeps a source file whose destination is only a link"
+else
+  fail "move onto a link with the same content rc=$rc"
+fi
+fi
+
+# Pack reads back what it wrote, and unpack accepts only what pack writes.
+mkdir -p "$ROOT/pc/src/sub" "$ROOT/pc/dst/dir"
+: > "$ROOT/pc/src/empty"
+printf 'x' > "$ROOT/pc/src/one"
+head -c 1048576 /dev/urandom > "$ROOT/pc/src/chunk"
+head -c 1048577 /dev/urandom > "$ROOT/pc/src/sub/chunk and one"
+printf 'old pack' > "$ROOT/pc/p"
+run pack "$ROOT/pc/src" "$ROOT/pc/p"; rc=$?
+run unpack "$ROOT/pc/p" "$ROOT/pc/out"; rc2=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && diff -r "$ROOT/pc/src" "$ROOT/pc/out" >/dev/null 2>&1 && [ "$(find "$ROOT/pc" -name '*.tallowx-part*')" = "" ]; then
+  pass "pack/unpack round-trips empty, one-byte and chunk-sized files and leaves no temp"
+else
+  fail "pack/unpack rc=$rc/$rc2"
+fi
+( ulimit -f 64; run pack "$ROOT/pc/src" "$ROOT/pc/p" ) >/dev/null 2>&1; rc=$?
+run unpack "$ROOT/pc/p" "$ROOT/pc/out2"; rc2=$?
+if [ "$rc2" -eq 0 ] && diff -r "$ROOT/pc/src" "$ROOT/pc/out2" >/dev/null 2>&1; then
+  pass "an interrupted pack leaves the finished one in place"
+else
+  fail "an interrupted pack damaged the existing one rc=$rc/$rc2"
+fi
+rm -f "$ROOT/pc"/p.tallowx-part*
+run pack "$ROOT/pc/src" "$ROOT/pc/dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ -d "$ROOT/pc/dst/dir" ]; then pass "pack does not replace a folder"; else fail "pack onto a folder rc=$rc"; fi
+printf 'old' > "$ROOT/pc/dst/one"
+printf 'keep' > "$ROOT/pc/dst/dir/keep"
+pc_kept() { [ "$(cat "$ROOT/pc/dst/one" "$ROOT/pc/dst/dir/keep")" = oldkeep ] && [ "$(find "$ROOT/pc/dst" | wc -l | tr -d ' ')" = 4 ]; }
+for name in . ./one ../one one/ sub//one; do
+  "$ROOT/fixture" pack-edit "$ROOT/pc/p" "$ROOT/pc/bad" ' one' " $name" || exit 1
+  run unpack "$ROOT/pc/bad" "$ROOT/pc/dst"; rc=$?
+  if [ "$rc" -eq 1 ] && pc_kept; then pass "unpack refuses the name $name and changes nothing"; else fail "unpack of the name $name rc=$rc"; fi
+done
+pc_len=$(($(wc -c < "$ROOT/pc/p")))
+for cut in 19 32 90 $((pc_len-1)); do
+  head -c "$cut" "$ROOT/pc/p" > "$ROOT/pc/bad"
+  run unpack "$ROOT/pc/bad" "$ROOT/pc/dst"; rc=$?
+  if [ "$rc" -eq 1 ] && pc_kept; then pass "unpack refuses a pack cut to $cut bytes and changes nothing"; else fail "unpack of a pack cut to $cut rc=$rc"; fi
+done
+{ cat "$ROOT/pc/p"; printf 'more'; } > "$ROOT/pc/bad"
+run unpack "$ROOT/pc/bad" "$ROOT/pc/dst"; rc=$?
+if [ "$rc" -eq 1 ] && pc_kept; then pass "unpack refuses data that no entry names"; else fail "unpack of a pack with extra data rc=$rc"; fi
+"$ROOT/fixture" pack-edit "$ROOT/pc/p" "$ROOT/pc/bad" ' empty' ' one' || exit 1
+run unpack "$ROOT/pc/bad" "$ROOT/pc/out3"; rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'second entry for one file' "$ROOT/out.log"; then
+  pass "unpack refuses a second entry for one file"
+else
+  fail "unpack of a repeated name rc=$rc"
+fi
+if [ "$LINKS_OK" = 1 ]; then
+  mkdir "$ROOT/pc/other"; ln -s ../other "$ROOT/pc/dst/sub"
+  run unpack "$ROOT/pc/p" "$ROOT/pc/dst"; rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/pc/dst/one")" = old ] && [ "$(ls "$ROOT/pc/other")" = "" ]; then
+    pass "unpack does not write through a link in the destination"
+  else
+    fail "unpack through a link rc=$rc"
+  fi
+fi
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ;;   # Windows has no such names
+  *)
+    mkdir "$ROOT/pc/nl"; printf 'x' > "$ROOT/pc/nl/"$'a\nb'
+    run pack "$ROOT/pc/nl" "$ROOT/pc/nl.p"; rc=$?
+    if [ "$rc" -eq 1 ] && [ ! -e "$ROOT/pc/nl.p" ]; then pass "pack refuses a name its header cannot hold"; else fail "pack of a name with a line break rc=$rc"; fi
+    ;;
+esac
+mkdir "$ROOT/pc/sp"; printf 'x' > "$ROOT/pc/sp/ a"
+run manifest "$ROOT/pc/sp" "$ROOT/pc/sp.m"; rc=$?
+run check "$ROOT/pc/sp" "$ROOT/pc/sp.m"; rc2=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ]; then pass "a manifest keeps a leading space in a name"; else fail "manifest of a name with a leading space rc=$rc/$rc2"; fi
+
+# Where names that differ only in case are one file, the old spelling stays.
+mkdir -p "$ROOT/cs/src" "$ROOT/cs/dst"
+printf 'new photo' > "$ROOT/cs/src/photo.jpg"
+printf 'old' > "$ROOT/cs/dst/PHOTO.JPG"
+if [ -e "$ROOT/cs/dst/photo.jpg" ]; then
+  run copy --delete "$ROOT/cs/src" "$ROOT/cs/dst"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(cat "$ROOT/cs/dst/photo.jpg")" = 'new photo' ]; then
+    pass "copy --delete keeps the file it just wrote when case is ignored"
+  else
+    fail "copy --delete over another spelling rc=$rc"
+  fi
+  mkdir "$ROOT/cs/two"; printf 'one' > "$ROOT/cs/two/a1"; printf 'two' > "$ROOT/cs/two/b1"
+  run pack "$ROOT/cs/two" "$ROOT/cs/p"
+  "$ROOT/fixture" pack-edit "$ROOT/cs/p" "$ROOT/cs/bad" ' b1' ' A1' || exit 1
+  run unpack "$ROOT/cs/bad" "$ROOT/cs/out"; rc=$?
+  if [ "$rc" -eq 1 ] && grep -q 'second entry for one file' "$ROOT/out.log"; then
+    pass "unpack reports two names that are one file here"
+  else
+    fail "unpack of names that differ only in case rc=$rc"
+  fi
+else
+  echo "skip  names that differ only in case: this filesystem keeps them apart"
+fi
+
 printf '\nnative: %d check(s) failed\n' "$fails"
 [ "$fails" -eq 0 ]

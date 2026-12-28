@@ -10,10 +10,11 @@ downgrade: silent downgrade would defeat pinning.
 
 > **Verification state.** `tests/cli.rs` runs whole v2 transfers between
 > two processes over loopback, on every platform in CI. The pure core
-> (framing, bitmaps, pinning/consent decisions, resume state, controller
-> math) is checked by `tests/protocol-v2.tl`. Two devices on a real
-> network, mDNS between them, and the controller's tuning are still
-> untested. This document describes the protocol as implemented.
+> (framing, bitmaps, pinning/consent and session identity decisions,
+> resume state, controller math) is checked by `tests/protocol-v2.tl`.
+> Two devices on a real network, mDNS between them, and the controller's
+> tuning are still untested. This document describes the protocol as
+> implemented.
 
 ## Identity and pairing
 
@@ -33,14 +34,22 @@ Pinning is mutual and TOFU:
   there is no unauthenticated first connect, because QUIC to a
   self-signed peer without a pin cannot verify anything.
 - Receiver: `--pin FP` restricts the handshake itself to that device
-  (`client_pin`). Without it, any device cert completes the handshake
-  and consent is decided after hello: recorded-pin match accepts,
+  (`client_pin`). Without it, unknown devices complete the handshake
+  too, so the receiver checks two things. A session without a verified
+  device cert is closed before any stream is read, whatever the flags.
+  Then consent is decided after hello, on the fingerprint of that
+  cert: recorded-pin match accepts,
   `--yes` accepts and records, anything else refuses with the sender's
   fingerprint and pairing code printed. `--yes` never overrides a
   mismatch. There is no interactive prompt: the engine has no stdin
   primitive, so `--yes` is the prompt answered in advance.
-- The hello fingerprint must match both the pin (sender side) and the
-  device cert presented in the handshake (receiver side).
+- The hello fingerprint is a claim. It must match the pin (sender
+  side) and the device cert proved in the handshake (receiver side).
+  The receiver never accepts or records it on its own.
+- Every extra data session must come from the same device cert as the
+  first session. The receiver closes any other before reading from it,
+  warns once, and continues the transfer. On the sender side every
+  connection uses the same pin.
 
 ## Discovery
 
@@ -60,7 +69,8 @@ unauthenticated, which is exactly what the recorded pin then fixes.
 ## Wire format
 
 One control bidirectional stream per transfer (on the first session);
-chunk data on unidirectional streams, one chunk per stream. Control
+chunk data on unidirectional streams, one chunk per stream, on the
+first session or on extra sessions from the same device. Control
 lines are ASCII, newline-terminated:
 
 ```
@@ -96,8 +106,16 @@ flattening. The receiver refuses a chunk whose
 (hash, file, offset, len) is not in the manifest, verifies BLAKE3 of
 the received bytes against the chunk hash before it counts, and only
 then marks it received. Assembly is ordered `copy_range` appends into
-a sibling temp, whole-file BLAKE3 check against the manifest root,
-mtime restore, rename. File mode is not carried by manifest v2.
+a sibling temp, whole-file BLAKE3 check against the manifest root and
+mtime restore; when every file has passed, the temps are renamed into
+place. File mode is not carried by manifest v2.
+
+Before it sends the first want-list, the receiver checks every name in
+the manifest. It answers `refuse manifest-names` when one is not a plain
+relative path, repeats another, uses a file as a folder, would replace a
+folder, leads through a link inside DST, or is one of its own state files.
+The sender refuses a source with entries it cannot read, and names that
+the line format cannot hold, before it connects.
 
 Engine-primitive limits shape the implementation (see
 `docs/ENGINE-FINDINGS.md` wave 5): no range-read into `Bytes` and no
@@ -158,4 +176,4 @@ checked; its tuning against a real link is not yet measured.
 | QuicSession+Mdns+CDC present | v2 (QUIC, pinned, encrypted by TLS 1.3) |
 | `--tcp` | v1 (TCP helper, no encryption, trusted LAN only) |
 | `tallowx-net.tl` run on an engine without v2 (incl. 1.8.0), no `--tcp` | refused; the error names `--tcp` |
-| v2 handshake failure | error naming `--tcp`; no silent downgrade |
+| v2 handshake or identity failure | error; no silent downgrade |

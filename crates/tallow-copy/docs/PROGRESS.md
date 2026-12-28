@@ -15,7 +15,7 @@ Reviewed 2026-12-26 · [Roadmap](ROADMAP.md) · [Issue register](ISSUE_REGISTER.
 
 - [ci](https://github.com/aamirmanisa/Tallow-Copy/actions/runs/51997197676) — 7 passed, zero skipped jobs
 
-All seven jobs passed. The source build fed the native and interpreter tests. Windows, macOS and Linux smoke jobs exercised published 1.8.0 binaries separately. The Arch recipe passed. [TCP streaming tests](https://github.com/aamirmanisa/Tallow-Copy/actions/runs/51970578922) cover interrupted pack reception. They do not establish safe unpacking, safe move deletion or two-device QUIC behavior.
+All seven jobs passed. The source build fed the native and interpreter tests. Windows, macOS and Linux smoke jobs exercised published 1.8.0 binaries separately. The Arch recipe job passed too, but it ran its own copy of the steps and did not load the PKGBUILD, which had a syntax error at that commit. Do not count it as a check of the recipe. [TCP streaming tests](https://github.com/aamirmanisa/Tallow-Copy/actions/runs/51970578922) cover interrupted pack reception. They do not establish safe unpacking, safe move deletion or two-device QUIC behavior.
 
 ## Phase 00 rerun · 2026-12-26
 

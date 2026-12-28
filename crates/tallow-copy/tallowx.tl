@@ -28,7 +28,10 @@
 //   * a move never skips on the size+mtime guess — it hash-proves first,
 //     because the source tree is deleted afterwards
 //   * mirror pruning never descends through a symlinked directory, so it
-//     cannot delete outside the destination
+//     cannot delete outside the destination; a move deletes nothing behind one
+//   * an entry that cannot be copied (dangling link, unreadable name, device)
+//     fails the run, which also blocks pruning and keeps a move's folders
+//   * folders are removed with rmdir, which refuses one that is not empty
 //   * a subtree cut by the depth cap fails the run, which also blocks
 //     move-deletion and pruning (both key off `failed == 0`)
 //   * unknown flags, extra positionals, and flags that do not apply to the
@@ -346,9 +349,36 @@ struct Walk {
     // quietly omitted everything below depth 32 and exited 0 would be a
     // partial copy claiming to be complete.
     cut: i64,
+    // Entries that cannot be copied: dangling links, names list_dir cannot
+    // represent, devices and pipes. Only counted when reading a source.
+    unread: i64,
+    // Folders reached through a symlink (follow_links only).
+    dir_links: []String,
 }
 
 const MAX_DEPTH: i64 = 32
+
+/// True when `path` itself is a symlink. The exists check comes first because
+/// filter.file_info stops the program on a path that does not resolve.
+fn is_symlink(path: String) -> bool {
+    if !fs.exists(path) {
+        return false
+    }
+    // Read the one field directly: the native plane cannot return the record.
+    let link = filter.file_info(path).is_symlink
+    link
+}
+
+/// Is `rel` below one of the linked folders in `links`?
+fn behind_link(rel: String, links: []String) -> bool {
+    var hit = false
+    for l in links {
+        if rel.starts_with(l + "/") {
+            hit = true
+        }
+    }
+    hit
+}
 
 /// Walk `root`, returning paths relative to it.
 ///
@@ -360,21 +390,26 @@ const MAX_DEPTH: i64 = 32
 fn walk(root: String, rel: String, files: []String, dirs: []String, depth: i64, follow_links: bool) -> Result<Walk> {
     if depth > MAX_DEPTH {
         print("warn  depth cap reached, subtree not walked: " + root + "/" + rel)
-        return Walk { files: files, dirs: dirs, cut: 1 }
+        return Walk { files: files, dirs: dirs, cut: 1, unread: 0, dir_links: [] }
     }
     let dir = if rel == "" { root } else { root + "/" + rel }
     let entries = fs.list_dir(dir)?
     var f = files
     var d = dirs
     var cut: i64 = 0
+    var unread: i64 = 0
+    var links: []String = []
     for e in entries {
         let child = if rel == "" { e } else { rel + "/" + e }
         let full = root + "/" + child
         if !fs.exists(full) {
-            // Dangling symlink. On the source side there is nothing to copy;
-            // on the prune side the link itself is the extra.
+            // Dangling symlink, or a name that is not valid UTF-8: list_dir
+            // returns those altered, so the path does not resolve. On the
+            // source side neither can be copied; on the prune side the link
+            // itself is the extra.
             if follow_links {
-                print("warn  dangling symlink, skipped: " + full)
+                print("warn  dangling symlink or unreadable name, skipped: " + full)
+                unread = unread + 1
             } else {
                 f = f.push(child)
             }
@@ -391,16 +426,28 @@ fn walk(root: String, rel: String, files: []String, dirs: []String, depth: i64, 
             }
             if info.is_dir && !is_link {
                 d = d.push(child)
+                if follow_links {
+                    if is_symlink(full) {
+                        links = links.push(child)
+                    }
+                }
                 let sub: Walk = walk(root, child, f, d, depth + 1, follow_links)?
                 f = sub.files
                 d = sub.dirs
                 cut = cut + sub.cut
+                unread = unread + sub.unread
+                for l in sub.dir_links {
+                    links = links.push(l)
+                }
+            } else if follow_links && !info.is_dir && !info.is_file {
+                print("warn  not a regular file, skipped: " + full)
+                unread = unread + 1
             } else {
                 f = f.push(child)
             }
         }
     }
-    Walk { files: f, dirs: d, cut: cut }
+    Walk { files: f, dirs: d, cut: cut, unread: unread, dir_links: links }
 }
 
 /// A resolved job: base root plus relative file and directory paths.
@@ -409,19 +456,21 @@ struct Plan {
     files: []String,
     dirs: []String,
     cut: i64,
+    unread: i64,
+    dir_links: []String,
     single: bool,
 }
 
 fn enumerate(src: String) -> Result<Plan> {
     let info = fs.stat(src)?
     if info.is_file {
-        return Plan { root: dirname(src), files: [basename(src)], dirs: [], cut: 0, single: true }
+        return Plan { root: dirname(src), files: [basename(src)], dirs: [], cut: 0, unread: 0, dir_links: [], single: true }
     }
     if !info.is_dir {
         bail "not a regular file or directory: " + src
     }
     let walked: Walk = walk(src, "", [], [], 0, true)?
-    Plan { root: src, files: walked.files, dirs: walked.dirs, cut: walked.cut, single: false }
+    Plan { root: src, files: walked.files, dirs: walked.dirs, cut: walked.cut, unread: walked.unread, dir_links: walked.dir_links, single: false }
 }
 
 // ── mirror mode ─────────────────────────────────────────────────────────
@@ -501,27 +550,69 @@ fn mirror_guards(opts: Options, plan: Plan) -> Result<()> {
     Ok(())
 }
 
+/// The names as a folder that ignores case tells them apart.
+fn lowered(names: []String) -> []String {
+    var out: []String = []
+    for name in names {
+        out = out.push(name.to_lowercase())
+    }
+    out
+}
+
 struct PrunePlan {
     prune_files: []String,
     prune_dirs: []String,
 }
 
-/// What the destination has and the source does not (relative paths).
-fn prune_plan(src_files: []String, src_dirs: []String, dst: String, patterns: []String) -> Result<PrunePlan> {
+/// What the destination has and the source does not (relative paths). Where the
+/// destination ignores case, a copied file may still carry its old spelling.
+fn prune_plan(src_files: []String, src_dirs: []String, dst: String, patterns: []String, folds: bool) -> Result<PrunePlan> {
     let walked: Walk = walk(dst, "", [], [], 0, false)?
+    let known_files = if folds { lowered(src_files) } else { src_files }
+    let known_dirs = if folds { lowered(src_dirs) } else { src_dirs }
     var files: []String = []
     for f in walked.files {
-        if !excluded(f, patterns) && !contains_path(src_files, f) {
+        let key = if folds { f.to_lowercase() } else { f }
+        if !excluded(f, patterns) && !contains_path(known_files, key) {
             files = files.push(f)
         }
     }
     var dirs: []String = []
     for d in walked.dirs {
-        if !excluded(d, patterns) && !contains_path(src_dirs, d) {
+        let key = if folds { d.to_lowercase() } else { d }
+        if !excluded(d, patterns) && !contains_path(known_dirs, key) {
             dirs = dirs.push(d)
         }
     }
     PrunePlan { prune_files: files, prune_dirs: dirs }
+}
+
+/// One rmdir call for list[hi] down to list[lo].
+fn rmdir_batch(list: []String, hi: i64, lo: i64) {
+    var argv: []String = ["--"]
+    var i = hi
+    while i >= lo {
+        let dir = list[i]
+        argv = argv.push(dir)
+        i = i - 1
+    }
+    let done = process.exec("rmdir", argv)
+}
+
+/// Remove the folders in `list` (parents before children) that are empty.
+/// Whether one is empty is decided inside rmdir: list_dir drops entries it
+/// fails to read, a file can arrive after the look, and fs.delete would take
+/// either along. What rmdir refuses stays, and the caller looks at what is left.
+fn remove_empty_dirs(list: []String) {
+    var hi = list.len() - 1
+    while hi >= 0 {
+        var lo = hi - 31
+        if lo < 0 {
+            lo = 0
+        }
+        rmdir_batch(list, hi, lo)
+        hi = lo - 1
+    }
 }
 
 /// Remove the extras. Files first, then directories — a directory is only
@@ -553,7 +644,8 @@ fn apply_prune(dst: String, plan: PrunePlan, dry: bool) -> Result<i64> {
                     if dry {
                         print("prune   " + full)
                     } else {
-                        fs.delete(full)
+                        let one: []String = [full]
+                        remove_empty_dirs(one)
                         if fs.exists(full) {
                             bail "prune failed: " + full
                         }
@@ -836,10 +928,10 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
                 if match_at[k] >= 0 {
                     let at = match_at[k]
                     let from_off = dc.offsets[at]
-                    fs.copy_range(dst, part, from_off, chunk_size)
+                    fs.copy_range(dst, part, from_off, chunk_size)?
                 } else {
                     let from_off = sc.offsets[k]
-                    fs.copy_range(src, part, from_off, chunk_size)
+                    fs.copy_range(src, part, from_off, chunk_size)?
                 }
                 k = k + 1
             }
@@ -904,9 +996,9 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
                     }
                 }
                 if from_dst {
-                    fs.copy_range(dst, part, c.offset, c.size)
+                    fs.copy_range(dst, part, c.offset, c.size)?
                 } else {
-                    fs.copy_range(src, part, c.offset, c.size)
+                    fs.copy_range(src, part, c.offset, c.size)?
                 }
                 j = j + 1
             }
@@ -936,7 +1028,7 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
             }
             // copy_range carries the source's mtime, so a resumed file is
             // indistinguishable from a whole-file copy on the next run.
-            fs.copy_range(src, part, in_part, src_size - in_part)
+            fs.copy_range(src, part, in_part, src_size - in_part)?
             if opts.chmod_ok {
                 fs.chmod(part, src_mode)?
             }
@@ -959,6 +1051,14 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
 /// it, both names were the same file, so it is put back. False means the source
 /// is still there.
 fn remove_source(from: String, to: String, json: bool) -> Result<bool> {
+    // Only a skipped file can still have a link here. A link is not a copy: it
+    // may lead to another file of the source, which goes next.
+    if is_symlink(to) {
+        if !json {
+            print("FAIL  source kept, the destination is a link: " + to)
+        }
+        return Ok(false)
+    }
     let aside = free_part(from)
     fs.rename(from, aside)?
     if !fs.exists(to) {
@@ -978,6 +1078,70 @@ fn remove_source(from: String, to: String, json: bool) -> Result<bool> {
         return Ok(false)
     }
     Ok(true)
+}
+
+/// Put a marker file in `place` and look for it in the source's folders.
+fn leads_into_source(place: String, src: String, dirs: []String) -> Result<bool> {
+    let marker = free_part(place + "/overlap")
+    fs.write_file(marker, "")?
+    let name = basename(marker)
+    var inside = false
+    if fs.exists(src + "/" + name) {
+        inside = true
+    }
+    for d in dirs {
+        if fs.exists(src + "/" + d + "/" + name) {
+            inside = true
+        }
+    }
+    fs.delete(marker)
+    Ok(inside)
+}
+
+/// Does a folder in `dst` that this run writes to lead into the source through
+/// a link? A copy written there would replace another file of the source.
+fn linked_into_source(src: String, dirs: []String, dst: String) -> Result<String> {
+    var links: []String = []
+    for d in dirs {
+        let place = dst + "/" + d
+        if fs.is_dir(place) {
+            let linked = is_symlink(place)
+            if linked {
+                links = links.push(d)
+            }
+            if linked || behind_link(d, links) {
+                if leads_into_source(place, src, dirs)? {
+                    return Ok(place)
+                }
+            }
+        }
+    }
+    Ok("")
+}
+
+/// Does the folder `dir` treat names that differ only in case as one name?
+fn ignores_case(dir: String) -> Result<bool> {
+    let marker = free_part(dir + "/case")
+    fs.write_file(marker, "")?
+    let other = dir + "/" + basename(marker).to_uppercase()
+    let hit = fs.exists(other)
+    fs.delete(marker)
+    Ok(hit)
+}
+
+/// Does names[at] already appear before position `at`?
+fn repeated(names: []String, at: i64) -> bool {
+    let want = names[at]
+    var hit = false
+    var i = 0
+    while i < at {
+        let known = names[i]
+        if known == want {
+            hit = true
+        }
+        i = i + 1
+    }
+    hit
 }
 
 /// Why these folders cannot be used together, or "" when they can. Refused
@@ -1020,51 +1184,72 @@ fn overlap_reason(src: String, dirs: []String, dst: String) -> Result<String> {
     if inside {
         reason = "destination is inside the source: " + dst
     }
+    if reason == "" {
+        let way_in = linked_into_source(src, dirs, dst)?
+        if way_in != "" {
+            reason = "a link in the destination leads into the source: " + way_in
+        }
+    }
     Ok(reason)
+}
+
+/// The order a move takes its files in: first what lies behind linked folders,
+/// then links to files, then the rest, so that no link dangles before its turn.
+fn move_order(plan: Plan) -> []String {
+    var order: []String = []
+    var file_links: []String = []
+    var rest: []String = []
+    for rel in plan.files {
+        if behind_link(rel, plan.dir_links) {
+            order = order.push(rel)
+        } else if is_symlink(plan.root + "/" + rel) {
+            file_links = file_links.push(rel)
+        } else {
+            rest = rest.push(rel)
+        }
+    }
+    for rel in file_links {
+        order = order.push(rel)
+    }
+    for rel in rest {
+        order = order.push(rel)
+    }
+    order
 }
 
 /// Remove the folders a move emptied, deepest first. Anything still holding
 /// something is left alone, so nothing that was not copied can be deleted.
-fn remove_emptied_dirs(src: String, dirs: []String) -> Result<bool> {
-    // The walk follows links to folders, so a link listed here can point at a
-    // folder removed below. It then dangles and goes too.
-    var links: []String = []
+fn remove_emptied_dirs(src: String, dirs: []String, dir_links: []String, json: bool) -> Result<bool> {
+    let root = trim_dir(src)
+    var own: []String = [root]
     for d in dirs {
-        let is_link = filter.file_info(src + "/" + d).is_symlink
-        if is_link {
-            links = links.push(src + "/" + d)
+        if !behind_link(d, dir_links) {
+            own = own.push(root + "/" + d)
         }
     }
-    var pass = 0
-    var progress = true
-    while progress && pass < 64 {
-        progress = false
-        var i = dirs.len()
-        while i > 0 {
-            i = i - 1
-            let full = src + "/" + dirs[i]
-            if fs.is_dir(full) {
-                let left = fs.list_dir(full)?
-                if left.len() == 0 {
-                    fs.delete(full)
-                    progress = true
-                }
-            }
+    // What a link to a folder leads to was copied and stays. Only the link
+    // itself goes: fs.delete does not follow it.
+    for l in dir_links {
+        let link = root + "/" + l
+        if !behind_link(l, dir_links) && is_symlink(link) {
+            fs.delete(link)
         }
-        if progress {
-            for link in links {
-                if !fs.exists(link) {
-                    fs.delete(link)
-                }
-            }
-        }
-        pass = pass + 1
     }
-    let left = fs.list_dir(src)?
-    if left.len() == 0 {
-        fs.delete(src)
+    remove_empty_dirs(own)
+    if !fs.exists(root) {
+        return Ok(true)
     }
-    Ok(!fs.exists(src))
+    let left = fs.list_dir(root)?
+    if left.len() > 0 {
+        return Ok(false)
+    }
+    if is_symlink(root) {
+        fs.delete(root)
+    } else if !json {
+        // Empty, but in use: a mount point, for instance.
+        print("keep  source folder is empty but could not be removed: " + root)
+    }
+    Ok(true)
 }
 
 /// Is the destination already this file?
@@ -1136,16 +1321,19 @@ fn make_link(from: String, first_dst: String, to: String, single: bool, verify: 
 }
 
 /// One file through the pipeline: skip, plan, or copy (+ verify, + move's
-/// source removal). Mutates and returns the running stats.
-fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool, stats: Stats) -> Result<Stats> {
+/// source removal unless `keep_source`). Mutates and returns the running stats.
+fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool, keep_source: bool, stats: Stats) -> Result<Stats> {
     var s: Stats = stats
     if !fs.exists(from) {
-        s.skipped = s.skipped + 1
+        // The walk saw it, so it went away since, and it may not come alone:
+        // a dropped mount makes every file look like this.
+        s.failed = s.failed + 1
         if !opts.json {
-            print("skip  dangling or vanished: " + from)
+            print("FAIL  source vanished: " + from)
         }
         return Ok(s)
     }
+    let release = opts.command == "move" && !keep_source
     // One stat of the source feeds the skip check, the copy, and the stats;
     // this used to be three stats plus exists/is_file probes per file.
     // fs.stat returns a bare struct and fails loudly, so a vanished source
@@ -1172,7 +1360,7 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             s.link_inodes = s.link_inodes.push(info_inode)
             s.link_dsts = s.link_dsts.push(to)
         }
-        if opts.command == "move" && !remove_source(from, to, opts.json)? {
+        if release && !remove_source(from, to, opts.json)? {
             s.failed = s.failed + 1
         }
         return Ok(s)
@@ -1223,7 +1411,7 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             if !opts.json {
                 print("link  " + from + " -> " + to)
             }
-            if opts.command == "move" && !remove_source(from, to, opts.json)? {
+            if release && !remove_source(from, to, opts.json)? {
                 s.failed = s.failed + 1
             }
             return Ok(s)
@@ -1252,7 +1440,7 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             if !opts.json {
                 print("copy  " + from + " -> " + to)
             }
-            if opts.command == "move" && !remove_source(from, to, opts.json)? {
+            if release && !remove_source(from, to, opts.json)? {
                 s.failed = s.failed + 1
             }
         }
@@ -1312,8 +1500,17 @@ fn run(opts: Options) -> Result<Stats> {
             print("FAIL  " + plan.cut.to_string() + " subtree(s) beyond the depth cap were not walked")
         }
     }
+    // The same goes for entries that cannot be read. Above all, --delete must
+    // not remove their last copy because a link or a mount is broken today.
+    if plan.unread > 0 {
+        stats.failed = stats.failed + plan.unread
+        if !opts.json {
+            print("FAIL  " + plan.unread.to_string() + " source entries were not copied (see the warnings above)")
+        }
+    }
     let t0 = time.monotonic()
 
+    var folds = false
     if !dry && !plan.single {
         // Even an empty source tree creates the destination.
         let overlap = overlap_reason(opts.src, plan.dirs, dst)?
@@ -1324,22 +1521,44 @@ fn run(opts: Options) -> Result<Stats> {
         for d in plan.dirs {
             mkdir_p(dst + "/" + d)?
         }
+        if ignores_case(dst)? {
+            folds = true
+        }
     }
-    for rel in plan.files {
+    let order = if opts.command == "move" && !plan.single { move_order(plan) } else { plan.files }
+    let keys = if folds { lowered(order) } else { order }
+    var at = 0
+    for rel in order {
         let from = if plan.single { opts.src } else { plan.root + "/" + rel }
         let to = if plan.single { dst } else { dst + "/" + rel }
-        let next: Stats = process_file(from, to, opts, dry, plan.single, stats)?
-        stats = next
+        if folds && fs.exists(to) && repeated(keys, at) {
+            // Two source files, one destination file: writing the second one
+            // would replace the first, which a move has already removed.
+            stats.failed = stats.failed + 1
+            if !opts.json {
+                print("FAIL  " + from + ": the destination does not tell its name from another one: " + to)
+            }
+        } else {
+            let keep_source = behind_link(rel, plan.dir_links)
+            let next: Stats = process_file(from, to, opts, dry, plan.single, keep_source, stats)?
+            stats = next
+        }
+        at = at + 1
     }
 
     // Moving the files leaves the source's folders behind. Only empty ones go:
     // a dangling link, or a file that appeared during the move, was not copied.
-    if opts.command == "move" && !dry && stats.failed == 0 && !plan.single {
-        if !remove_emptied_dirs(opts.src, plan.dirs)? {
-            stats.failed = stats.failed + 1
-            if !opts.json {
-                print("FAIL  source folder kept, it still holds something that was not moved: " + opts.src)
+    if opts.command == "move" && !dry && !plan.single {
+        var emptied = false
+        if stats.failed == 0 {
+            if remove_emptied_dirs(opts.src, plan.dirs, plan.dir_links, opts.json)? {
+                emptied = true
+            } else {
+                stats.failed = stats.failed + 1
             }
+        }
+        if !emptied && !opts.json {
+            print("FAIL  source folder kept, it still holds something that was not moved: " + opts.src)
         }
     }
     // Mirror: remove what the source does not have. A failed copy means the
@@ -1350,7 +1569,7 @@ fn run(opts: Options) -> Result<Stats> {
                 print("prune   skipped: " + stats.failed.to_string() + " copy failure(s) in this run")
             }
         } else {
-            let prune: PrunePlan = prune_plan(plan.files, plan.dirs, dst, opts.excludes)?
+            let prune: PrunePlan = prune_plan(plan.files, plan.dirs, dst, opts.excludes, folds)?
             let n: i64 = apply_prune(dst, prune, dry)?
             stats.deleted = n
         }
@@ -1362,8 +1581,9 @@ fn run(opts: Options) -> Result<Stats> {
 
 fn verify_tree(opts: Options) -> Result<i64> {
     let plan: Plan = enumerate(opts.src)?
-    // Unwalked subtrees are unverified, and unverified is not "matches".
-    var bad = plan.cut
+    // Unwalked subtrees and unread entries are unverified, and unverified is
+    // not "matches".
+    var bad = plan.cut + plan.unread
     for rel in plan.files {
         let from = if plan.single { opts.src } else { plan.root + "/" + rel }
         let to = if plan.single { opts.dst } else { opts.dst + "/" + rel }
@@ -1379,7 +1599,7 @@ fn verify_tree(opts: Options) -> Result<i64> {
     // destination with files the source never had a match.
     if !plan.single && fs.is_dir(opts.dst) {
         let dst_plan: Plan = enumerate(opts.dst)?
-        bad = bad + dst_plan.cut
+        bad = bad + dst_plan.cut + dst_plan.unread
         for rel in dst_plan.files {
             if !contains_path(plan.files, rel) {
                 print("extra    " + opts.dst + "/" + rel)
@@ -1516,7 +1736,7 @@ fn read_manifest(path: String) -> Result<Manifest> {
             var rel = ""
             var i = 4
             while i < parts.len() {
-                if rel != "" {
+                if i > 4 {
                     rel = rel + " "
                 }
                 rel = rel + parts[i]
@@ -1635,6 +1855,8 @@ fn check_manifest(opts: Options) -> Result<i64> {
 // (manifest lines plus a data offset per file), then raw data. Unpack
 // extracts with copy_range and verifies every file's chunk tree root
 // before calling it done; paths that escape the destination are refused.
+// Pack reads its own result back the same way before it reports success,
+// because the pack may be the only copy that is kept.
 // This is the offline leg of the transfer design -- the network leg
 // needs a working socket/QUIC primitive, which the engine does not
 // expose yet (docs/ENGINE-FINDINGS.md wave 4).
@@ -1649,26 +1871,61 @@ fn pack_header_line(header_len: i64) -> String {
 
 fn pack_tree(opts: Options) -> Result<i64> {
     let plan: Plan = enumerate(opts.src)?
-    pack_files(plan, plan.files, opts.dst)
+    if fs.is_dir(opts.dst) {
+        bail "the pack would replace a folder: " + opts.dst
+    }
+    // Built and checked beside the target, so a pack that is already there
+    // survives a failed run.
+    let part = free_part(opts.dst)
+    let built = build_pack(plan, part)
+    match built {
+        Ok(n) -> {
+            fs.rename(part, opts.dst)?
+            Ok(n)
+        }
+        Err(e) -> {
+            if fs.exists(part) {
+                fs.delete(part)
+            }
+            Err(e)
+        }
+    }
 }
 
+fn build_pack(plan: Plan, part: String) -> Result<i64> {
+    let n: i64 = pack_files(plan, plan.files, part)?
+    check_pack(part, plan.files)?
+    Ok(n)
+}
+
+/// Write `rels` into a new pack at `out_path`. Everything asked for goes in, or
+/// the pack fails: one that left something out would still look complete.
 fn pack_files(plan: Plan, rels: []String, out_path: String) -> Result<i64> {
+    if plan.cut + plan.unread > 0 {
+        bail (plan.cut + plan.unread).to_string() + " source entries cannot be packed (see the warnings above)"
+    }
     var header = "chunk-size " + CHUNK_SIZE.to_string() + "\n"
     var offset: i64 = 0
     var n: i64 = 0
+    var packed_sizes: []i64 = []
     for rel in rels {
         let full = plan.root + "/" + rel
-        if fs.exists(full) {
-            let info = fs.stat(full)?
-            let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
-            header = header + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + content_root(full, chunks) + " " + offset.to_string() + " " + rel + "\n"
-            for raw in chunks {
-                let c: ChunkInfo = raw
-                header = header + "chunk " + c.offset.to_string() + " " + c.size.to_string() + " " + c.hash + "\n"
-            }
-            offset = offset + info.size
-            n = n + 1
+        if rel.contains("\n") {
+            bail "a name with a line break cannot be packed: " + full
         }
+        if !fs.is_file(full) {
+            bail "source vanished while packing: " + full
+        }
+        let info = fs.stat(full)?
+        let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
+        header = header + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + content_root(full, chunks) + " " + offset.to_string() + " " + rel + "\n"
+        for raw in chunks {
+            let c: ChunkInfo = raw
+            header = header + "chunk " + c.offset.to_string() + " " + c.size.to_string() + " " + c.hash + "\n"
+        }
+        packed_sizes = packed_sizes.push(info.size)
+        offset = offset + info.size
+        n = n + 1
     }
     // Header length is in the fixed-width first line, so it is known
     // before the header is written and data offsets stay relative.
@@ -1676,33 +1933,113 @@ fn pack_files(plan: Plan, rels: []String, out_path: String) -> Result<i64> {
     // so the length is taken from the written file.
     fs.write_file(out_path, header)?
     let written = fs.stat(out_path)?
-    let first = pack_header_line(written.size)
+    let header_size = written.size
+    let first = pack_header_line(header_size)
     fs.write_file(out_path, first + header)?
+    var i = 0
     for rel in rels {
-        let full = plan.root + "/" + rel
-        if fs.exists(full) {
-            let info = fs.stat(full)?
-            if info.size > 0 {
-                fs.copy_range(full, out_path, 0, info.size)
-            }
+        let size = packed_sizes[i]
+        if size > 0 {
+            fs.copy_range(plan.root + "/" + rel, out_path, 0, size)?
         }
+        i = i + 1
+    }
+    // The native plane does not report a failed write_file, so look.
+    let packed = fs.stat(out_path)?
+    if packed.size != 32 + header_size + offset {
+        bail "the pack is incomplete: " + out_path
     }
     Ok(n)
 }
 
+/// Read a finished pack back and prove that it holds every file of `rels`.
+fn check_pack(path: String, rels: []String) -> Result<()> {
+    let head: PackHead = read_pack_head(path, free_part(path))?
+    let tmp = free_part(path)
+    var i = 0
+    for line in head.pack_header.split("\n") {
+        if line.starts_with("file ") {
+            let fields = line.split(" ")
+            let size = fields[1].to_int()
+            let root = fields[3]
+            let offset = fields[4].to_int()
+            let named = pack_line_rel(line)
+            var known = false
+            if i < rels.len() {
+                let want = rels[i]
+                if named == want {
+                    known = true
+                }
+            }
+            if !known {
+                bail "the pack does not hold the name it was given: " + named
+            }
+            if !unpack_one(path, tmp, head.pack_data + offset, size, root)? {
+                bail "blake3 mismatch in the pack, the source may have changed: " + named
+            }
+            fs.delete(tmp)
+            i = i + 1
+        }
+    }
+    if i != rels.len() {
+        bail "the pack is incomplete: " + path
+    }
+    Ok(())
+}
+
+/// Extract one file's bytes into the new file `part` and say whether they match
+/// the recorded root. A mismatch leaves nothing behind.
+fn unpack_one(pack: String, part: String, start: i64, size: i64, root: String) -> Result<bool> {
+    if size > 0 {
+        fs.copy_range(pack, part, start, size)?
+    } else {
+        fs.write_file(part, "")?
+    }
+    let chunks: []ChunkInfo = Transfer.chunk(part, CHUNK_SIZE)
+    if content_root(part, chunks) != root {
+        fs.delete(part)
+        return Ok(false)
+    }
+    Ok(true)
+}
+
 /// True when a path named by a pack or a peer stays inside the destination:
-/// relative, not empty, and with no ".." component anywhere in it. Both
-/// separators count, because Windows resolves a backslash as one.
+/// relative, with no "." or ".." component and no empty one, so that one file
+/// has one spelling. Both separators count for the dots, because Windows
+/// resolves a backslash as one.
 fn rel_is_contained(rel: String) -> bool {
-    var ok = rel != "" && !rel.starts_with("/")
+    var ok = true
     for by_slash in rel.split("/") {
+        if by_slash == "" {
+            ok = false
+        }
         for part in by_slash.split("\\") {
-            if part == ".." {
+            if part == ".." || part == "." {
                 ok = false
             }
         }
     }
     ok
+}
+
+/// The first folder on the way from `root` to `rel` that is a link, or "" when
+/// there is none. Such a link was made by someone else, so a pack or a peer
+/// must not be able to write through it. `root` itself may be a link.
+fn link_on_the_way(root: String, rel: String) -> String {
+    let parts = rel.split("/")
+    var cur = root
+    var hit = ""
+    var i = 0
+    while i + 1 < parts.len() {
+        cur = cur + "/" + parts[i]
+        if hit == "" {
+            if is_symlink(cur) {
+                hit = cur
+            }
+        }
+        i = i + 1
+    }
+    hit
 }
 
 /// The path of a pack "file" line: everything after the fifth space, since
@@ -1721,43 +2058,83 @@ fn pack_line_rel(line: String) -> String {
     rel
 }
 
-fn unpack_tree(opts: Options) -> Result<i64> {
-    let tmp = opts.dst + ".tallowx-header"
-    if fs.exists(tmp) {
-        fs.delete(tmp)
+struct PackHead {
+    pack_header: String,
+    // Where the first file's data starts.
+    pack_data: i64,
+}
+
+/// Read a pack's header and check every entry before anything is written. A
+/// pack that names one path outside the destination, or that is shorter than
+/// its header says, is refused whole. Files must follow each other and end with
+/// the pack, so a pack can never expand to more than its own size. `tmp` is a
+/// free name for a scratch file.
+fn read_pack_head(path: String, tmp: String) -> Result<PackHead> {
+    let info = fs.stat(path)?
+    if info.size < 32 {
+        bail "not a tallowx pack: " + path
     }
-    fs.copy_range(opts.src, tmp, 0, 32)
+    fs.copy_range(path, tmp, 0, 32)?
     let first = fs.read_file(tmp)
     fs.delete(tmp)
     if !first.starts_with("tallowx-pack 1 ") {
-        bail "not a tallowx pack: " + opts.src
+        bail "not a tallowx pack: " + path
     }
     let header_len = first.slice(15, 31).to_int()
-    fs.copy_range(opts.src, tmp, 32, header_len)
+    if header_len < 0 || header_len > info.size - 32 {
+        bail "pack is truncated: " + path
+    }
+    fs.copy_range(path, tmp, 32, header_len)?
     let header = fs.read_file(tmp)
     fs.delete(tmp)
     let data_start = 32 + header_len
-    // Check every entry before writing anything. A pack that names one path
-    // outside the destination, or that is shorter than its header says, is
-    // refused whole: copy_range aborts the program on a short read.
-    let pack_info = fs.stat(opts.src)?
+    var expected: i64 = 0
     for line in header.split("\n") {
         if line.starts_with("file ") {
+            let fields = line.split(" ")
+            if fields.len() < 6 {
+                bail "the pack header is damaged: " + path
+            }
             let named = pack_line_rel(line)
             if !rel_is_contained(named) {
                 bail "refused path escapes destination: " + named
             }
-            let fields = line.split(" ")
-            let entry_end = data_start + fields[4].to_int() + fields[1].to_int()
-            if entry_end > pack_info.size {
-                bail "pack is truncated: " + opts.src
+            let size = fields[1].to_int()
+            let offset = fields[4].to_int()
+            if size < 0 || offset != expected {
+                bail "the pack header is damaged: " + path
+            }
+            if size > info.size - data_start - expected {
+                bail "pack is truncated: " + path
+            }
+            expected = expected + size
+        }
+    }
+    if data_start + expected != info.size {
+        bail "the pack holds data its header does not name: " + path
+    }
+    Ok(PackHead { pack_header: header, pack_data: data_start })
+}
+
+fn unpack_tree(opts: Options) -> Result<i64> {
+    let dst = trim_dir(opts.dst)
+    let head: PackHead = read_pack_head(opts.src, free_part(dst))?
+    let lines = head.pack_header.split("\n")
+    for line in lines {
+        if line.starts_with("file ") {
+            let blocked = link_on_the_way(dst, pack_line_rel(line))
+            if blocked != "" {
+                bail "refused to write through a link in the destination: " + blocked
             }
         }
     }
-    mkdir_p(opts.dst)?
+    mkdir_p(dst)?
+    let folds = ignores_case(dst)?
+    // Names already handled, as the destination tells them apart.
+    var keys: []String = []
     var n: i64 = 0
     var bad: i64 = 0
-    for line in header.split("\n") {
+    for line in lines {
         if line.starts_with("file ") {
             let parts = line.split(" ")
             let size = parts[1].to_int()
@@ -1765,29 +2142,27 @@ fn unpack_tree(opts: Options) -> Result<i64> {
             let root = parts[3]
             let offset = parts[4].to_int()
             let rel = pack_line_rel(line)
-            let to = opts.dst + "/" + rel
+            let key = if folds { rel.to_lowercase() } else { rel }
+            keys = keys.push(key)
+            let to = dst + "/" + rel
             if fs.is_dir(to) {
                 print("refused to replace a directory with a file: " + rel)
+                bad = bad + 1
+            } else if fs.exists(to) && repeated(keys, keys.len() - 1) {
+                print("refused a second entry for one file: " + rel)
                 bad = bad + 1
             } else {
                 // Unpack beside the target and verify there. Only a file that
                 // matches the pack replaces what is already in place.
                 mkdir_p(dirname(to))?
                 let part = free_part(to)
-                if size > 0 {
-                    fs.copy_range(opts.src, part, data_start + offset, size)
-                } else {
-                    fs.write_file(part, "")?
-                }
-                let chunks: []ChunkInfo = Transfer.chunk(part, CHUNK_SIZE)
-                if content_root(part, chunks) != root {
-                    fs.delete(part)
-                    print("mismatch " + rel)
-                    bad = bad + 1
-                } else {
+                if unpack_one(opts.src, part, head.pack_data + offset, size, root)? {
                     fs.set_mtime(part, mtime)?
                     fs.rename(part, to)?
                     n = n + 1
+                } else {
+                    print("mismatch " + rel)
+                    bad = bad + 1
                 }
             }
         }

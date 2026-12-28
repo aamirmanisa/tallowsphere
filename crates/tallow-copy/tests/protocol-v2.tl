@@ -363,11 +363,30 @@ fn pin_decision(known: String, presented: String, flag_pin: String) -> String {
     "need-pin"
 }
 
+/// Whether an accepted session has a verified peer: the engine reports the
+/// fingerprint of the device cert the peer proved in the TLS handshake, or
+/// "" when it presented none. Only this value identifies a sender; a hello
+/// line is a claim to compare with it.
+fn session_verified(session_fp: String) -> bool {
+    session_fp.len() == 64
+}
+
+/// Extra data sessions belong to the transfer only when they come from the
+/// same verified device as the first session.
+fn same_peer(first_fp: String, session_fp: String) -> bool {
+    session_verified(first_fp) && session_fp == first_fp
+}
+
 /// Receiver consent for an inbound sender: a recorded/flagged pin match
-/// or explicit --yes accepts; anything else refuses. (The engine has no
+/// or explicit --yes accepts; anything else refuses. `presented` is the
+/// session's verified fingerprint, and without one nothing is accepted,
+/// whatever the record or the flags say. (The engine has no
 /// stdin primitive, so there is no interactive prompt to offer; --yes is
 /// the prompt, answered in advance. See docs/PROTOCOL-V2.md.)
 fn consent_decision(known: String, presented: String, flag_pin: String, yes: bool) -> String {
+    if !session_verified(presented) {
+        return "refuse"
+    }
     let pin = pin_decision(known, presented, flag_pin)
     if pin == "ok" || (pin == "record" && flag_pin != "") {
         return pin
@@ -602,6 +621,18 @@ fn main() {
     fails = check("consent: unknown with --yes records", consent_decision("", hash, "", true) == "record", fails)
     fails = check("consent: known sender accepted", consent_decision(hash, hash, "", false) == "ok", fails)
     fails = check("consent: --yes does not override mismatch", consent_decision(hash, "f" + hash.slice(1, 64), "", true) == "refuse", fails)
+
+    // Session identity: only the cert proved in the handshake counts.
+    let other = "f" + hash.slice(1, 64)
+    fails = check("session: verified fingerprint accepted", session_verified(hash), fails)
+    fails = check("session: missing or short fingerprint refused", !session_verified("") && !session_verified("abc"), fails)
+    fails = check("consent: no session identity refuses a recorded peer", consent_decision(hash, "", "", false) == "refuse", fails)
+    fails = check("consent: no session identity refuses with --yes", consent_decision("", "", "", true) == "refuse" && consent_decision(hash, "", "", true) == "refuse", fails)
+    fails = check("consent: no session identity refuses with --pin", consent_decision("", "", hash, false) == "refuse" && consent_decision(hash, "", hash, true) == "refuse", fails)
+    fails = check("consent: --pin match accepted", consent_decision("", hash, hash, false) == "record" && consent_decision(hash, hash, hash, false) == "ok", fails)
+    fails = check("consent: --pin mismatch refuses", consent_decision("", other, hash, true) == "refuse", fails)
+    fails = check("data session: same device accepted", same_peer(hash, hash), fails)
+    fails = check("data session: other or missing device refused", !same_peer(hash, other) && !same_peer(hash, "") && !same_peer("", ""), fails)
 
     // Known-peers file.
     var peers = peers_upsert("", "laptop", hash)
