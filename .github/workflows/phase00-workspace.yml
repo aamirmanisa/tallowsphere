@@ -1,0 +1,45 @@
+name: Phase 00 combined workspace
+on:
+  pull_request:
+    paths: ['.github/workflows/phase00-workspace.yml']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.head_ref == 'verification/phase00-fabebda'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      RUST_TEST_THREADS: '2'
+      RUSTUP_TOOLCHAIN: 1.98.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8f77a05a66d083bcdf62f2b89a97b1830803ca7c
+          persist-credentials: false
+      - name: Prepare disposable hosted runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = 8f77a05a66d083bcdf62f2b89a97b1830803ca7c
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get update -qq
+          sudo apt-get install -y age clang liblzma-dev libbz2-dev cmake
+          rustup toolchain install 1.98.1 --profile minimal
+          rustc -V
+          df -h /
+      - name: Build engine and native runtime
+        run: cargo build --locked --workspace --lib --bins
+      - name: Install pinned browser for browser tests
+        env:
+          TALLOW_ALLOW_DIRECT: '1'
+        run: ./target/debug/tallow browser install
+      - name: Run combined workspace
+        env:
+          TALLOW_ALLOW_DIRECT: '1'
+        run: cargo test --locked --workspace --no-fail-fast
+      - if: always()
+        run: df -h /
