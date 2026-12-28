@@ -3375,8 +3375,9 @@ fn receive_v2(opts: Options) -> Result<i64> {
         time.sleep(10)
         waited_ms = waited_ms + 10
     }
-    QuicSession.close(session.id)
-    QuicSession.close_listener(listener.id)
+    // Nothing is closed here: the program is about to exit, and closing
+    // would only make the threads that still wait on the connection print
+    // an error under a transfer that worked.
     fs.delete(tmp_manifest)
     if fs.exists(resume_path) {
         fs.delete(resume_path)
