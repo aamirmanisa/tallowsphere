@@ -12,7 +12,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/aamirmanisa/tallowsphere/tree/main/crates/tallow-copy"
 license=('MIT')
 depends=('glibc' 'gcc-libs')
-makedepends=('cargo' 'clang' 'cmake' 'xz' 'bzip2')
+makedepends=('cargo' 'clang' 'cmake' 'git' 'xz' 'bzip2')
 # makepkg's -flto=auto goes into CFLAGS and produces C objects that rustc's
 # linker cannot read.
 options=('!lto')
