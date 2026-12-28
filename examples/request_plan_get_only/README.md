@@ -7,7 +7,7 @@ Release-quality request-plan example for local/mock GET-only execution.
 Terminal 1:
 
 ```bash
-python3 examples/fixtures/mock_server.py --port 18080
+cargo forge mock-server --port 18080
 ```
 
 Terminal 2:
@@ -36,7 +36,7 @@ request plan execution report written: /tmp/tallow-examples/get-only/execution_r
 
 ## Fixtures
 
-- `examples/fixtures/mock_server.py` serves local JSON for `/status` and `/api/products`.
+- `cargo forge mock-server` serves local JSON for `/status` and `/api/products`.
 - `target-manifest.v2.json` documents the public-source-style source policy.
 - `request-plan.v1.json` uses external-looking `https://example.invalid/...` URLs that are rewritten to loopback by `--mock-base-url`.
 

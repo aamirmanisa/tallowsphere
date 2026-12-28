@@ -19,6 +19,12 @@ the Forge CLI or its conformance reader.
   FORGE_SCCACHE=1 opts into installed sccache. FORGE_JOBS sets a positive
   worker count. Cargo reuses the same engine target directory across calls.
 - `cargo forge benchmark` runs the existing reliability bench.
+- `cargo forge perf compiler` measures a corpus. `cargo forge perf pin --check` verifies its SHA-256 pin, and `cargo forge perf-gate` compares measurements against targets and baselines.
+- `cargo forge metrics --execution-report PATH --output-json PATH --output-markdown PATH` produces local run metrics without replay or network access.
+- `cargo forge dashboard --execution-report PATH --output-json PATH --output-csv PATH` produces local domain aggregates (historical last-two-label grouping, not a public suffix resolver).
+- `cargo forge replay --execution-report PATH --report-path PATH` plans replay only; **every** `--execute` request is refused with exit 2, whether local or live.
+- `cargo forge bundle --source-dir PATH --output-root PATH --bundle-name NAME` stages and hash-checks copies, rejects symlinks and overlapping paths, and only replaces a recognized bundle with `--force`. Artifact manifests mark unchecked redaction as unknown; packaging does not certify privacy.
+- `cargo forge mock-server --port 18080` runs the deterministic release-example fixture on loopback only; port 0 assigns a free port.
 - `cargo forge audit` runs eight engine gates. Set TALLOW_BIN to an
   executable path or build target/debug/tallow first.
 - `cargo forge conformance` reads TALLOW_LANGUAGE_DIR/conformance/cases.
