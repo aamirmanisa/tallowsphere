@@ -99,6 +99,29 @@ Tallow includes cryptographic software:
 - **Default build (`stealth-http` enabled):** stock builds enable the `stealth-http` Cargo feature, which pulls in `wreq`/`wreq-util` and BoringSSL-backed TLS ClientHello impersonation. Building with `--no-default-features` drops BoringSSL TLS impersonation and falls back to the `ureq`/`rustls` transport path.
 - **`http2-fingerprint` is OFF by default:** the optional `h2` HTTP/2 fingerprinting client (`src/browser/http2_fingerprint.rs`) is not compiled into default builds and is only enabled when explicitly requested via `--features http2-fingerprint`.
 
+## Endpoint & Vault Threat Model
+
+Tallow provides cryptographic, browser, transfer, and parser primitives, but endpoint security
+depends on host boundaries outside the compiler itself:
+
+- **Hostile PDF / HTML / receipt inputs:** Treat every received PDF, receipt, archive, or link as
+  untrusted. Never render untrusted documents inside an ad-capable or JavaScript-enabled WebView
+  that shares vault credentials or sync tokens. Prefer sandboxed, memory-safe native Rust parsers
+  with no shell-outs to Ghostscript or ImageMagick, and strip remote images, tracking pixels,
+  embedded scripts/actions, and EXIF/XMP/producer metadata on ingest and export.
+- **SSD / NVMe / CoW erase limits:** Logical deletion and in-memory zeroization (`zeroize`) reduce
+  exposure in RAM, but **cannot guarantee physical erasure** on flash storage (SSD/NVMe wear
+  leveling and TRIM/garbage collection), copy-on-write filesystems, OS snapshots, or backups. Use
+  full-disk encryption and encrypted vault containers when confidentiality at rest matters.
+- **Clipboard & swap hygiene:** Avoid placing long-lived keys, passphrases, or unredacted vault
+  contents on the shared OS clipboard where other processes can read them. On endpoints handling
+  sensitive material, prefer disabling or encrypting swap/pagefiles and disabling core dumps
+  (`RLIMIT_CORE=0`).
+- **Portability (EU Data Act note):** In line with data-portability principles such as the EU Data
+  Act (applied September 12, 2025), vault and project exports should remain available in documented,
+  open formats without vendor lock-in. Exported artifacts still require explicit user care around
+  plaintext exposure and embedded document metadata.
+
 ## Export Control Notice
 
 Tallow is publicly available open-source software that includes cryptographic functionality. The project makes **no formal ECCN classification, CCATS determination, or legal export-control representation** — users and redistributors are responsible for determining their own compliance obligations under US Export Administration Regulations (EAR) and any other applicable export or import laws before exporting, re-exporting, or importing this software.
