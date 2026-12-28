@@ -153,14 +153,43 @@ fn run(plane: Plane, network: bool, args: Vec<String>) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
-    // Rust ignores SIGPIPE, which turns `tallowx ... | head` into a panic on
-    // the next write. Die quietly on a closed pipe, like other Unix tools.
-    #[cfg(unix)]
+/// Die quietly on a closed pipe, like other Unix tools.
+///
+/// Rust ignores SIGPIPE, which turns `tallowx ... | head` into a panic on the
+/// next write, so this restores the default. That is enough on Linux, where the
+/// signal goes to the thread that wrote. macOS may give it to another thread,
+/// and then the failed write returns first and `print!` panics after all. The
+/// hook ends the process with the same signal instead of a report.
+#[cfg(unix)]
+fn end_quietly_on_closed_pipe() {
     // SAFETY: restoring the default disposition is always valid.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let closed_pipe = panic
+            .payload_as_str()
+            .is_some_and(|text| text.starts_with("failed printing to std") && is_epipe(text));
+        if closed_pipe {
+            // SAFETY: the default action of SIGPIPE ends the process here.
+            unsafe {
+                libc::raise(libc::SIGPIPE);
+            }
+        }
+        report(panic);
+    }));
+}
+
+/// Whether an `io::Error` rendered into `text` is EPIPE.
+#[cfg(unix)]
+fn is_epipe(text: &str) -> bool {
+    text.ends_with(&format!("(os error {})", libc::EPIPE))
+}
+
+fn main() -> ExitCode {
+    #[cfg(unix)]
+    end_quietly_on_closed_pipe();
 
     let requested = std::env::var("TALLOWX_PLANE").ok();
     let args = match utf8_args(std::env::args_os().skip(1)) {
@@ -204,6 +233,19 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_closed_pipe_ends_quietly() {
+        let text = |code| {
+            format!(
+                "failed printing to stdout: {}",
+                std::io::Error::from_raw_os_error(code)
+            )
+        };
+        assert!(is_epipe(&text(libc::EPIPE)));
+        assert!(!is_epipe(&text(libc::ENOSPC)));
+    }
 
     #[test]
     fn network_commands_always_run_on_the_interpreter() {
