@@ -455,7 +455,7 @@ fn extract_codes(text: &str) -> Vec<String> {
     out
 }
 
-/// 93 stdlib modules and 1,235 declarations, spec §6.
+/// 94 stdlib modules and 1,251 declarations, spec §6.
 ///
 /// Two checks: the counts the spec publishes, and that every module the counts
 /// are made of is actually routed by the runtime dispatcher. A module that is
@@ -497,7 +497,8 @@ fn stdlib_counts_and_routing() {
     // surface). It is not a rename of src/stdlib/mesh.rs — that module documents
     // the simulated topology plane and has no manifest of its own.
     // 93: synced with Tallow-Language spec/generated.json (93 modules, 1226 fns).
-    assert_eq!(modules.len(), 93, "stdlib module files: {modules:?}");
+    // 94: stdlib/io.tl is new (standard input, #102).
+    assert_eq!(modules.len(), 94, "stdlib module files: {modules:?}");
     // 1124, not 1118: timeseries.tl declared six `method … on TimeSeries` lines,
     // a form this counter never saw; they are now an impl block, which the
     // counter reads. The surface did not grow — the old figure under-counted.
@@ -535,7 +536,8 @@ fn stdlib_counts_and_routing() {
     // Stun.discover gained args, not a new name.
     // 1249: measured on phase/00-baseline after merging feat/quic-session,
     // feat/mdns-stun, feat/hash-range, and feat/fs-inode-link.
-    assert_eq!(fns, 1249, "stdlib function declarations");
+    // 1251: + io.read_stdin_lines and io.read_stdin.
+    assert_eq!(fns, 1251, "stdlib function declarations");
 
     // Routing: every module answers the dispatcher. A bogus function name is
     // used so nothing executes — `None` for the unknown name and `Some` are both
