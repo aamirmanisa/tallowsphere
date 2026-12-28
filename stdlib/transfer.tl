@@ -792,8 +792,10 @@ struct QuicSessionStats {
 native fn QuicSession.connect(addr: String, pin: String = "", congestion: String = "bbr") -> QuicSession
 
 /// Listen for sessions. With `client_pin`, only that device
-/// fingerprint may connect (mutual pinning); without it a client
-/// cert is still requested so peer_fingerprint is known.
+/// fingerprint may connect (mutual pinning). Without it a client
+/// cert is requested but optional: an accepted session has an
+/// empty peer_fingerprint when the peer presented none, so check
+/// that field before you trust the session.
 // native: quinn server endpoint held in the session registry
 native fn QuicSession.listen(addr: String = "0.0.0.0:6881", client_pin: String = "", congestion: String = "bbr") -> QuicListener
 

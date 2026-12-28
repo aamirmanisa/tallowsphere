@@ -4331,102 +4331,347 @@ fn build_twd_archive(
     archive
 }
 
-/// Parse a TWD archive, creating directories and writing files under `root`.
-/// Returns (dir_name, file_count, dir_count, total_bytes_written).
-fn unpack_twd_archive(
-    archive: &[u8],
-    output_dir: &str,
-) -> Result<(String, usize, usize, u64), String> {
+// ── Limits for TWD archives ──
+//
+// An archive is held in memory by both sides, so these bound memory as well as
+// what one archive may create. The packer applies the size limits too: it does
+// not produce an archive that the unpacker would refuse for its size.
+
+/// Largest archive, before or after compression.
+const TWD_MAX_ARCHIVE: u64 = 4 * 1024 * 1024 * 1024;
+/// Largest expansion of a compressed archive, once past the allowance.
+const TWD_MAX_RATIO: u64 = 1000;
+/// Size any compressed archive may expand to, whatever its ratio.
+const TWD_RATIO_ALLOWANCE: u64 = 256 * 1024 * 1024;
+/// Most directories, and most files, in one archive.
+const TWD_MAX_ENTRIES: usize = 1_000_000;
+/// Longest relative path in bytes.
+const TWD_MAX_PATH: usize = 4096;
+
+/// How many bytes `encoded_len` compressed bytes may expand to.
+fn twd_decode_limit(encoded_len: usize) -> u64 {
+    (encoded_len as u64)
+        .saturating_mul(TWD_MAX_RATIO)
+        .clamp(TWD_RATIO_ALLOWANCE, TWD_MAX_ARCHIVE)
+}
+
+/// Read `reader` to its end, or fail as soon as it yields more than `limit`.
+fn read_at_most(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("decompress: {e}"))?;
+    if out.len() as u64 > limit {
+        return Err(format!("archive expands past the limit of {limit} bytes"));
+    }
+    Ok(out)
+}
+
+/// Undo [`encode_twd`], bounded by [`twd_decode_limit`].
+fn decode_twd(data: &[u8]) -> Result<Vec<u8>, String> {
+    let decoder = zstd::Decoder::new(data).map_err(|e| format!("decompress: {e}"))?;
+    read_at_most(decoder, twd_decode_limit(data.len()))
+}
+
+/// Compress `archive` when asked to. An archive that shrinks so far that
+/// [`decode_twd`] would refuse it is kept as it is. The flag says which.
+fn encode_twd(archive: Vec<u8>, compress: bool) -> Result<(Vec<u8>, bool), String> {
+    if archive.len() as u64 > TWD_MAX_ARCHIVE {
+        return Err(format!(
+            "directory too large: {} bytes, the limit is {TWD_MAX_ARCHIVE}",
+            archive.len()
+        ));
+    }
+    if !compress {
+        return Ok((archive, false));
+    }
+    let encoded = zstd::encode_all(std::io::Cursor::new(&archive), 3)
+        .map_err(|e| format!("compress: {e}"))?;
+    if archive.len() as u64 > twd_decode_limit(encoded.len()) {
+        return Ok((archive, false));
+    }
+    Ok((encoded, true))
+}
+
+/// Check one path component. Nothing is rewritten: a changed name could meet
+/// another entry. Windows gives some names a second meaning (drive letters,
+/// streams, trailing dots), so there only a name that
+/// [`sanitize_wire_filename`] would leave alone is accepted.
+fn check_twd_component(part: &str) -> Result<(), String> {
+    let plain = !part.is_empty()
+        && part != "."
+        && part != ".."
+        && part.len() <= 255
+        && !part.contains(['/', '\\'])
+        && !part.chars().any(char::is_control);
+    if plain && (!cfg!(windows) || sanitize_wire_filename(part).as_deref() == Ok(part)) {
+        Ok(())
+    } else {
+        Err(format!("invalid archive: unusable name {part:?}"))
+    }
+}
+
+/// Check a relative path from an archive: plain components joined by `/`.
+fn check_twd_path(path: &str) -> Result<(), String> {
+    if path.len() > TWD_MAX_PATH {
+        return Err("invalid archive: path too long".to_string());
+    }
+    path.split('/').try_for_each(check_twd_component)
+}
+
+/// Bounds-checked reader over the archive bytes.
+struct TwdCursor<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> TwdCursor<'a> {
+    fn take(&mut self, len: u64, what: &str) -> Result<&'a [u8], String> {
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|len| *len <= self.rest.len())
+            .ok_or_else(|| format!("truncated archive: missing {what}"))?;
+        let (head, tail) = self.rest.split_at(len);
+        self.rest = tail;
+        Ok(head)
+    }
+
+    /// Little-endian unsigned integer of `width` bytes (at most 8).
+    fn number(&mut self, width: u64, what: &str) -> Result<u64, String> {
+        let bytes = self.take(width, what)?;
+        Ok(bytes.iter().rev().fold(0, |n, b| (n << 8) | u64::from(*b)))
+    }
+
+    fn string(&mut self, what: &str) -> Result<&'a str, String> {
+        let len = self.number(2, what)?;
+        std::str::from_utf8(self.take(len, what)?)
+            .map_err(|_| format!("invalid archive: {what} is not UTF-8"))
+    }
+
+    /// An entry count. Each entry takes at least `min_size` bytes, so a count
+    /// that cannot fit in what is left is refused before any loop runs.
+    fn count(&mut self, min_size: usize, what: &str) -> Result<usize, String> {
+        let n = usize::try_from(self.number(4, what)?).unwrap_or(usize::MAX);
+        if n > TWD_MAX_ENTRIES || n > self.rest.len() / min_size {
+            return Err(format!("invalid archive: {what} is {n}"));
+        }
+        Ok(n)
+    }
+}
+
+/// A completely parsed and checked TWD archive. File data borrows from it.
+struct TwdIndex<'a> {
+    dir_name: &'a str,
+    dirs: Vec<&'a str>,
+    files: Vec<(&'a str, &'a [u8])>,
+}
+
+/// Parse a whole archive without touching the filesystem.
+///
+/// Every length is checked against the bytes that are there, every name is a
+/// plain relative path, no path is listed twice, no file is also a folder, and
+/// nothing follows the last file.
+fn parse_twd_archive(archive: &[u8]) -> Result<TwdIndex<'_>, String> {
+    use std::collections::HashSet;
+
     if archive.len() < 5 || &archive[..4] != b"TWD1" {
         return Err("invalid directory archive (not TWD format)".to_string());
     }
-    let _version = archive[4];
-    let mut pos = 5;
-
-    // Read dir_name
-    if pos + 2 > archive.len() {
-        return Err("truncated archive: missing dir_name length".into());
+    if archive[4] != 1 {
+        return Err(format!("unsupported archive version {}", archive[4]));
     }
-    let name_len = u16::from_le_bytes([archive[pos], archive[pos + 1]]) as usize;
-    pos += 2;
-    if pos + name_len > archive.len() {
-        return Err("truncated archive: missing dir_name".into());
-    }
-    let dir_name = String::from_utf8_lossy(&archive[pos..pos + name_len]).to_string();
-    pos += name_len;
+    let mut cur = TwdCursor { rest: &archive[5..] };
 
-    let root = std::path::Path::new(output_dir).join(&dir_name);
-    std::fs::create_dir_all(&root).map_err(|e| format!("mkdir root: {e}"))?;
-
-    // Read directories
-    if pos + 4 > archive.len() {
-        return Err("truncated archive: missing dir_count".into());
+    let dir_name = cur.string("dir_name")?;
+    check_twd_component(dir_name)?;
+    if dir_name.to_ascii_lowercase().starts_with(TWD_STAGE_PREFIX) {
+        return Err(format!("invalid archive: reserved name {dir_name:?}"));
     }
-    let dir_count = u32::from_le_bytes(
-        archive[pos..pos + 4].try_into().unwrap(),
-    ) as usize;
-    pos += 4;
+
+    let dir_count = cur.count(2, "dir_count")?;
+    let mut dirs = Vec::with_capacity(dir_count);
     for _ in 0..dir_count {
-        if pos + 2 > archive.len() {
-            return Err("truncated archive: missing dir path length".into());
-        }
-        let plen = u16::from_le_bytes([archive[pos], archive[pos + 1]]) as usize;
-        pos += 2;
-        if pos + plen > archive.len() {
-            return Err("truncated archive: missing dir path".into());
-        }
-        let rel_path = String::from_utf8_lossy(&archive[pos..pos + plen]).to_string();
-        pos += plen;
-        let full = root.join(&rel_path);
-        std::fs::create_dir_all(&full)
-            .map_err(|e| format!("mkdir '{}': {e}", full.display()))?;
+        let path = cur.string("dir path")?;
+        check_twd_path(path)?;
+        dirs.push(path);
     }
 
-    // Read files
-    if pos + 4 > archive.len() {
-        return Err("truncated archive: missing file_count".into());
-    }
-    let file_count = u32::from_le_bytes(
-        archive[pos..pos + 4].try_into().unwrap(),
-    ) as usize;
-    pos += 4;
-    let mut total_bytes = 0u64;
+    let file_count = cur.count(10, "file_count")?;
+    let mut files = Vec::with_capacity(file_count);
     for _ in 0..file_count {
-        if pos + 2 > archive.len() {
-            return Err("truncated archive: missing file path length".into());
-        }
-        let plen = u16::from_le_bytes([archive[pos], archive[pos + 1]]) as usize;
-        pos += 2;
-        if pos + plen > archive.len() {
-            return Err("truncated archive: missing file path".into());
-        }
-        let rel_path = String::from_utf8_lossy(&archive[pos..pos + plen]).to_string();
-        pos += plen;
-        if pos + 8 > archive.len() {
-            return Err("truncated archive: missing file size".into());
-        }
-        let size =
-            u64::from_le_bytes(archive[pos..pos + 8].try_into().unwrap()) as usize;
-        pos += 8;
-        if pos + size > archive.len() {
-            return Err("truncated archive: missing file data".into());
-        }
-        let file_data = &archive[pos..pos + size];
-        pos += size;
-
-        let full = root.join(&rel_path);
-        if let Some(parent) = full.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Atomic write: temp file then rename
-        let tmp = format!("{}.tallow-tmp", full.display());
-        std::fs::write(&tmp, file_data)
-            .map_err(|e| format!("write '{}': {e}", full.display()))?;
-        std::fs::rename(&tmp, &full).map_err(|e| format!("rename: {e}"))?;
-        total_bytes += size as u64;
+        let path = cur.string("file path")?;
+        check_twd_path(path)?;
+        let size = cur.number(8, "file size")?;
+        files.push((path, cur.take(size, "file data")?));
+    }
+    if !cur.rest.is_empty() {
+        return Err("invalid archive: extra data after the last file".to_string());
     }
 
-    Ok((dir_name, file_count, dir_count, total_bytes))
+    // Listed paths must be unique, and no listed file may be a folder, either
+    // listed or implied as the parent of another entry.
+    let mut listed = HashSet::new();
+    let mut folders: HashSet<&str> = HashSet::new();
+    for path in dirs.iter().copied().chain(files.iter().map(|(path, _)| *path)) {
+        if !listed.insert(path) {
+            return Err(format!("invalid archive: {path:?} is listed twice"));
+        }
+        let mut child = path;
+        while let Some((parent, _)) = child.rsplit_once('/') {
+            if !folders.insert(parent) {
+                break; // its own parents are in already
+            }
+            // Implied folders count as well: a few long paths name many.
+            if folders.len() > TWD_MAX_ENTRIES {
+                return Err(format!("invalid archive: more than {TWD_MAX_ENTRIES} folders"));
+            }
+            child = parent;
+        }
+    }
+    folders.extend(dirs.iter().copied());
+    if let Some((path, _)) = files.iter().find(|(path, _)| folders.contains(path)) {
+        return Err(format!("invalid archive: {path:?} is a file and a folder"));
+    }
+
+    Ok(TwdIndex { dir_name, dirs, files })
+}
+
+/// Refuse a destination where `rel` would pass through a link, or through
+/// something that is not a folder. What does not exist yet is fine.
+fn check_twd_folder(root: &std::path::Path, rel: &str) -> Result<(), String> {
+    let mut at = root.to_path_buf();
+    for part in rel.split('/') {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(format!("'{}' is in the way of a folder", at.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("stat '{}': {e}", at.display())),
+        }
+    }
+    Ok(())
+}
+
+/// A private folder for unpacking, removed again when dropped.
+struct TwdStage(std::path::PathBuf);
+
+/// Start of a staging folder's name. An archive may not claim it.
+const TWD_STAGE_PREFIX: &str = ".tallow-unpack-";
+
+impl TwdStage {
+    fn create(output_dir: &std::path::Path) -> Result<Self, String> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = output_dir.join(format!("{TWD_STAGE_PREFIX}{}-{seq}", std::process::id()));
+            // create_dir, not create_dir_all: an existing folder is not ours.
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("mkdir '{}': {e}", path.display())),
+            }
+        }
+    }
+}
+
+impl Drop for TwdStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What [`unpack_twd_archive`] did.
+#[derive(Debug)]
+struct TwdUnpacked {
+    dir_name: String,
+    files: usize,
+    dirs: usize,
+    bytes: u64,
+    /// Files read back from the disk and found equal to the archive.
+    files_verified: usize,
+}
+
+/// Unpack a TWD archive into `output_dir`/`dir_name`.
+///
+/// The archive is checked completely first. All files are then written to a
+/// private folder inside `output_dir` and read back, and only after that are
+/// they renamed into place. An existing folder is merged into; its files are
+/// replaced one by one, each by a complete file.
+fn unpack_twd_archive(archive: &[u8], output_dir: &str) -> Result<TwdUnpacked, String> {
+    use std::io::Write;
+
+    let index = parse_twd_archive(archive)?;
+    let output = std::path::Path::new(output_dir);
+    let inside = |rel: &str| format!("{}/{rel}", index.dir_name);
+    check_twd_folder(output, index.dir_name)?;
+    for dir in &index.dirs {
+        check_twd_folder(output, &inside(dir))?;
+    }
+    for (path, _) in &index.files {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            check_twd_folder(output, &inside(parent))?;
+        }
+        let target = output.join(inside(path));
+        if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_dir()) {
+            return Err(format!("folder '{}' is in the way of a file", target.display()));
+        }
+    }
+
+    std::fs::create_dir_all(output).map_err(|e| format!("mkdir output: {e}"))?;
+    let stage = TwdStage::create(output)?;
+    let make_dir = |path: &std::path::Path| {
+        std::fs::create_dir_all(path).map_err(|e| format!("mkdir '{}': {e}", path.display()))
+    };
+
+    // Folders first, so that a folder and a file whose names this filesystem
+    // does not tell apart meet in the staging folder, not while publishing.
+    for dir in &index.dirs {
+        make_dir(&stage.0.join(dir))?;
+    }
+
+    let mut bytes = 0u64;
+    let mut files_verified = 0;
+    for (path, data) in &index.files {
+        let staged = stage.0.join(path);
+        if let Some(parent) = staged.parent() {
+            make_dir(parent)?;
+        }
+        // create_new: names that this filesystem does not tell apart (case,
+        // Unicode form) meet here instead of replacing each other.
+        std::fs::File::create_new(&staged)
+            .and_then(|mut file| file.write_all(data))
+            .map_err(|e| format!("write '{path}': {e}"))?;
+        let landed = std::fs::read(&staged).map_err(|e| format!("read back '{path}': {e}"))?;
+        if landed != *data {
+            return Err(format!("read back '{path}': content differs"));
+        }
+        files_verified += 1;
+        bytes += data.len() as u64;
+    }
+
+    let root = output.join(index.dir_name);
+    make_dir(&root)?;
+    for dir in &index.dirs {
+        make_dir(&root.join(dir))?;
+    }
+    for (path, _) in &index.files {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            make_dir(&root.join(parent))?;
+        }
+    }
+    for (path, _) in &index.files {
+        std::fs::rename(stage.0.join(path), root.join(path))
+            .map_err(|e| format!("rename '{path}': {e}"))?;
+    }
+
+    Ok(TwdUnpacked {
+        dir_name: index.dir_name.to_string(),
+        files: index.files.len(),
+        dirs: index.dirs.len(),
+        bytes,
+        files_verified,
+    })
 }
 
 /// Send a directory over QUIC preserving full folder structure.
@@ -4459,12 +4704,9 @@ fn quic_send_dir_structured(args: &[Value]) -> StdlibResult {
     let uncompressed_size = archive.len();
 
     // Optionally compress
-    let final_data = if compress {
-        zstd::encode_all(std::io::Cursor::new(&archive), 3)
-            .map_err(|e| format!("compress: {e}"))?
-    } else {
-        archive
-    };
+    // Refuse here, with the name, what every receiver would refuse later.
+    parse_twd_archive(&archive)?;
+    let (final_data, compress) = encode_twd(archive, compress)?;
 
     let archive_hash = blake3::hash(&final_data).to_hex().to_string();
     let compressed_size = final_data.len();
@@ -4573,21 +4815,33 @@ fn quic_receive_dir(args: &[Value]) -> StdlibResult {
         recv.read_exact(&mut comp_buf)
             .await
             .map_err(|e| format!("read comp: {e}"))?;
-        let is_compressed = comp_buf[0] == 1;
+        let is_compressed = match comp_buf[0] {
+            0 => false,
+            1 => true,
+            other => return Err(format!("unknown compression flag {other}")),
+        };
 
-        // Read all data
+        // Read exactly the announced length, and no more than the limit
+        let expected = usize::try_from(total_len)
+            .ok()
+            .filter(|_| total_len <= TWD_MAX_ARCHIVE)
+            .ok_or_else(|| {
+                format!("announced size {total_len} is over the limit of {TWD_MAX_ARCHIVE} bytes")
+            })?;
         let data = recv
-            .read_to_end(total_len as usize + 1)
+            .read_to_end(expected)
             .await
             .map_err(|e| format!("read data: {e}"))?;
+        if data.len() != expected {
+            return Err(format!("incomplete: {} of {expected} bytes", data.len()));
+        }
 
         conn.close(0u32.into(), b"received");
         endpoint.close(0u32.into(), b"done");
 
         // Decompress if needed
         let archive = if is_compressed {
-            zstd::decode_all(std::io::Cursor::new(&data))
-                .map_err(|e| format!("decompress: {e}"))?
+            decode_twd(&data)?
         } else {
             data
         };
@@ -4597,16 +4851,21 @@ fn quic_receive_dir(args: &[Value]) -> StdlibResult {
     });
 
     match result {
-        Ok((name, files, dirs, bytes)) => Ok(Value::Struct {
+        Ok(done) => Ok(Value::Struct {
             name: "DirReceiveResult".to_string(),
             fields: vec![
-                ("dir_name".to_string(), Value::String(name)),
-                ("files_received".to_string(), Value::Int(files as i128)),
-                ("dirs_created".to_string(), Value::Int(dirs as i128)),
-                ("bytes_written".to_string(), Value::Int(bytes as i128)),
+                ("dir_name".to_string(), Value::String(done.dir_name)),
+                ("files_received".to_string(), Value::Int(done.files as i128)),
+                ("dirs_created".to_string(), Value::Int(done.dirs as i128)),
+                ("bytes_written".to_string(), Value::Int(done.bytes as i128)),
                 ("output_dir".to_string(), Value::String(output_dir)),
                 ("structure_preserved".to_string(), Value::Bool(true)),
-                ("verified".to_string(), Value::Bool(true)),
+                // Every file was read back and equals what arrived. This
+                // covers the content only.
+                (
+                    "verified".to_string(),
+                    Value::Bool(done.files_verified == done.files),
+                ),
             ],
         }),
         Err(e) => Err(format!("receive dir failed: {e}")),
@@ -4639,12 +4898,9 @@ fn pack_directory(args: &[Value]) -> StdlibResult {
 
     let archive = build_twd_archive(&dir_name, &dirs, &files);
 
-    let final_data = if compress {
-        zstd::encode_all(std::io::Cursor::new(&archive), 3)
-            .map_err(|e| format!("compress: {e}"))?
-    } else {
-        archive
-    };
+    // Refuse here, with the name, what every receiver would refuse later.
+    parse_twd_archive(&archive)?;
+    let (final_data, compress) = encode_twd(archive, compress)?;
 
     let hash = blake3::hash(&final_data).to_hex().to_string();
     std::fs::write(&output_path, &final_data).map_err(|e| format!("write: {e}"))?;
@@ -4679,11 +4935,10 @@ fn unpack_directory(args: &[Value]) -> StdlibResult {
     let archive = if raw.len() >= 4 && &raw[..4] == b"TWD1" {
         raw
     } else {
-        zstd::decode_all(std::io::Cursor::new(&raw))
-            .map_err(|e| format!("decompress: {e}"))?
+        decode_twd(&raw)?
     };
 
-    let (dir_name, file_count, dir_count, total_bytes) =
+    let TwdUnpacked { dir_name, files: file_count, dirs: dir_count, bytes: total_bytes, .. } =
         unpack_twd_archive(&archive, &output_dir)?;
 
     let output_root = std::path::Path::new(&output_dir)
@@ -7475,12 +7730,12 @@ mod tests {
 
         // Verify round-trip via unpack
         let tmp = tempfile::tempdir().unwrap();
-        let (name, fc, dc, bytes) =
-            unpack_twd_archive(&archive, &tmp.path().to_string_lossy()).unwrap();
-        assert_eq!(name, "myproject");
-        assert_eq!(fc, 2);
-        assert_eq!(dc, 2);
-        assert_eq!(bytes, 8); // 5 + 3
+        let done = unpack_twd_archive(&archive, &tmp.path().to_string_lossy()).unwrap();
+        assert_eq!(done.dir_name, "myproject");
+        assert_eq!(done.files, 2);
+        assert_eq!(done.dirs, 2);
+        assert_eq!(done.bytes, 8); // 5 + 3
+        assert_eq!(done.files_verified, 2);
 
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("myproject/readme.txt")).unwrap(),
@@ -7490,6 +7745,218 @@ mod tests {
             std::fs::read(tmp.path().join("myproject/sub/data.bin")).unwrap(),
             vec![0xFF, 0x00, 0xAB]
         );
+    }
+
+    /// Everything below `root`: path, and content for files.
+    fn twd_tree(root: &std::path::Path) -> Vec<(String, Option<Vec<u8>>)> {
+        fn visit(
+            root: &std::path::Path,
+            at: &std::path::Path,
+            out: &mut Vec<(String, Option<Vec<u8>>)>,
+        ) {
+            for entry in std::fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                out.push((rel, meta.is_file().then(|| std::fs::read(&path).unwrap())));
+                if meta.is_dir() {
+                    visit(root, &path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    fn twd_of(dir_name: &str, dirs: &[&str], files: &[(&str, &[u8])]) -> Vec<u8> {
+        let dirs: Vec<String> = dirs.iter().map(|d| d.to_string()).collect();
+        let files: Vec<(String, Vec<u8>)> =
+            files.iter().map(|(p, d)| (p.to_string(), d.to_vec())).collect();
+        build_twd_archive(dir_name, &dirs, &files)
+    }
+
+    /// Unpack into a folder that already holds files, expect a refusal, and
+    /// expect the folder and everything next to it to be unchanged.
+    fn assert_twd_refused(archive: &[u8], label: &str) {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("proj/sub")).unwrap();
+        std::fs::write(out.join("proj/a.txt"), b"old").unwrap();
+        std::fs::write(out.join("proj/sub/keep.txt"), b"keep").unwrap();
+        std::fs::write(tmp.path().join("beside.txt"), b"beside").unwrap();
+        let before = twd_tree(tmp.path());
+        let result = unpack_twd_archive(archive, &out.to_string_lossy());
+        assert!(result.is_err(), "{label}: accepted, {result:?}");
+        assert_eq!(before, twd_tree(tmp.path()), "{label}: changed the destination");
+    }
+
+    #[test]
+    fn test_twd_refuses_names_that_are_not_plain_paths() {
+        let long = "x".repeat(256);
+        let deep = "d/".repeat(TWD_MAX_PATH / 2) + "f";
+        for name in [
+            "", ".", "..", "/", "/abs", "../up", "a/../b", "a/..", "./a", "a/.", "a//b", "a/",
+            "a\\b", "..\\up", "a\0b", "a\nb", "a\u{1b}[2Jb", long.as_str(), deep.as_str(),
+        ] {
+            assert_twd_refused(&twd_of("proj", &[], &[("a.txt", b"new"), (name, b"x")]), name);
+            assert_twd_refused(&twd_of("proj", &[name], &[("a.txt", b"new")]), name);
+        }
+        for name in ["", ".", "..", "/abs", "../up", "a/b", "a\\b", "a\0b", long.as_str()] {
+            assert_twd_refused(&twd_of(name, &[], &[("a.txt", b"new")]), name);
+        }
+    }
+
+    #[test]
+    fn test_twd_refuses_conflicting_entries() {
+        type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a [u8])]);
+        let new: &[u8] = b"new";
+        let cases: [Case; 6] = [
+            ("file twice", &[], &[("a.txt", new), ("a.txt", b"other")]),
+            ("folder twice", &["d", "d"], &[("a.txt", new)]),
+            ("file and folder", &["b"], &[("a.txt", new), ("b", new)]),
+            ("file, then its child", &[], &[("a.txt", new), ("b", new), ("b/c", new)]),
+            ("child, then its file", &[], &[("a.txt", new), ("b/c/d", new), ("b", new)]),
+            ("file over an existing folder", &[], &[("a.txt", new), ("sub", new)]),
+        ];
+        for (label, dirs, files) in cases {
+            assert_twd_refused(&twd_of("proj", dirs, files), label);
+        }
+        // A folder where the destination has a file.
+        assert_twd_refused(&twd_of("proj", &["a.txt"], &[("b", new)]), "folder over a file");
+        assert_twd_refused(&twd_of("proj", &[], &[("b", new), ("a.txt/c", new)]), "parent is a file");
+    }
+
+    #[test]
+    fn test_twd_refuses_lengths_that_do_not_add_up() {
+        let good = twd_of("proj", &["d"], &[("a.txt", b"new"), ("d/b", b"more")]);
+        for cut in 0..good.len() {
+            assert_twd_refused(&good[..cut], &format!("cut to {cut}"));
+        }
+        assert_twd_refused(&[good.as_slice(), b"x"].concat(), "extra byte");
+        let mut version = good.clone();
+        version[4] = 2;
+        assert_twd_refused(&version, "version 2");
+        let mut not_utf8 = good.clone();
+        not_utf8[7] = 0xFF;
+        assert_twd_refused(&not_utf8, "name is not UTF-8");
+        // dir_count sits after magic, version, name length and "proj".
+        let mut dir_count = good.clone();
+        dir_count[11..15].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_twd_refused(&dir_count, "dir_count");
+        // file_count follows the one dir entry (2 + 1 bytes).
+        let mut file_count = good.clone();
+        file_count[18..22].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_twd_refused(&file_count, "file_count");
+        // The first file size follows its path (2 + 5 bytes).
+        for size in [4u64, u64::MAX, u64::MAX - 20, 1 << 63] {
+            let mut sized = good.clone();
+            sized[29..37].copy_from_slice(&size.to_le_bytes());
+            assert_twd_refused(&sized, &format!("size {size}"));
+        }
+    }
+
+    #[test]
+    fn test_twd_merges_into_an_existing_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("proj/sub")).unwrap();
+        std::fs::write(tmp.path().join("proj/a.txt"), b"old").unwrap();
+        std::fs::write(tmp.path().join("proj/sub/keep.txt"), b"keep").unwrap();
+        // Names that only look special, an empty file, and a parent folder
+        // that the archive does not list.
+        let files: &[(&str, &[u8])] =
+            &[("a.txt", b"new"), ("empty", b""), ("sub/..b...", b"dots"), ("x y/z/w", b"deep")];
+        // Windows does not store a trailing dot, so the name is refused there.
+        let files = if cfg!(windows) { &files[..2] } else { files };
+        let archive = twd_of("proj", &["only folder", "sub"], files);
+        let done = unpack_twd_archive(&archive, &tmp.path().to_string_lossy()).unwrap();
+        assert_eq!((done.files, done.dirs), (files.len(), 2));
+        assert_eq!(done.files_verified, files.len());
+        for (path, data) in files {
+            assert_eq!(&std::fs::read(tmp.path().join("proj").join(path)).unwrap(), data);
+        }
+        assert!(tmp.path().join("proj/only folder").is_dir());
+        assert_eq!(std::fs::read(tmp.path().join("proj/sub/keep.txt")).unwrap(), b"keep");
+        // The private folder is gone.
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_twd_stays_out_of_links_in_the_destination() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("b"), b"mine").unwrap();
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("proj")).unwrap();
+        symlink(&elsewhere, out.join("proj/linked")).unwrap();
+        symlink(&elsewhere, out.join("other")).unwrap();
+        symlink(tmp.path().join("missing"), out.join("proj/dangling")).unwrap();
+        let before = twd_tree(tmp.path());
+        for archive in [
+            twd_of("proj", &[], &[("a", b"x"), ("linked/b", b"x")]),
+            twd_of("proj", &["linked"], &[("a", b"x")]),
+            twd_of("proj", &["dangling/d"], &[("a", b"x")]),
+            twd_of("other", &[], &[("b", b"x")]),
+        ] {
+            assert!(unpack_twd_archive(&archive, &out.to_string_lossy()).is_err());
+            assert_eq!(before, twd_tree(tmp.path()));
+        }
+        // A link with the name of a file is replaced, not written through.
+        symlink(elsewhere.join("b"), out.join("proj/f")).unwrap();
+        unpack_twd_archive(&twd_of("proj", &[], &[("f", b"x")]), &out.to_string_lossy()).unwrap();
+        assert_eq!(std::fs::read(elsewhere.join("b")).unwrap(), b"mine");
+        assert!(out.join("proj/f").symlink_metadata().unwrap().is_file());
+        // An output folder that the caller names through a link is fine.
+        symlink(&out, tmp.path().join("via")).unwrap();
+        let via = tmp.path().join("via");
+        unpack_twd_archive(&twd_of("fresh", &[], &[("f", b"x")]), &via.to_string_lossy()).unwrap();
+        assert!(out.join("fresh/f").is_file());
+    }
+
+    #[test]
+    fn test_twd_counts_the_folders_that_paths_imply() {
+        // Every path names over 2,000 folders that no other path names.
+        let tail = "/d".repeat(2_000);
+        let names: Vec<String> = (0..600).map(|i| format!("{i}{tail}/f")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        assert!(names.len() * 2_000 > TWD_MAX_ENTRIES);
+        assert_twd_refused(&twd_of("proj", &[], &files), "implied folders");
+        let few = twd_of("proj", &[], &files[..10]);
+        assert_eq!(parse_twd_archive(&few).unwrap().files.len(), 10);
+    }
+
+    #[test]
+    fn test_twd_refuses_the_name_of_a_staging_folder() {
+        let name = format!("{TWD_STAGE_PREFIX}{}-0", std::process::id());
+        for name in [name.to_uppercase(), name] {
+            assert_twd_refused(&twd_of(&name, &[], &[("f", b"x")]), &name);
+        }
+    }
+
+    #[test]
+    fn test_twd_expansion_is_bounded() {
+        assert_eq!(read_at_most(&b"12345"[..], 5).unwrap(), b"12345");
+        assert!(read_at_most(&b"123456"[..], 5).is_err());
+        assert!(read_at_most(std::io::repeat(0), 1 << 20).is_err());
+        assert_eq!(twd_decode_limit(0), TWD_RATIO_ALLOWANCE);
+        assert_eq!(twd_decode_limit(1 << 20), TWD_MAX_RATIO << 20);
+        assert_eq!(twd_decode_limit(usize::MAX), TWD_MAX_ARCHIVE);
+    }
+
+    #[test]
+    fn test_twd_encode_decode_roundtrip() {
+        let archive = twd_of("proj", &[], &[("a.txt", &[7u8; 100_000])]);
+        let (encoded, compressed) = encode_twd(archive.clone(), true).unwrap();
+        assert!(compressed && encoded.len() < archive.len());
+        assert_eq!(decode_twd(&encoded).unwrap(), archive);
+        let (plain, compressed) = encode_twd(archive.clone(), false).unwrap();
+        assert!(!compressed);
+        assert_eq!(plain, archive);
+        assert!(decode_twd(b"not zstd at all").is_err());
     }
 
     // ══════════════════════════════════════════════════════════════
