@@ -34,7 +34,43 @@ fn main() -> std::io::Result<()> {
             fs::create_dir_all(&dir)?;
             fs::write(dir.join("deep.txt"), "deep")?;
         }
+        // `stat` takes different flags on GNU and BSD, and prints nothing for
+        // the wrong ones: two empty answers would compare equal.
+        "meta" => {
+            let seconds = fs::metadata(path)?
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            println!("{} {seconds}", mode(path)?);
+        }
+        "mode" => println!("{}", mode(path)?),
+        "inode" => println!("{}", inode(path)?),
         _ => panic!("unknown fixture"),
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(format!("{:o}", fs::metadata(path)?.mode() & 0o7777))
+}
+
+#[cfg(unix)]
+fn inode(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::metadata(path)?.ino())
+}
+
+#[cfg(not(unix))]
+fn mode(path: &Path) -> std::io::Result<String> {
+    let writable = !fs::metadata(path)?.permissions().readonly();
+    Ok(if writable { "rw" } else { "r" }.into())
+}
+
+/// The suites ask for this only where the engine can make hard links.
+#[cfg(not(unix))]
+fn inode(_: &Path) -> std::io::Result<u64> {
+    Err(std::io::Error::other("no inode numbers on this platform"))
 }

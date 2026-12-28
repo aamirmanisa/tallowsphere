@@ -35,12 +35,18 @@ jobs:
             os: macos-15
           - label: macos-x86_64
             os: macos-15-intel
+          # The interpreter only: build.rs says why.
           - label: windows-x86_64
             os: windows-latest
+            native: false
     env:
-      # Thin LTO relinks the whole engine into every test binary. It changes
-      # speed, not behaviour, so only the archives that ship pay for it.
+      FEATURES: ${{ matrix.native != false && '--features=native' || '' }}
+      # Two settings that only the archives that ship pay for. Thin LTO links
+      # the whole engine into every binary again. And with panic=abort Cargo
+      # builds the engine a second time for the crate tests, whose harness has
+      # to unwind.
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_PANIC: ${{ inputs.release && 'abort' || 'unwind' }}
     # No Cargo cache: it would hold a release build of the engine per platform,
     # and the repository's 10 GB cache budget is already spoken for (see ci.yml).
     steps:
@@ -55,24 +61,16 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang liblzma-dev libbz2-dev
 
-      - name: Use GNU file tools for the test suites (macOS)
-        # The suites read modes and inodes with `stat -c`. BSD stat refuses that
-        # and prints nothing, and two empty strings compare equal.
-        if: runner.os == 'macOS'
-        run: |
-          brew install coreutils
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-
       - name: Build the engine that compiles tallowx.tl
         shell: bash
         run: cargo build --locked --release --bin tallow --lib
 
-      - name: Build tallowx with both planes
+      - name: Build tallowx
         shell: bash
         run: |
           set -euo pipefail
           export TALLOW="$PWD/target/release/tallow"
-          cargo build --locked --release -p tallow-copy --features native
+          cargo build --locked --release -p tallow-copy $FEATURES
 
       - name: Type-check the programs
         shell: bash
@@ -86,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           export TALLOW="$PWD/target/release/tallow"
-          cargo test --locked --release -p tallow-copy --features native
+          cargo test --locked --release -p tallow-copy $FEATURES
 
       - name: Package and unpack the archive
         shell: bash
@@ -107,6 +105,7 @@ jobs:
         run: bash crates/tallow-copy/tests/smoke.sh
 
       - name: End-to-end suite, compiled code
+        if: matrix.native != false
         shell: bash
         env:
           TALLOW_REQUIRE_NATIVE: '1'

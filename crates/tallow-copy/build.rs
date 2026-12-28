@@ -33,6 +33,15 @@ fn build_native() -> Result<(), String> {
     if variable("HOST")? != variable("TARGET")? {
         return Err("cross-compiling is not supported; build on the target".into());
     }
+    if variable("CARGO_CFG_TARGET_OS")? == "windows" {
+        // Compiled Tallow code hands UTF-8 paths to the C runtime, which reads
+        // them in the system code page, and `rename` there refuses to replace a
+        // file. The interpreter uses the wide-character API and has neither
+        // problem, so a build that could mangle names is refused.
+        return Err(
+            "the native plane does not support Windows; build without the `native` feature".into(),
+        );
+    }
     let engine = std::env::var_os("TALLOW").map_or_else(|| PathBuf::from("tallow"), PathBuf::from);
     if engine.components().count() > 1 {
         println!("cargo:rerun-if-changed={}", engine.display());
@@ -66,11 +75,7 @@ fn build_native() -> Result<(), String> {
     let object = work.join("tallowx_native.o");
     let clang = std::env::var_os("CLANG").unwrap_or_else(|| "clang".into());
     let mut compile = Command::new(clang);
-    compile.args(["-c", "-O2", "-Wno-override-module"]);
-    // Windows code is always relocatable, and clang refuses the flag there.
-    if variable("CARGO_CFG_TARGET_OS")? != "windows" {
-        compile.arg("-fPIC");
-    }
+    compile.args(["-c", "-O2", "-fPIC", "-Wno-override-module"]);
     if variable("CARGO_CFG_TARGET_ARCH")? == "x86_64" {
         compile.arg("-fcf-protection=full");
     }

@@ -12,7 +12,7 @@ The first release with downloads. Earlier versions ran from a checkout of the Ta
 
 - **Moved into the [tallowsphere](https://github.com/aamirmanisa/tallowsphere) workspace** as `crates/tallow-copy`, with its git history. Releases use `tallow-copy-v*` tags there.
 - **`tallowx` is now one executable with the engine inside.** It replaces the `tallowx` shell script, which needed a separate `tallow` install, and it runs on Windows without a Unix shell. Commands, flags, exit codes and file formats are the same.
-- **Compiled code is built in.** There is no `build/tallowx` to make or keep current. `TALLOWX_PLANE=native|interpret` still picks a plane.
+- **Compiled code is built in on Linux and macOS**, and Windows uses the interpreter. There is no `build/tallowx` to make or keep current. `TALLOWX_PLANE=native|interpret` still picks a plane.
 - **`send`, `receive` and `discover` use encrypted QUIC by default**, because the engine inside supports it. The published 1.8.0 engine did not.
 - **`tallowx-net` is a separate file that belongs beside `tallowx`.** Only `--tcp` transfers use it. It is no longer compiled on first use, so `rustc` is not needed.
 - The Arch package builds from the workspace and no longer needs an engine installed.

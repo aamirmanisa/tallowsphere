@@ -14,6 +14,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TALLOW="${TALLOW:-tallow}"
+case "$TALLOW" in /* | [A-Za-z]:*) ;; */*) TALLOW="$PWD/$TALLOW" ;; esac
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tallowx-native.XXXXXX")"
 SRC="$ROOT/src"
 DST="$ROOT/dst"
@@ -42,24 +43,21 @@ pass "native plane is built in"
 run() { "$BIN" "$@" >"$ROOT/out.log" 2>&1; }
 
 # ── does this engine carry the resume primitives? (fs.copy_range, Transfer.hash_prefix)
-# The tool's core paths work on any 1.5.x engine; --resume needs the build that
-# added copy_range. CI installs the released tarball, which may lag, so probe by
-# EXECUTION rather than by version string — two engines both print 1.5.2 and only
-# one of them has the primitive.
+# Probed by execution: the version string does not say. Relative names, because
+# a path inside a program is not translated for Windows as an argument is.
 mkdir -p "$ROOT/probe"
 cat > "$ROOT/probe/probe.tl" <<'PROBETL'
 fn main() {
-    fs.write_file("/tmp/tallowx-resume-probe.src", "0123456789abcdef")?
-    fs.copy_range("/tmp/tallowx-resume-probe.src", "/tmp/tallowx-resume-probe.dst", 8, 8)
-    let h = Transfer.hash_prefix("/tmp/tallowx-resume-probe.src", 4)
+    fs.write_file("resume.src", "0123456789abcdef")?
+    fs.copy_range("resume.src", "resume.dst", 8, 8)
+    let h = Transfer.hash_prefix("resume.src", 4)
     print("has-resume:" + h.len().to_string())
 }
 PROBETL
 RESUME_OK=0
-if out=$("$TALLOW" run "$ROOT/probe/probe.tl" --interpret 2>&1) && printf '%s' "$out" | grep -q 'has-resume:64'; then
+if out=$(cd "$ROOT/probe" && "$TALLOW" run probe.tl --interpret 2>&1) && printf '%s' "$out" | grep -q 'has-resume:64'; then
   RESUME_OK=1
 fi
-rm -f /tmp/tallowx-resume-probe.src /tmp/tallowx-resume-probe.dst
 
 # ── fixture: nested dirs, mixed perms, pinned mtimes, empty dir, unicode name
 mkdir -p "$SRC/a/b/c" "$SRC/a/empty"
@@ -69,8 +67,8 @@ head -c 2000000 /dev/urandom > "$SRC/a/b/rand.bin"
 printf 'unicode\n' > "$SRC/a/üñïçødé.txt"
 chmod 600 "$SRC/a/small.txt"
 chmod 640 "$SRC/a/b/rand.bin"
-touch -d '2023-04-05 06:07:08' "$SRC/a/small.txt"
-touch -d '2023-05-06 07:08:09' "$SRC/a/b/c/deep.txt"
+touch -t 202304050607.08 "$SRC/a/small.txt"
+touch -t 202305060708.09 "$SRC/a/b/c/deep.txt"
 
 # 1 · plan writes nothing
 run plan "$SRC" "$DST"
@@ -81,7 +79,7 @@ run copy "$SRC" "$DST"
 if [ $? -eq 0 ] && grep -q 'failed: 0' "$ROOT/out.log"; then pass "copy exits 0 with no failures"; else fail "copy failed"; fi
 if diff -r "$SRC" "$DST" >/dev/null 2>&1; then pass "tree is byte-identical after copy"; else fail "tree differs after copy"; fi
 if [ -d "$DST/a/empty" ]; then pass "empty directory preserved"; else fail "empty directory lost"; fi
-m1=$(stat -c '%a %Y' "$SRC/a/small.txt"); m2=$(stat -c '%a %Y' "$DST/a/small.txt")
+m1=$("$ROOT/fixture" meta "$SRC/a/small.txt"); m2=$("$ROOT/fixture" meta "$DST/a/small.txt")
 if [ "$m1" = "$m2" ]; then pass "mode+mtime preserved ($m1)"; else fail "metadata differs: $m1 vs $m2"; fi
 
 # 3 · re-run skips everything
@@ -119,7 +117,7 @@ flip_byte() {
 # 4c · --checksum: a destination that matches on size and mtime but not bytes
 mkdir -p "$ROOT/csrc" "$ROOT/cdst"
 head -c 2097152 /dev/urandom > "$ROOT/csrc/c.bin"
-touch -d '2021-06-01 08:00:00' "$ROOT/csrc/c.bin"
+touch -t 202106010800.00 "$ROOT/csrc/c.bin"
 cp -p "$ROOT/csrc/c.bin" "$ROOT/cdst/c.bin"
 flip_byte "$ROOT/cdst/c.bin" 5000
 touch -r "$ROOT/csrc/c.bin" "$ROOT/cdst/c.bin"   # hide the damage from size+mtime
@@ -184,7 +182,7 @@ printf 'extra\n' > "$ROOT/mdst/stale/gone.txt"
 printf 'cached\n' > "$ROOT/mdst/pdfcache/x.tmp"
 
 "$BIN" plan "$ROOT/msrc" "$ROOT/mdst" --delete >"$ROOT/out.log" 2>&1
-[ "$(find "$ROOT/mdst" -type f | wc -l)" = 4 ] && pass "--delete in plan mode deletes nothing" || fail "plan --delete wrote to the destination"
+[ "$(find "$ROOT/mdst" -type f | wc -l)" -eq 4 ] && pass "--delete in plan mode deletes nothing" || fail "plan --delete wrote to the destination"
 if ! "$BIN" copy "$ROOT/msrc" "$ROOT/mdst" --delete --exclude '*.tmp' >"$ROOT/out.log" 2>&1; then
     cat "$ROOT/out.log" >&2
     fail "native mirror copy failed"
@@ -220,12 +218,12 @@ fi
 "$BIN" >/dev/null 2>&1
 [ $? -eq 2 ] && pass "no arguments exits 2" || fail "no arguments did not exit 2"
 
-# 10 · hardlinks + CDC on the native plane 
+# 10 · hardlinks + CDC on the native plane
 mkdir -p "$ROOT/hsrc/sub"
 head -c 300000 /dev/urandom > "$ROOT/hsrc/orig.bin"
 ln "$ROOT/hsrc/orig.bin" "$ROOT/hsrc/sub/alias.bin"
 TALLOWX_LINK=1 TALLOWX_CDC=1 TALLOWX_CHMOD=1 run copy "$ROOT/hsrc" "$ROOT/hdst" --json; rc=$?
-i1=$(stat -c %i "$ROOT/hdst/orig.bin" 2>/dev/null); i2=$(stat -c %i "$ROOT/hdst/sub/alias.bin" 2>/dev/null)
+i1=$("$ROOT/fixture" inode "$ROOT/hdst/orig.bin" 2>/dev/null); i2=$("$ROOT/fixture" inode "$ROOT/hdst/sub/alias.bin" 2>/dev/null)
 if [ $rc -eq 0 ] && [ -n "$i1" ] && [ "$i1" = "$i2" ] && grep -q '"linked":1' "$ROOT/out.log"; then
   pass "native hardlink preserved (same inode, linked counted)"
 else
