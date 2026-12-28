@@ -18,9 +18,9 @@ makedepends=('cargo' 'clang' 'cmake' 'git' 'xz' 'bzip2')
 options=('!lto')
 # No tallow-copy-v$pkgver tag exists yet, so this pins a commit. Once it does,
 # set _ref=tallow-copy-v$pkgver and run updpkgsums.
-_ref=a967aa3d0d3548ac70248a5df096a5736470b661
+_ref=21f069206d21013fad50a50e63e5c20feb4528b1
 source=("$pkgname-$pkgver.tar.gz::https://github.com/aamirmanisa/tallowsphere/archive/$_ref.tar.gz")
-sha256sums=('090b8df1579a6d280a5ec9333f9c9f4fe568bf0f2b01011fb0ef5b5e07ba034f')
+sha256sums=('6adbfbe989af617c2d716037c9b9f146dc45dbf836992da877de76fdff02fa1d')
 
 _enter() {
   cd "$srcdir/tallowsphere-$_ref"
