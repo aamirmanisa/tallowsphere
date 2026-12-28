@@ -60,6 +60,7 @@ pub mod dp_pass;
 pub mod drill;
 pub mod enclave_pass;
 pub mod enforcement;
+pub mod engine_sources;
 pub mod enrollment;
 pub mod ephemeral;
 pub mod erasure_pass;

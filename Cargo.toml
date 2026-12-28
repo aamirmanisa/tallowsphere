@@ -386,6 +386,10 @@ xattr = "1.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
 
+# build.rs packs the sources behind the `tallow doctor` reports.
+[build-dependencies]
+flate2 = "1.1"
+
 [dev-dependencies]
 insta = "1"
 criterion = { version = "0.5", default-features = false }

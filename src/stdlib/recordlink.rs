@@ -19,6 +19,21 @@
 //! - `recordlink.name_similarity(a, b)`  — best of Jaro–Winkler / token-set
 //! - `recordlink.address_similarity(a, b)` — address similarity in [0,1]
 //! - `recordlink.score(name_a, addr_a, name_b, addr_b)` — full pairwise MatchResult
+//!
+//! # Strict name matching
+//!
+//! `token_set`, `name_similarity` and `score` take an optional last argument,
+//! `strict: Bool = false`. By default the words two names share are scored on
+//! their own, so a name whose words are all contained in the other scores 1.0:
+//! `"Bank"` against `"Bank of America"` is a perfect name score. That is what
+//! makes `"Acme"` find `"Acme Holdings LLC"`, and it is also a false merge
+//! waiting to happen when the shared word is a common one.
+//!
+//! With `strict: true` the words that are *not* shared count too: the full word
+//! sets are compared instead of the shared part. Word order still does not
+//! matter, equal word sets still score 1.0, and a strict score is never higher
+//! than the default one, so turning it on can only remove matches. In `score`
+//! it applies to the name; the address score is the same in both modes.
 
 use super::StdlibResult;
 use crate::interp::{type_name, Value};
@@ -117,10 +132,23 @@ pub fn jaro_winkler(a: &str, b: &str) -> f64 {
 
 /// Token-set similarity in [0,1]. Tokenizes both strings, sorts the
 /// intersection, and scores it against each side's remaining tokens — so
-/// reordered and partially-overlapping token bags still score highly.
+/// reordered and partially-overlapping token bags still score highly, and a
+/// side whose tokens are all shared scores 1.0 whatever the other side adds.
 /// Comparisons are whitespace-insensitive so word boundaries never
 /// inflate the score of unrelated strings.
 pub fn token_set(a: &str, b: &str) -> f64 {
+    token_set_impl(a, b, false)
+}
+
+/// [`token_set`] without credit for the shared tokens on their own: both full
+/// token sets are compared, shared tokens first, so the unshared tokens on
+/// both sides count. Equal token sets still score 1.0, and the result is never
+/// higher than [`token_set`]'s.
+pub fn token_set_strict(a: &str, b: &str) -> f64 {
+    token_set_impl(a, b, true)
+}
+
+fn token_set_impl(a: &str, b: &str, strict: bool) -> f64 {
     let mut at = words(a);
     let mut bt = words(b);
     at.sort();
@@ -156,7 +184,15 @@ pub fn token_set(a: &str, b: &str) -> f64 {
     };
     let r_a = jw_no_space(&i_join, &joined_a);
     let r_b = jw_no_space(&i_join, &joined_b);
-    r_a.max(r_b)
+    let shared = r_a.max(r_b);
+    if strict {
+        // The cap keeps "strict never scores higher" true for pairs whose
+        // unshared tokens resemble each other ("Corp" / "Corporation"), where
+        // the full comparison can edge past the shared-part one.
+        jw_no_space(&joined_a, &joined_b).min(shared)
+    } else {
+        shared
+    }
 }
 
 /// Jaro–Winkler over whitespace-stripped strings — word boundaries are
@@ -185,6 +221,17 @@ pub fn jaccard(a: &str, b: &str) -> f64 {
 /// Best available name similarity in [0,1]: max(Jaro–Winkler, token-set)
 /// over the normalized names. Both measures are whitespace-insensitive.
 pub fn name_similarity(a: &str, b: &str) -> f64 {
+    name_similarity_impl(a, b, false)
+}
+
+/// [`name_similarity`] with [`token_set_strict`] in place of [`token_set`], so
+/// a name contained in a longer one is no longer a perfect match. Never higher
+/// than [`name_similarity`].
+pub fn name_similarity_strict(a: &str, b: &str) -> f64 {
+    name_similarity_impl(a, b, true)
+}
+
+fn name_similarity_impl(a: &str, b: &str, strict: bool) -> f64 {
     let na = normalize_name(a);
     let nb = normalize_name(b);
     if na.is_empty() || nb.is_empty() {
@@ -193,7 +240,7 @@ pub fn name_similarity(a: &str, b: &str) -> f64 {
     if na == nb {
         return 1.0;
     }
-    jw_no_space(&na, &nb).max(token_set(&na, &nb))
+    jw_no_space(&na, &nb).max(token_set_impl(&na, &nb, strict))
 }
 
 // ── Address view (record-linkage strength only) ────────────────────────
@@ -383,6 +430,27 @@ pub fn exact(a: &str, b: &str) -> bool {
 /// Full pairwise record score with a Fellegi–Sunter-style weighted
 /// combination (0.7 name / 0.3 address) and human verdict thresholds.
 pub fn score_pair(name_a: &str, addr_a: &str, name_b: &str, addr_b: &str) -> (f64, f64, f64, String, String) {
+    score_pair_impl(name_a, addr_a, name_b, addr_b, false)
+}
+
+/// [`score_pair`] with the names scored by [`name_similarity_strict`]. The
+/// address score, the weights and the thresholds are the same in both modes.
+pub fn score_pair_strict(
+    name_a: &str,
+    addr_a: &str,
+    name_b: &str,
+    addr_b: &str,
+) -> (f64, f64, f64, String, String) {
+    score_pair_impl(name_a, addr_a, name_b, addr_b, true)
+}
+
+fn score_pair_impl(
+    name_a: &str,
+    addr_a: &str,
+    name_b: &str,
+    addr_b: &str,
+    strict: bool,
+) -> (f64, f64, f64, String, String) {
     let na = normalize_name(name_a);
     let nb = normalize_name(name_b);
     let name_exact = exact(name_a, name_b);
@@ -391,7 +459,7 @@ pub fn score_pair(name_a: &str, addr_a: &str, name_b: &str, addr_b: &str) -> (f6
     } else if na.is_empty() || nb.is_empty() {
         0.0
     } else {
-        name_similarity(&na, &nb)
+        name_similarity_impl(&na, &nb, strict)
     };
     let aa = normalize_address(addr_a);
     let ab = normalize_address(addr_b);
@@ -443,9 +511,14 @@ pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
         "soundex" => Some(unary_str(args, "soundex", soundex)),
         "jaro" => Some(binary_str(args, "jaro", jaro)),
         "jaro_winkler" => Some(binary_str(args, "jaro_winkler", jaro_winkler)),
-        "token_set" => Some(binary_str(args, "token_set", token_set)),
+        "token_set" => Some(name_pair(args, "token_set", token_set, token_set_strict)),
         "jaccard" => Some(binary_str(args, "jaccard", jaccard)),
-        "name_similarity" => Some(binary_str(args, "name_similarity", name_similarity)),
+        "name_similarity" => Some(name_pair(
+            args,
+            "name_similarity",
+            name_similarity,
+            name_similarity_strict,
+        )),
         "address_similarity" => Some(binary_str(args, "address_similarity", address_similarity)),
         "exact" => Some(exact_dispatch(args)),
         "block_key" => Some(block_key_dispatch(args)),
@@ -495,6 +568,35 @@ fn binary_str(args: Vec<Value>, fname: &str, f: fn(&str, &str) -> f64) -> Stdlib
     Ok(Value::Float(f(a, b)))
 }
 
+/// The optional trailing `strict: Bool = false` argument. The default lives here
+/// because native defaults are applied by the dispatcher (`src/callnorm.rs`).
+fn strict_arg(args: &[Value], idx: usize, fname: &str) -> Result<bool, String> {
+    match args.get(idx) {
+        None => Ok(false),
+        Some(Value::Bool(strict)) => Ok(*strict),
+        Some(other) => Err(format!(
+            "{fname}: argument {} (strict) expected Bool, got {}",
+            idx + 1,
+            type_name(other)
+        )),
+    }
+}
+
+/// Two names plus the optional `strict` flag, which picks the scorer.
+fn name_pair(
+    args: Vec<Value>,
+    fname: &str,
+    default: fn(&str, &str) -> f64,
+    strict: fn(&str, &str) -> f64,
+) -> StdlibResult {
+    let scorer = if strict_arg(&args, 2, fname)? {
+        strict
+    } else {
+        default
+    };
+    binary_str(args, fname, scorer)
+}
+
 fn exact_dispatch(args: Vec<Value>) -> StdlibResult {
     let a = str_arg(&args, 0, "exact")?;
     let b = str_arg(&args, 1, "exact")?;
@@ -512,7 +614,9 @@ fn score_dispatch(args: Vec<Value>) -> StdlibResult {
     let aa = str_arg(&args, 1, "score")?;
     let nb = str_arg(&args, 2, "score")?;
     let ab = str_arg(&args, 3, "score")?;
-    let (name_score, addr_score, combined, verdict, best_signal) = score_pair(na, aa, nb, ab);
+    let strict = strict_arg(&args, 4, "score")?;
+    let (name_score, addr_score, combined, verdict, best_signal) =
+        score_pair_impl(na, aa, nb, ab, strict);
     Ok(Value::Struct {
         name: "MatchResult".into(),
         fields: vec![
@@ -653,6 +757,184 @@ mod tests {
         assert!(c3 > 0.7, "combined {c3}");
     }
 
+    /// Pairs covering containment, partial overlap, reordering, suffix
+    /// variants, no overlap, blanks and non-ASCII names.
+    const NAME_PAIRS: &[(&str, &str)] = &[
+        ("Bank", "Bank of America"),
+        ("Bank A", "Bank of America"),
+        ("Bank of America", "Bank of Texas"),
+        ("America", "Bank of America"),
+        ("Acme", "Acme Holdings LLC"),
+        ("Acme Corp", "Acme Corporation"),
+        ("Corporation Acme", "Acme Corp"),
+        ("Main Street Market", "Main Street Market LLC"),
+        ("Jane Smith", "Smith Jane M"),
+        ("Jane Smith", "SMITH, Jane"),
+        ("Zebra", "Acme"),
+        ("Café Zoë", "Café Zoë SARL"),
+        ("Acme", ""),
+        ("", ""),
+        ("&", "Acme"),
+    ];
+
+    #[test]
+    fn default_scores_are_unchanged_by_the_strict_option() {
+        assert_eq!(token_set("Bank", "Bank of America"), 1.0);
+        assert_eq!(name_similarity("Bank", "Bank of America"), 1.0);
+        assert!(close(
+            name_similarity("Bank of America", "Bank of Texas"),
+            0.9090909090909091
+        ));
+        let (name, addr, combined, verdict, _) = score_pair(
+            "Bank",
+            "100 Main St Dallas TX 75201",
+            "Bank of America",
+            "500 Elm St Houston TX 77002",
+        );
+        assert_eq!(name, 1.0);
+        assert!(close(addr, 0.8615384615384616), "addr {addr}");
+        assert!(close(combined, 0.9584615384615385), "combined {combined}");
+        assert_eq!(verdict, "match");
+    }
+
+    #[test]
+    fn strict_counts_the_words_only_one_side_has() {
+        // Contained names stop being perfect; the score is the full-word one.
+        assert!(close(
+            token_set_strict("Bank", "Bank of America"),
+            0.8615384615384616
+        ));
+        assert!(close(
+            name_similarity_strict("Bank", "Bank of America"),
+            0.8615384615384616
+        ));
+        // One extra word on the short side must not win the credit back.
+        assert!(name_similarity_strict("Bank A", "Bank of America") < 0.90);
+        assert!(name_similarity_strict("Bank of America", "Bank of Texas") < 0.90);
+        // Legal-suffix variants of a longer name stay above the match line.
+        assert!(name_similarity_strict("Main Street Market", "Main Street Market LLC") > 0.95);
+        // Order and punctuation are still ignored.
+        assert_eq!(token_set_strict("Jane Smith", "SMITH, Jane"), 1.0);
+        assert_eq!(
+            name_similarity_strict("Bank of America", "BANK OF AMERICA"),
+            1.0
+        );
+        // Blank handling matches the default scorers.
+        assert_eq!(token_set_strict("", ""), 1.0);
+        assert_eq!(token_set_strict("Bank", ""), 0.0);
+        assert_eq!(name_similarity_strict("", ""), 0.0);
+    }
+
+    #[test]
+    fn strict_is_symmetric_bounded_and_never_above_the_default() {
+        for (a, b) in NAME_PAIRS {
+            for (default, strict, what) in [
+                (token_set(a, b), token_set_strict(a, b), "token_set"),
+                (
+                    name_similarity(a, b),
+                    name_similarity_strict(a, b),
+                    "name_similarity",
+                ),
+            ] {
+                assert!(
+                    (0.0..=1.0).contains(&strict),
+                    "{what}({a:?}, {b:?}) = {strict}"
+                );
+                assert!(
+                    strict <= default,
+                    "{what}({a:?}, {b:?}): {strict} > {default}"
+                );
+            }
+            assert!(
+                close(token_set_strict(a, b), token_set_strict(b, a)),
+                "{a:?} / {b:?}"
+            );
+            assert!(
+                close(name_similarity_strict(a, b), name_similarity_strict(b, a)),
+                "{a:?} / {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_score_drops_the_false_match_and_keeps_the_real_ones() {
+        let dallas = "100 Main St Dallas TX 75201";
+        let houston = "500 Elm St Houston TX 77002";
+        let (_, addr, _, _, _) = score_pair("Bank", dallas, "Bank of America", houston);
+        let (name, strict_addr, combined, verdict, _) =
+            score_pair_strict("Bank", dallas, "Bank of America", houston);
+        assert!(close(name, 0.8615384615384616), "name {name}");
+        assert_eq!(strict_addr, addr, "strict must not touch the address score");
+        assert!(combined < 0.90, "combined {combined}");
+        assert_eq!(verdict, "probable");
+
+        // Same company at the same address, exact names, and exact names with
+        // no address are matches in both modes.
+        for (na, aa, nb, ab) in [
+            (
+                "Acme Corporation",
+                "123 Main St Austin TX 78701",
+                "ACME CORP",
+                "123 Main Street Austin, TX 78701",
+            ),
+            ("Bank of America", dallas, "BANK OF AMERICA", dallas),
+            ("Bank of America", "", "Bank of America", ""),
+        ] {
+            assert_eq!(
+                score_pair(na, aa, nb, ab).3,
+                "match",
+                "default {na:?} / {nb:?}"
+            );
+            assert_eq!(
+                score_pair_strict(na, aa, nb, ab).3,
+                "match",
+                "strict {na:?} / {nb:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_argument_is_optional_and_typed() {
+        let names = || {
+            vec![
+                Value::String("Bank".into()),
+                Value::String("Bank of America".into()),
+            ]
+        };
+        let call = |function: &str, flag: Option<Value>| {
+            let mut args = names();
+            args.extend(flag);
+            dispatch(function, args).expect("registered")
+        };
+        for function in ["token_set", "name_similarity"] {
+            assert!(matches!(call(function, None), Ok(Value::Float(f)) if f == 1.0));
+            assert!(
+                matches!(call(function, Some(Value::Bool(false))), Ok(Value::Float(f)) if f == 1.0)
+            );
+            assert!(
+                matches!(call(function, Some(Value::Bool(true))), Ok(Value::Float(f)) if f < 0.90)
+            );
+            // A flag of the wrong type is refused, never read as "off".
+            let refused = call(function, Some(Value::String("true".into()))).unwrap_err();
+            assert_eq!(
+                refused,
+                format!("{function}: argument 3 (strict) expected Bool, got String")
+            );
+        }
+        let record = vec![
+            Value::String("Bank".into()),
+            Value::String(String::new()),
+            Value::String("Bank of America".into()),
+            Value::String(String::new()),
+            Value::Int(1),
+        ];
+        let refused = dispatch("score", record).expect("registered").unwrap_err();
+        assert!(
+            refused.starts_with("score: argument 5 (strict) expected Bool"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn dispatch_routes() {
         let r = dispatch("normalize_name", vec![Value::String("  Acme Corp. ".into())]);
@@ -709,5 +991,25 @@ mod tests {
         // precision change to format_float_c fails here loudly instead of
         // silently loosening what the tolerance above actually proves.
         assert_eq!(interp.output[3], "0.961111", "6-significant-digit %g");
+    }
+
+    #[test]
+    fn strict_score_end_to_end() {
+        let src = r#"
+        fn main() {
+            let a = "100 Main St Dallas TX 75201"
+            let b = "500 Elm St Houston TX 77002"
+            print(recordlink.score("Bank", a, "Bank of America", b).verdict)
+            print(recordlink.score("Bank", a, "Bank of America", b, strict: false).verdict)
+            print(recordlink.score("Bank", a, "Bank of America", b, strict: true).verdict)
+            print(recordlink.score("Bank", a, "Bank of America", b, true).verdict)
+        }
+        "#;
+        let (tokens, lex_errs) = crate::lexer::tokenize(src);
+        assert!(lex_errs.is_empty(), "lex errors: {lex_errs:?}");
+        let program = crate::parser::Parser::parse(tokens).expect("parse error");
+        let mut interp = crate::interp::Interpreter::new();
+        interp.run(&program).expect("interp run failed");
+        assert_eq!(interp.output, ["match", "match", "probable", "probable"]);
     }
 }

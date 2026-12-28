@@ -49,6 +49,7 @@ use tallow::crypto_policy_pass::{CryptoPolicy, CryptoPolicyPass};
 use tallow::detection_pass::DetectionPass;
 use tallow::dp_pass::DPBudgetPass;
 use tallow::enclave_pass::EnclavePass;
+use tallow::engine_sources::SourceTree;
 use tallow::erasure_pass::ErasurePass;
 use tallow::he_pass::HePass;
 use tallow::hw_safety_pass::HwSafetyPass;
@@ -1069,6 +1070,16 @@ enum Command {
             value_parser = ["json", "text"]
         )]
         capabilities: Option<String>,
+
+        /// With --capabilities: the report format, as a separate option.
+        /// Wins over a format given to --capabilities itself.
+        #[arg(
+            long,
+            requires = "capabilities",
+            value_name = "FMT",
+            value_parser = ["json", "text"]
+        )]
+        format: Option<String>,
 
         /// With --capabilities: run guarded runtime probes (per-probe thread
         /// + 2s hard timeout) instead of the default pure-static source
@@ -2679,18 +2690,29 @@ fn run_relay_chat(name: &str, code: &str, relay_addr: &str) {
     println!("\nchat ended.");
 }
 
-/// Doctor check: verify the tallow crate resolves with `cargo metadata`
-/// (no build, fast). True when the command exits successfully.
-fn cargo_metadata_ok() -> bool {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::process::Command::new("cargo")
+/// Outcome of the doctor's `cargo-ok` check.
+#[derive(Debug, PartialEq, Eq)]
+enum CargoCheck {
+    Resolves,
+    Fails,
+    /// The crate this binary was built from is not on this machine.
+    NoCheckout,
+}
+
+/// Doctor check: verify the tallow crate at `manifest_dir` resolves with
+/// `cargo metadata` (no build, fast).
+fn check_cargo_metadata(manifest_dir: &std::path::Path) -> CargoCheck {
+    if !manifest_dir.join("Cargo.toml").is_file() {
+        return CargoCheck::NoCheckout;
+    }
+    let resolves = std::process::Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(manifest_dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success());
+    if resolves { CargoCheck::Resolves } else { CargoCheck::Fails }
 }
 
 fn configure_throughput_runtime(threads: Option<usize>, quiet: bool) {
@@ -6710,6 +6732,7 @@ fn real_main() -> anyhow::Result<()> {
         Command::Doctor {
             stdlib_scraper,
             capabilities,
+            format,
             probe,
             stdlib_drift,
             crypto_surface,
@@ -6741,7 +6764,8 @@ fn real_main() -> anyhow::Result<()> {
             // it can be piped straight into `python3 -m json.tool` etc.
             // Default classification is static (no handler execution); pass
             // --probe for guarded runtime verification.
-            if let Some(fmt) = capabilities.as_deref() {
+            if let Some(inline) = capabilities.as_deref() {
+                let fmt = format.as_deref().unwrap_or(inline);
                 return emit_capabilities_report(fmt, probe);
             }
             // Operator health check. Runs a default basic check set with clear
@@ -6794,14 +6818,17 @@ fn real_main() -> anyhow::Result<()> {
             }
 
             // Check 3: cargo-ok — the tallow crate resolves (cargo metadata,
-            // no build).
-            let cargo_ok = cargo_metadata_ok();
-            human!(
-                "[{}] cargo-ok (cargo metadata --no-deps)",
-                if cargo_ok { "PASS" } else { "FAIL" }
-            );
-            if !cargo_ok {
-                failures.push("cargo-ok".to_string());
+            // no build). It is about a source checkout, so an installed copy
+            // skips it: there is no crate there and nothing for a user to fix.
+            match check_cargo_metadata(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))) {
+                CargoCheck::Resolves => human!("[PASS] cargo-ok (cargo metadata --no-deps)"),
+                CargoCheck::Fails => {
+                    human!("[FAIL] cargo-ok (cargo metadata --no-deps)");
+                    failures.push("cargo-ok".to_string());
+                }
+                CargoCheck::NoCheckout => {
+                    human!("[SKIP] cargo-ok (source checkouts only; this is an installed copy)");
+                }
             }
 
             // Check 4: stdlib-scraper surface report (declaration + runtime
@@ -6826,9 +6853,9 @@ fn real_main() -> anyhow::Result<()> {
             for entry in REQUIRED_SURFACES {
                 let (name, module) = entry.split_once(':').expect("surface:module pair");
                 let function = name.rsplit('.').next().unwrap_or(name);
-                let declared = stdlib_declaration_contains(module, function);
-                let runtime_dispatch = stdlib_dispatches(name, module);
-                let has_tests = stdlib_surface_has_tests(module);
+                let declared = stdlib_declaration_contains(engine_sources(), module, function);
+                let runtime_dispatch = stdlib_dispatches(engine_sources(), name, module);
+                let has_tests = stdlib_surface_has_tests(engine_sources(), module);
 
                 let status = if declared && runtime_dispatch && has_tests {
                     "pass"
@@ -17441,14 +17468,27 @@ fn run_cloud_audit(
     }
 }
 
+// ── Doctor: engine sources ──────────────────────────────────────────────────
+
+/// The engine's own sources, packed by `build.rs`. Every source-reading doctor
+/// report takes this tree and never a path, so it gives the same answer in an
+/// installed copy as in a checkout (issue #103). It lives in the binary and not
+/// the library because compiled Tallow programs link the library.
+static ENGINE_SOURCES_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/engine_sources.gz"));
+
+fn engine_sources() -> &'static SourceTree {
+    static TREE: std::sync::OnceLock<SourceTree> = std::sync::OnceLock::new();
+    TREE.get_or_init(|| {
+        SourceTree::from_archive(ENGINE_SOURCES_GZ)
+            .expect("the archive build.rs wrote is part of this binary")
+    })
+}
+
 // ── Doctor: scraper-critical stdlib surface helpers ─────────────────────────
 
 /// Check that `stdlib/<module>.tl` declares the given function/method name.
-fn stdlib_declaration_contains(module: &str, function: &str) -> bool {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("stdlib")
-        .join(format!("{module}.tl"));
-    let Ok(source) = std::fs::read_to_string(&path) else {
+fn stdlib_declaration_contains(sources: &SourceTree, module: &str, function: &str) -> bool {
+    let Some(source) = sources.get(&format!("stdlib/{module}.tl")) else {
         return false;
     };
     // Any "fn <name>" declaration (native, free, or impl method) counts.
@@ -17470,47 +17510,24 @@ fn stdlib_declaration_contains(module: &str, function: &str) -> bool {
 /// surfaces ("Response.text", "HtmlDocument.select") through interp builtins
 /// or dispatch_method. A source-level presence check in the module's Rust
 /// file (or interp) is the honest dependency-free proxy.
-fn stdlib_dispatches(surface: &str, module: &str) -> bool {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = vec![
-        manifest.join("src/stdlib/mod.rs"),
-        manifest.join("src/interp.rs"),
-        // Method-style surfaces are often implemented inline in interp.rs;
-        // also check by bare method name there. Module file checked too.
-    ];
-    let module_rs = manifest.join(format!("src/stdlib/{module}.rs"));
-    if module_rs.exists() {
-        files.push(module_rs);
-    }
+fn stdlib_dispatches(sources: &SourceTree, surface: &str, module: &str) -> bool {
+    let module_rs = format!("src/stdlib/{module}.rs");
+    // Method-style surfaces are often implemented inline in interp.rs; also
+    // check by bare method name there. Module file checked too.
+    let files = ["src/stdlib/mod.rs", "src/interp.rs", module_rs.as_str()];
     let method = surface.rsplit('.').next().unwrap_or(surface);
-    files.iter().any(|p| {
-        std::fs::read_to_string(p)
-            .map(|src| src.contains(surface) || src.contains(&format!("\"{method}\"")))
-            .unwrap_or(false)
-    })
+    let quoted_method = format!("\"{method}\"");
+    files
+        .iter()
+        .filter_map(|path| sources.get(path))
+        .any(|src| src.contains(surface) || src.contains(&quoted_method))
 }
 
 /// Check that the module has at least one #[cfg(test)] unit in its Rust file.
-fn stdlib_surface_has_tests(module: &str) -> bool {
-    let candidates = [
-        format!("src/stdlib/{module}.rs"),
-        format!("src/stdlib/{module}_method.rs"),
-    ];
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    candidates.iter().any(|rel| {
-        let p = manifest.join(rel);
-        std::fs::read_to_string(&p)
-            .map(|src| src.contains("#[cfg(test)]") || src.contains("#[test]"))
-            .unwrap_or(false)
-            // Method-host modules may live in interp/html dispatch instead;
-            // fall back to the shared integration test file.
-            || manifest
-                .join("tests")
-                .join("stdlib_dispatch.rs")
-                .metadata()
-                .map(|m| m.len() > 0)
-                .unwrap_or(false)
-    })
+fn stdlib_surface_has_tests(sources: &SourceTree, module: &str) -> bool {
+    sources
+        .get(&format!("src/stdlib/{module}.rs"))
+        .is_some_and(|src| src.contains("#[cfg(test)]") || src.contains("#[test]"))
 }
 
 // ── Doctor: capabilities report (roadmap #8, 2026-09-05) ────────────────────
@@ -18716,7 +18733,7 @@ fn arm_exits_process(arm: &DispatchArm, file_orig: &str, file_san: &str) -> bool
 /// and argument-shape panics are impossible. `--probe` opts into guarded
 /// runtime verification (per-probe thread + catch_unwind + hard timeout).
 fn scan_module_cap(
-    manifest: &std::path::Path,
+    sources: &SourceTree,
     canonical: &str,
     aliases: &[String],
     interp_src: &str,
@@ -18844,9 +18861,9 @@ fn scan_module_cap(
 
     // stdlib/<module>.tl declarations.
     let tl_rel = format!("stdlib/{canonical}.tl");
-    let tl_path = manifest.join(&tl_rel);
-    if let Ok(tl_src) = std::fs::read_to_string(&tl_path) {
-        sig.declared = parse_tl_decls(&tl_src);
+    let tl_src = sources.get(&tl_rel);
+    if let Some(tl_src) = tl_src {
+        sig.declared = parse_tl_decls(tl_src);
         for d in &sig.declared {
             let tl_evidence = format!("{tl_rel}:{}: fn {}", d.line, d.name);
             // 1) dispatch probe through candidate module keys.
@@ -19028,7 +19045,7 @@ fn scan_module_cap(
         "summary": summary,
         "aliases": sig.aliases,
         "source_file": if rs_src.is_empty() { serde_json::Value::Null } else { serde_json::json!(rs_rel) },
-        "declaration_file": if std::path::Path::new(&tl_path).exists() { serde_json::json!(tl_rel) } else { serde_json::Value::Null },
+        "declaration_file": if tl_src.is_some() { serde_json::json!(tl_rel) } else { serde_json::Value::Null },
         "declared_fns": sig.declared.len(),
         "reachable_fns": sig.declared_dispatch_reachable.iter().chain(sig.declared_inline_reachable.iter()).cloned().collect::<Vec<_>>(),
         "unreachable_fns": sig.declared.iter().filter(|d| {
@@ -19084,11 +19101,10 @@ fn rfc3339_utc_now() -> String {
 /// `reason` always carries the evidence (source excerpt), so a status can be
 /// audited without re-running the tool.
 fn crypto_function_rows(
-    manifest: &std::path::Path,
+    sources: &SourceTree,
     cache: &ModuleSourceCache,
 ) -> Vec<serde_json::Value> {
-    let decl_path = manifest.join("stdlib/crypto.tl");
-    let decl = std::fs::read_to_string(&decl_path).unwrap_or_default();
+    let decl = sources.get("stdlib/crypto.tl").unwrap_or_default();
     let mut names: Vec<String> = Vec::new();
     for line in decl.lines() {
         // Column 0 only: indented `fn`s are members of a declared module block
@@ -19244,28 +19260,139 @@ fn first_quoted(src: &str) -> Option<String> {
     }
 }
 
+/// Every Cargo feature of this crate and whether this binary has it.
+/// `cargo_feature_list_matches_the_manifest` fails when one is missing here.
+fn cargo_features() -> std::collections::BTreeMap<&'static str, bool> {
+    macro_rules! features {
+        ($($name:literal),+ $(,)?) => {
+            [$(($name, cfg!(feature = $name))),+].into_iter().collect()
+        };
+    }
+    features![
+        "aegis",
+        "circumvention",
+        "dangerous_skip_verify",
+        "fhe",
+        "http2-fingerprint",
+        "io-uring-backend",
+        "jit",
+        "mls",
+        "packet-capture",
+        "parquet-storage",
+        "pq-legacy",
+        "real-ml",
+        "redis-backend",
+        "s3-storage",
+        "stealth-http",
+        "tor",
+        "zk",
+    ]
+}
+
+/// Can this binary run `module.function`, in the interpreter and in a compiled
+/// program? Returned in that order.
+///
+/// Native support is codegen's own answer: a one-line program making the call
+/// is lowered to LLVM IR in memory, which needs no clang and runs nothing. For
+/// a module that compiled programs reach through the interpreter's dispatch,
+/// codegen accepts any name and leaves an unknown one to fail when it runs, so
+/// the dispatch has to know the function as well.
+fn call_support(module: &str, function: &str, args: &str) -> (bool, bool) {
+    let interpreted = tallow::stdlib::dispatch(module, function, vec![]).is_some();
+    let lowers = || {
+        let source =
+            format!("import tallow.{module}\nfn main() {{\n    let r = {module}.{function}({args})\n}}\n");
+        let (tokens, errors) = tallow::lexer::tokenize(&source);
+        if !errors.is_empty() {
+            return false;
+        }
+        let Ok(program) = tallow::parser::Parser::parse(tokens) else {
+            return false;
+        };
+        let (env, _) = TypeChecker::new(&program).check();
+        CodeGen::new(&program, &env).emit_module().is_ok()
+    };
+    (interpreted, interpreted && lowers())
+}
+
+/// The `build` section of the capability report: what this binary was compiled
+/// with, answered by the binary itself rather than by a scan of its sources.
+///
+/// In `capabilities`, `compiled_in` means the interpreter has the feature and
+/// `native` means compiled programs can use it too.
+fn build_facts() -> serde_json::Value {
+    let features = cargo_features();
+    let always_built = |module: &str, function: &str, args: &str| {
+        let (compiled_in, native) = call_support(module, function, args);
+        serde_json::json!({ "compiled_in": compiled_in, "native": native })
+    };
+    // Without its feature a surface is still dispatched, to an arm that only
+    // refuses, so the feature decides.
+    let optional = |feature: &str, function: &str, args: &str| {
+        let compiled_in = features.get(feature).copied().unwrap_or(false);
+        let native = compiled_in && call_support("crypto", function, args).1;
+        serde_json::json!({ "compiled_in": compiled_in, "native": native })
+    };
+    let cdc_offsets = always_built("fs", "cdc_offsets", "\"f\", 2, 4, 8");
+    let decimal = always_built("decimal", "decimal_add", "\"1\", \"2\", 2");
+    let zk = optional("zk", "zk_range_verify", "\"\", \"\", 8");
+    let fhe = optional("fhe", "fhe_keygen", "");
+    let toolchain = tallow::codegen::NativeToolchain::detect();
+    let usable = toolchain.is_usable();
+    let (clang, clang_problem) = match toolchain.clang {
+        Ok(command) => (Some(command), None),
+        Err(reason) => (None, Some(reason)),
+    };
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "git": option_env!("GIT_HASH").unwrap_or("unknown"),
+        "built_at": option_env!("BUILD_DATE").unwrap_or("dev"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "cargo_features": features,
+        "capabilities": {
+            "fs.cdc_offsets": cdc_offsets,
+            "decimal": decimal,
+            "zk": zk,
+            "fhe": fhe,
+            "native_codegen": {
+                "compiled_in": true,
+                "usable_here": usable,
+                "clang": clang,
+                "clang_problem": clang_problem,
+                "runtime_library": toolchain.runtime_library,
+            },
+        },
+    })
+}
+
 /// Build the full tallow.doctor.capabilities.v1 report value.
 ///
 /// `probe == false` (default): pure static classification — no dispatch
 /// handler is executed, so the report cannot hang or ICE on argument shape.
 /// `probe == true`: opt-in guarded runtime verification.
-fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mod_rs_path = manifest.join("src/stdlib/mod.rs");
-    let interp_rs_path = manifest.join("src/interp.rs");
-    let mod_rs = std::fs::read_to_string(&mod_rs_path)
-        .map_err(|e| format!("read {}: {e}", mod_rs_path.display()))?;
-    let interp_src = std::fs::read_to_string(&interp_rs_path)
-        .map_err(|e| format!("read {}: {e}", interp_rs_path.display()))?;
+fn build_capabilities_report(
+    sources: &SourceTree,
+    probe: bool,
+) -> Result<serde_json::Value, String> {
+    let required = |path: &str| {
+        sources
+            .get(path)
+            .ok_or_else(|| format!("{path} is not in the engine source tree"))
+    };
+    let mod_rs = required("src/stdlib/mod.rs")?;
+    let interp_src = required("src/interp.rs")?;
 
-    let (table, all_keys) = parse_dispatch_table(&mod_rs);
+    let (table, all_keys) = parse_dispatch_table(mod_rs);
     // Pre-parse every registered module's Rust surface once. Alias keys map
     // to the same parsed module so static resolution across CAPITAL
     // namespaces never re-reads files.
     let mut cache: ModuleSourceCache = ModuleSourceCache::new();
     for (canonical, aliases) in &table {
-        let rs_path = manifest.join(format!("src/stdlib/{canonical}.rs"));
-        let src = std::fs::read_to_string(&rs_path).unwrap_or_default();
+        let src = sources
+            .get(&format!("src/stdlib/{canonical}.rs"))
+            .unwrap_or_default()
+            .to_string();
         let san = sanitize_source(&src);
         let arms = match fn_body_range(&san, "pub fn dispatch(") {
             Some((s0, e0)) => parse_dispatch_arms(&src[s0..e0]),
@@ -19286,7 +19413,7 @@ fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
     let mut by_status: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     for (canonical, aliases) in &table {
-        let rec = scan_module_cap(&manifest, canonical, aliases, &interp_src, &all_keys, &cache, probe);
+        let rec = scan_module_cap(sources, canonical, aliases, interp_src, &all_keys, &cache, probe);
         let st = rec["status"].as_str().unwrap_or("unverified").to_string();
         *by_status.entry(st).or_insert(0) += 1;
         modules.push(rec);
@@ -19296,7 +19423,7 @@ fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
     // `doctor --stdlib-drift` (tallow::stdlib::surface), so the two reports
     // agree. The scan above still supplies status evidence and probes.
     {
-        let audit = tallow::stdlib::surface::audit(&manifest);
+        let audit = tallow::stdlib::surface::audit(sources);
         for rec in modules.iter_mut() {
             let Some(file) = rec
                 .get("declaration_file")
@@ -19347,7 +19474,7 @@ fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
         .iter_mut()
         .find(|m| m.get("module").and_then(|v| v.as_str()) == Some("crypto"))
     {
-        let fns = crypto_function_rows(&manifest, &cache);
+        let fns = crypto_function_rows(sources, &cache);
         let mut counts = std::collections::BTreeMap::new();
         for f in &fns {
             let st = f["status"].as_str().unwrap_or("unknown").to_string();
@@ -19420,6 +19547,7 @@ fn build_capabilities_report(probe: bool) -> Result<serde_json::Value, String> {
         "schema_version": CAPABILITIES_SCHEMA_VERSION,
         "probe_mode": probe,
         "generated_at": rfc3339_utc_now(),
+        "build": build_facts(),
         "counts": {
             "modules": modules.len(),
             "cli_commands": cli_commands.len(),
@@ -19457,8 +19585,7 @@ fn emit_stdlib_drift_report() -> i32 {
     // cannot disagree. The old line scanner counted a declaration as reachable
     // whenever its module was registered, which is how it reported 0
     // unreachable while --capabilities reported 240 unreachable functions.
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let audit = tallow::stdlib::surface::audit(manifest);
+    let audit = tallow::stdlib::surface::audit(engine_sources());
     let mut report = tallow::stdlib::surface::drift_report(&audit);
     report["generated_at"] = serde_json::json!(format_iso8601());
     println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
@@ -19903,21 +20030,16 @@ fn build_crypto_surface_report(
     })
 }
 
-/// Read the repo files and emit the crypto-surface report on stdout.
+/// Emit the crypto-surface report on stdout.
 fn emit_crypto_surface_report() -> i32 {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let tl_path = manifest.join("stdlib/crypto.tl");
-    let Ok(tl_src) = std::fs::read_to_string(&tl_path) else {
-        eprintln!("crypto-surface: cannot read {}", tl_path.display());
+    let sources = engine_sources();
+    let Some(tl_src) = sources.get("stdlib/crypto.tl") else {
+        eprintln!("crypto-surface: stdlib/crypto.tl is not in the engine source tree");
         return 2;
     };
     let corpora: Vec<(String, String)> = ["src/interp.rs", "src/stdlib/crypto.rs"]
         .iter()
-        .filter_map(|rel| {
-            std::fs::read_to_string(manifest.join(rel))
-                .ok()
-                .map(|s| ((*rel).to_string(), s))
-        })
+        .filter_map(|rel| sources.get(rel).map(|s| ((*rel).to_string(), s.to_string())))
         .collect();
     if corpora.len() != 2 {
         // A guard that cannot see its evidence corpus must not report green.
@@ -19927,7 +20049,7 @@ fn emit_crypto_surface_report() -> i32 {
         );
         return 2;
     }
-    let report = build_crypto_surface_report(&tl_src, &corpora);
+    let report = build_crypto_surface_report(tl_src, &corpora);
     println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     if report["offender_count"].as_u64().unwrap_or(1) == 0 {
         0
@@ -20359,7 +20481,7 @@ mod doctor_conformance_tests;
 /// guarded runtime probes (per-probe thread + 2s timeout) that refine the
 /// static verdicts.
 fn emit_capabilities_report(fmt: &str, probe: bool) -> anyhow::Result<()> {
-    let report = match build_capabilities_report(probe) {
+    let report = match build_capabilities_report(engine_sources(), probe) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: capability scan failed: {e}");
@@ -20396,6 +20518,39 @@ fn emit_capabilities_report(fmt: &str, probe: bool) -> anyhow::Result<()> {
                 report["generated_at"].as_str().unwrap_or("?")
             );
             println!();
+            let build = &report["build"];
+            println!(
+                "build: tallow {} (git {}, {} {})",
+                build["version"].as_str().unwrap_or("?"),
+                build["git"].as_str().unwrap_or("?"),
+                build["os"].as_str().unwrap_or("?"),
+                build["arch"].as_str().unwrap_or("?")
+            );
+            let enabled: Vec<&str> = build["cargo_features"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, on)| on.as_bool() == Some(true))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            println!("cargo features: {}", enabled.join(", "));
+            for (name, facts) in build["capabilities"].as_object().into_iter().flatten() {
+                let yes_no = |key: &str| if facts[key].as_bool() == Some(true) { "yes" } else { "no" };
+                if name == "native_codegen" {
+                    println!(
+                        "  {name:<16} compiled in: {:<4} usable here: {}",
+                        yes_no("compiled_in"),
+                        yes_no("usable_here")
+                    );
+                } else {
+                    println!(
+                        "  {name:<16} compiled in: {:<4} native: {}",
+                        yes_no("compiled_in"),
+                        yes_no("native")
+                    );
+                }
+            }
+            println!();
             println!("by status:");
             for (st, n) in report["counts"]["by_status"].as_object().unwrap_or(&serde_json::Map::new()) {
                 println!("  {st}: {}", n.as_u64().unwrap_or(0));
@@ -20428,6 +20583,10 @@ fn emit_capabilities_report(fmt: &str, probe: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 #[path = "main_tests/capabilities_report_tests.rs"]
 mod capabilities_report_tests;
+
+#[cfg(test)]
+#[path = "main_tests/doctor_installed_tests.rs"]
+mod doctor_installed_tests;
 
 
 
