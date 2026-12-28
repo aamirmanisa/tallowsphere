@@ -29,18 +29,22 @@ jobs:
         include:
           - label: linux-x86_64
             os: ubuntu-24.04
+            native: true
           - label: linux-aarch64
             os: ubuntu-24.04-arm
+            native: true
           - label: macos-aarch64
             os: macos-15
+            native: true
           - label: macos-x86_64
             os: macos-15-intel
+            native: true
           # The interpreter only: build.rs says why.
           - label: windows-x86_64
             os: windows-latest
             native: false
     env:
-      FEATURES: ${{ matrix.native != false && '--features=native' || '' }}
+      FEATURES: ${{ matrix.native && '--features=native' || '' }}
       # Two settings that only the archives that ship pay for. Thin LTO links
       # the whole engine into every binary again. And with panic=abort Cargo
       # builds the engine a second time for the crate tests, whose harness has
@@ -105,7 +109,7 @@ jobs:
         run: bash crates/tallow-copy/tests/smoke.sh
 
       - name: End-to-end suite, compiled code
-        if: matrix.native != false
+        if: matrix.native
         shell: bash
         env:
           TALLOW_REQUIRE_NATIVE: '1'
