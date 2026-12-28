@@ -913,7 +913,14 @@ fn receive_v2(opts: Options) -> Result<i64> {
         bail "protocol v2 needs a CDC manifest v2, got v" + manifest.version.to_string()
     }
     let folds = ignores_case(opts.src)?
-    let problem = names_problem(opts.src, manifest.rels, folds)
+    var problem = names_problem(opts.src, manifest.rels, folds)
+    if problem == "" && rewrites_names(opts.src)? {
+        for rel in manifest.rels {
+            if is_rewritten(rel) {
+                problem = "refused a name that this folder would store as another: " + rel
+            }
+        }
+    }
     if problem != "" {
         fs.delete(tmp_manifest)
         ctrl_write(control.id, "refuse manifest-names")

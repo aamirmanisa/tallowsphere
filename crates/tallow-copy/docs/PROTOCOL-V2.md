@@ -114,6 +114,8 @@ Before it sends the first want-list, the receiver checks every name in
 the manifest. It answers `refuse manifest-names` when one is not a plain
 relative path, repeats another, uses a file as a folder, would replace a
 folder, leads through a link inside DST, or is one of its own state files.
+On Windows it also refuses names that would be stored as another, such as
+`a.` and `a:b`.
 The sender refuses a source with entries it cannot read, and names that
 the line format cannot hold, before it connects.
 

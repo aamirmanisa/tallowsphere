@@ -819,6 +819,16 @@ if [ "$rc" -eq 1 ] && grep -q 'second entry for one file' "$ROOT/out.log"; then
 else
   fail "unpack of a repeated name rc=$rc"
 fi
+# Windows drops a dot at the end of a name: "one." would replace "one".
+"$ROOT/fixture" pack-edit "$ROOT/pc/p" "$ROOT/pc/bad" ' empty' ' one.' || exit 1
+run unpack "$ROOT/pc/bad" "$ROOT/pc/out4"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(find "$ROOT/pc/out4" -name 'one*' | wc -l | tr -d ' ')" = 2 ]; then
+  pass "unpack keeps one and one. apart"
+elif [ "$rc" -eq 1 ] && grep -q 'would store as another' "$ROOT/out.log" && [ -z "$(find "$ROOT/pc/out4" -type f)" ]; then
+  pass "unpack refuses a name that is stored as another here"
+else
+  fail "unpack of a name with a dot at the end rc=$rc"; tail -3 "$ROOT/out.log"
+fi
 if [ "$LINKS_OK" = 1 ]; then
   mkdir "$ROOT/pc/other"; ln -s ../other "$ROOT/pc/dst/sub"
   run unpack "$ROOT/pc/p" "$ROOT/pc/dst"; rc=$?
@@ -886,7 +896,7 @@ fn show(what: String, problem: String) {
 }
 fn main() {
     let dst = env.args()[0]
-    let plain: []String = ["a", "a b", "a-b", "a.txt", "A", "sub/a", "sub b/a", "...", "ü/文"]
+    let plain: []String = ["a", "a b", "a-b", "a.txt", "A", "sub/a", "sub b/a", "...a", "ü/文"]
     show("plain", names_problem(dst, plain, false))
     show("folded", names_problem(dst, plain, true))
     let twice: []String = ["b", "a", "b"]
@@ -906,6 +916,9 @@ fn main() {
     let linked: []String = ["linked/a"]
     show("linked", names_problem(dst, linked, false))
     let short: []String = ["a"]
+    if is_rewritten("a.") && is_rewritten("a /b") && is_rewritten("a:b") && is_rewritten("a\\b") && !is_rewritten("..a/b c.d") {
+        print("rewritten")
+    }
     if same_names(plain, plain) && !same_names(plain, short) && !same_names(short, folder) {
         print("compared")
     }
@@ -916,7 +929,7 @@ mkdir -p "$ROOT/nmdst/folder"
 ln -s folder "$ROOT/nmdst/linked" 2>/dev/null
 "$TALLOW" run --interpret "$ROOT/names.tl" -- "$ROOT/nmdst" >"$ROOT/out.log" 2>&1
 names_want=ok
-for want in 'plain fine' 'folded refused two entries' 'twice refused two entries' 'both refused two entries' 'folder refused to replace a directory' 'compared'; do
+for want in 'plain fine' 'folded refused two entries' 'twice refused two entries' 'both refused two entries' 'folder refused to replace a directory' 'rewritten' 'compared'; do
   grep -q "^$want" "$ROOT/out.log" || names_want="missing: $want"
 done
 [ "$(grep -c '^bad refused path' "$ROOT/out.log")" -eq 7 ] || names_want="a bad path passed"

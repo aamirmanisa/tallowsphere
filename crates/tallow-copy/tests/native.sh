@@ -542,6 +542,16 @@ if [ "$rc" -eq 1 ] && grep -q 'second entry for one file' "$ROOT/out.log"; then
 else
   fail "unpack of a repeated name rc=$rc"
 fi
+# Windows drops a dot at the end of a name: "one." would replace "one".
+"$ROOT/fixture" pack-edit "$ROOT/pc/p" "$ROOT/pc/bad" ' empty' ' one.' || exit 1
+run unpack "$ROOT/pc/bad" "$ROOT/pc/out4"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(find "$ROOT/pc/out4" -name 'one*' | wc -l | tr -d ' ')" = 2 ]; then
+  pass "unpack keeps one and one. apart"
+elif [ "$rc" -eq 1 ] && grep -q 'would store as another' "$ROOT/out.log" && [ -z "$(find "$ROOT/pc/out4" -type f)" ]; then
+  pass "unpack refuses a name that is stored as another here"
+else
+  fail "unpack of a name with a dot at the end rc=$rc"; tail -3 "$ROOT/out.log"
+fi
 if [ "$LINKS_OK" = 1 ]; then
   mkdir "$ROOT/pc/other"; ln -s ../other "$ROOT/pc/dst/sub"
   run unpack "$ROOT/pc/p" "$ROOT/pc/dst"; rc=$?

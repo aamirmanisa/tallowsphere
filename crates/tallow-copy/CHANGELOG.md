@@ -30,6 +30,6 @@ The first release with downloads. Earlier versions ran from a checkout of the Ta
 - `unpack`, `copy` and `move` verify new files before they replace existing ones, empty files can be packed, and a move onto the source itself is refused.
 - `pack` reads the archive back and compares every file before it reports success, and puts it in place only then. A full disk no longer leaves a short archive that counts as verified.
 - `copy --delete` prunes nothing when part of the source could not be read.
-- Names that the destination cannot tell apart, such as `A` and `a` on many network shares, are refused instead of replacing each other.
+- Names that the destination cannot tell apart, such as `A` and `a` on many network shares, are refused instead of replacing each other. On Windows, `unpack` and `receive` also refuse names that it would store under another name, such as `a.`.
 - `copy` and `move` refuse a destination that leads back into the source through a link.
 - `receive` checks every name before it asks for data, and replaces files only after all of them have passed their hash check.

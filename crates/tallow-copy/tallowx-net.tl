@@ -1134,6 +1134,29 @@ fn ignores_case(dir: String) -> Result<bool> {
     Ok(hit)
 }
 
+/// Does the folder `dir` store some names under another one? Windows drops a
+/// dot at the end of a name, so two names can become one file there.
+fn rewrites_names(dir: String) -> Result<bool> {
+    let marker = free_part(dir + "/dot")
+    fs.write_file(marker, "")?
+    let hit = fs.exists(marker + ".")
+    fs.delete(marker)
+    Ok(hit)
+}
+
+/// Is `rel` a path that such a folder stores under another name? A dot or a
+/// space at the end is dropped, a backslash starts a new folder, and what
+/// follows a colon names a stream of the file before it.
+fn is_rewritten(rel: String) -> bool {
+    var hit = rel.contains("\\") || rel.contains(":")
+    for part in rel.split("/") {
+        if part.ends_with(".") || part.ends_with(" ") {
+            hit = true
+        }
+    }
+    hit
+}
+
 /// Does names[at] already appear before position `at`?
 fn repeated(names: []String, at: i64) -> bool {
     let want = names[at]
@@ -2134,6 +2157,16 @@ fn unpack_tree(opts: Options) -> Result<i64> {
         }
     }
     mkdir_p(dst)?
+    if rewrites_names(dst)? {
+        for line in lines {
+            if line.starts_with("file ") {
+                let rel = pack_line_rel(line)
+                if is_rewritten(rel) {
+                    bail "refused a name that this folder would store as another: " + rel
+                }
+            }
+        }
+    }
     let folds = ignores_case(dst)?
     // Names already handled, as the destination tells them apart.
     var keys: []String = []
@@ -3721,7 +3754,14 @@ fn receive_v2(opts: Options) -> Result<i64> {
         bail "protocol v2 needs a CDC manifest v2, got v" + manifest.version.to_string()
     }
     let folds = ignores_case(opts.src)?
-    let problem = names_problem(opts.src, manifest.rels, folds)
+    var problem = names_problem(opts.src, manifest.rels, folds)
+    if problem == "" && rewrites_names(opts.src)? {
+        for rel in manifest.rels {
+            if is_rewritten(rel) {
+                problem = "refused a name that this folder would store as another: " + rel
+            }
+        }
+    }
     if problem != "" {
         fs.delete(tmp_manifest)
         ctrl_write(control.id, "refuse manifest-names")
