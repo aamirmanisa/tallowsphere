@@ -335,6 +335,26 @@ jobs:
         # or `skip:<reason>`; the `run` ones are executed here. An unmarked block
         # is a failure, because silence is how an example rots into a lie.
         run: target/debug/tallow gate docs-examples --bin target/debug/tallow
+      - name: Doctor reports work without the source tree
+        # An installed copy runs where no checkout exists. Cover this one with
+        # an empty filesystem, in a private mount namespace, and run every
+        # doctor report from a copy of the binary outside it (issue #103).
+        if: matrix.shard == 0
+        run: |
+          set -euo pipefail
+          installed=$(mktemp -d)
+          cp target/debug/tallow "$installed/"
+          sudo unshare --mount bash -euo pipefail -c '
+            mount -t tmpfs none "$1"
+            cd "$2"
+            test ! -e "$1/Cargo.toml"
+            ./tallow doctor
+            ./tallow doctor --stdlib-scraper > /dev/null
+            ./tallow doctor --stdlib-drift > /dev/null
+            ./tallow doctor --crypto-surface > /dev/null
+            ./tallow doctor --capabilities --format json |
+              jq -e "(.modules | length) > 100 and .build.capabilities[\"fs.cdc_offsets\"].native"
+          ' _ "$GITHUB_WORKSPACE" "$installed"
       - name: Native release example integration (engine dependent)
         if: matrix.shard == 0
         run: cargo test --locked --manifest-path tools/forge/Cargo.toml --test release_examples -- --include-ignored

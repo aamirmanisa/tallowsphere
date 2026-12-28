@@ -33614,6 +33614,30 @@ fn clang_unavailable_reason() -> String {
     }
 }
 
+/// What native compilation needs from this machine, for `tallow doctor`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeToolchain {
+    /// The clang command that works, or why none does.
+    pub clang: Result<String, String>,
+    /// The runtime archive compiled programs link against.
+    pub runtime_library: Option<String>,
+}
+
+impl NativeToolchain {
+    /// Look for the tools the way `tallow build` does.
+    pub fn detect() -> Self {
+        Self {
+            clang: find_clang().ok_or_else(clang_unavailable_reason),
+            runtime_library: find_runtime_lib(),
+        }
+    }
+
+    /// Can a program that uses the runtime be compiled and linked here?
+    pub fn is_usable(&self) -> bool {
+        self.clang.is_ok() && self.runtime_library.is_some()
+    }
+}
+
 fn find_clang() -> Option<String> {
     match probe_clang() {
         ClangProbe::Usable(path) => Some(path),

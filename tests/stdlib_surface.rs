@@ -26,9 +26,15 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+fn audit() -> tallow::stdlib::surface::Audit {
+    let sources = tallow::engine_sources::SourceTree::from_dir(root())
+        .expect("the engine sources in this checkout are readable");
+    tallow::stdlib::surface::audit(&sources)
+}
+
 #[test]
 fn every_declaration_has_an_implementation() {
-    let audit = tallow::stdlib::surface::audit(root());
+    let audit = audit();
     assert!(
         audit.rows.len() > 1000,
         "the whole stdlib must be classified, got {} declarations",
@@ -51,7 +57,7 @@ fn every_declaration_has_an_implementation() {
 
 #[test]
 fn native_and_declaration_gaps_only_shrink() {
-    let audit = tallow::stdlib::surface::audit(root());
+    let audit = audit();
     let current: BTreeSet<String> = audit
         .baseline_lines()
         .into_iter()
@@ -90,7 +96,7 @@ fn native_and_declaration_gaps_only_shrink() {
 
 #[test]
 fn doctor_drift_report_uses_the_same_classifier() {
-    let audit = tallow::stdlib::surface::audit(root());
+    let audit = audit();
     let report = tallow::stdlib::surface::drift_report(&audit);
     assert_eq!(report["schema"], "tallow.doctor.stdlib_drift.v2");
     assert_eq!(report["decls_total"], audit.rows.len());

@@ -8,6 +8,9 @@
 //! retrigger rebuilds on every `git add`.
 use std::process::Command;
 
+#[path = "src/engine_sources/source_set.rs"]
+mod source_set;
+
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(cmd).args(args).output().ok()?;
     if !out.status.success() {
@@ -52,6 +55,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     check_rustflags_kept_target_features();
     emit_stdlib_declarations();
+    emit_engine_sources();
     guard_dalek_avx512_backend();
 }
 
@@ -205,4 +209,36 @@ fn emit_stdlib_declarations() {
     let dest =
         Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("stdlib_declarations.rs");
     std::fs::write(&dest, out).expect("write stdlib_declarations.rs");
+}
+
+/// Pack the Rust sources `tallow doctor` classifies into
+/// `OUT_DIR/engine_sources.gz`, which `src/main.rs` includes.
+///
+/// The doctor used to open these files under `CARGO_MANIFEST_DIR` at run time,
+/// so its reports worked only on the machine that built the binary (issue
+/// #103). About 9 MB of source packs to about 2 MB. The archive has no
+/// timestamp and the files are sorted, so the output bytes depend only on the
+/// sources.
+///
+/// Everything watched here is already compiled into the library, so an edit
+/// that reruns this script was going to rebuild the crate anyway.
+fn emit_engine_sources() {
+    use std::io::Write;
+    use std::path::Path;
+
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let dirs = source_set::DIRS.iter().map(|(dir, _)| *dir);
+    for watched in source_set::FILES.iter().copied().chain(dirs) {
+        println!("cargo:rerun-if-changed={watched}");
+    }
+    println!("cargo:rerun-if-changed=src/engine_sources/source_set.rs");
+
+    let files = source_set::collect(Path::new(&manifest))
+        .unwrap_or_else(|e| panic!("cannot read the engine sources for `tallow doctor`: {e}"));
+    let dest = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("engine_sources.gz");
+    let out = std::fs::File::create(&dest).expect("create engine_sources.gz");
+    let mut gzip = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+    gzip.write_all(&source_set::pack(&files))
+        .and_then(|()| gzip.finish())
+        .expect("write engine_sources.gz");
 }
