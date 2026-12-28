@@ -590,7 +590,7 @@ const CFG_EGRESS: &[CfgSite] = &[
     // ── only on Windows (the counterparts, so the pair is auditable) ───────
     CfgSite {
         file: "src/browser/process.rs",
-        line: 1643,
+        line: 1654,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,

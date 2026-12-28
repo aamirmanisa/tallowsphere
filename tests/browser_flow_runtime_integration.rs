@@ -27,6 +27,9 @@ use tallow::browser::{BrowserConfig, BrowserError, BrowserProcess, CdpClient, Wa
 /// nobody is authorized to reach.
 const MOCK_NAV_ORIGIN: &str = "http://127.0.0.1:18080";
 
+/// A host the register does not list.
+const UNLISTED_URL: &str = "https://example.test/not-granted";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MockScenario {
     HappyFlow,
@@ -335,6 +338,89 @@ async fn cdp_new_page_navigate_title_flow_tracks_goto_path() {
 
     drop(client);
     server_task.abort();
+}
+
+/// A service gets the register's refusal as a value: the browser is never told
+/// about the URL, and the same page still serves the next request.
+#[tokio::test]
+async fn cdp_try_navigate_returns_a_typed_refusal_and_sends_nothing() {
+    let (ws_url, server_task, navigate_url_rx) =
+        start_mock_cdp_server(MockScenario::HappyFlow).await;
+    let client = CdpClient::connect(&ws_url)
+        .await
+        .expect("connect to mock cdp server");
+    let page = client
+        .create_page(Some("about:blank"))
+        .await
+        .expect("create page");
+
+    match page
+        .try_navigate(UNLISTED_URL, WaitUntil::DomContentLoaded)
+        .await
+    {
+        Err(BrowserError::ScopeRefused(refusal)) => {
+            assert_eq!(refusal.code(), "scope:not-listed")
+        }
+        other => panic!("expected a scope refusal, got {other:?}"),
+    }
+
+    let target_url = format!("{MOCK_NAV_ORIGIN}/after/refusal");
+    let nav = page
+        .try_navigate(&target_url, WaitUntil::DomContentLoaded)
+        .await
+        .expect("a listed host still loads");
+    assert_eq!(nav.url, target_url);
+    let first_url_the_browser_saw = navigate_url_rx
+        .expect("navigate_url receiver available")
+        .await
+        .expect("mock server should capture Page.navigate url");
+    assert_eq!(first_url_the_browser_saw, target_url);
+
+    drop(client);
+    server_task.abort();
+}
+
+const DISCARD_CHILD_ENV: &str = "TALLOW_TEST_DISCARDED_NAVIGATE";
+
+/// Does nothing unless started by the test below: a program that throws
+/// `navigate`'s Result away, as `stdlib/turnstile.rs` does.
+#[tokio::test]
+async fn cdp_discarded_navigate_child() {
+    if std::env::var_os(DISCARD_CHILD_ENV).is_none() {
+        return;
+    }
+    let (ws_url, _server_task, _) = start_mock_cdp_server(MockScenario::HappyFlow).await;
+    let client = CdpClient::connect(&ws_url)
+        .await
+        .expect("connect to mock cdp server");
+    let page = client
+        .create_page(Some("about:blank"))
+        .await
+        .expect("create page");
+    let _ = page
+        .navigate(UNLISTED_URL, WaitUntil::DomContentLoaded)
+        .await;
+    println!("CONTINUED AFTER REFUSAL");
+}
+
+/// `navigate` stays fail-closed for programs: a refusal ends the process, so a
+/// caller that ignores the Result cannot go on.
+#[test]
+fn cdp_navigate_refusal_ends_a_program_that_discards_the_result() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["cdp_discarded_navigate_child", "--exact", "--nocapture"])
+        .env(DISCARD_CHILD_ENV, "1")
+        .output()
+        .expect("run child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // A failing libtest run exits 101; the gate exits 1.
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("runtime error: scope:not-listed"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("CONTINUED AFTER REFUSAL"), "{stdout}");
 }
 
 #[tokio::test]

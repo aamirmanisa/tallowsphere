@@ -939,7 +939,18 @@ impl BrowserProcess {
                 // Wayland/non-headless Chrome sends ws:// to controlling terminal, not pipes.
                 // Fall back to HTTP discovery on the known debugging port.
                 let http_url = format!("http://127.0.0.1:{port}/json/version");
-                discover_ws_url_via_http(&http_url, config.timeout)?
+                match discover_ws_url_via_http(&http_url, config.timeout) {
+                    Ok(url) => url,
+                    Err(e) => {
+                        // Dropping a `Child` leaves its process running.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(path) = &pid_file {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        return Err(e);
+                    }
+                }
             }
         };
 

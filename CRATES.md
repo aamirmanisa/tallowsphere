@@ -22,7 +22,7 @@ Local dependencies include optional, build, development and platform-specific pa
 | [tallow-money](crates/tallow-money/Cargo.toml) | 0.1.0 | Workspace | Exact i128 fixed-point decimal arithmetic with half-even rounding, commodity amounts and ISO dates | — |
 | [tallow-net](crates/tallow-net/Cargo.toml) | 0.1.0 | Workspace | Networking layer for Tallow — QUIC, TCP+TLS, mDNS, NAT traversal, relay | tallow-crypto, tallow-svid |
 | [tallow-protocol](crates/tallow-protocol/Cargo.toml) | 0.1.0 | Workspace | Wire protocol, file transfer, compression, chat, rooms for Tallow | tallow-crypto, tallow-net |
-| [tallow-reader](crates/tallow-reader/Cargo.toml) | 0.1.0 | Workspace | Protected Tallow extraction daemon — warm BrowserPool + stealth article extraction over an authenticated HTTP API | tallow |
+| [tallow-reader](crates/tallow-reader/Cargo.toml) | 0.1.0 | Workspace | Protected Tallow extraction daemon — BrowserPool with one browser per job + stealth article extraction over an authenticated HTTP API | tallow |
 | [tallow-registry](crates/tallow-registry/Cargo.toml) | 0.1.0 | Workspace | Tallow fleet registry skeleton + receipt format v1 — file-backed device registry and an append-only, hash-chained, Ed25519-signed receipts ledger (local) | tallow-admission |
 | [tallow-rt-core](crates/tallow-rt-core/Cargo.toml) | 0.1.1 | Workspace | Minimal pure-std/libc runtime staticlib for compiled Tallow programs | — |
 | [tallow-svid](crates/tallow-svid/Cargo.toml) | 0.1.0 | Workspace | SPIFFE-style SVID workload identity for Tallow (W3 identity wave) | tallow-crypto |

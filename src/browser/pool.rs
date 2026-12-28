@@ -1440,7 +1440,11 @@ impl BrowserPool {
         let config = Self::instance_launch_config(&self.config.browser_config, proxy.as_deref());
 
         // Launch browser process
-        let process = BrowserProcess::launch(&config)?;
+        // `launch` waits for the browser on its thread. On a runtime worker
+        // that would hold up timers and other tasks for as long as it takes.
+        let process = tokio::task::spawn_blocking(move || BrowserProcess::launch(&config))
+            .await
+            .map_err(|e| BrowserError::ProcessCrashed(format!("browser launch ended: {e}")))??;
 
         // Connect CDP client
         let client = CdpClient::connect(&process.ws_url).await?;

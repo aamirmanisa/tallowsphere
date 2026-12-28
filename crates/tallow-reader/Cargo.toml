@@ -3,7 +3,7 @@ name = "tallow-reader"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Protected Tallow extraction daemon — warm BrowserPool + stealth article extraction over an authenticated HTTP API"
+description = "Protected Tallow extraction daemon — BrowserPool with one browser per job + stealth article extraction over an authenticated HTTP API"
 
 [[bin]]
 name = "tallow-reader"

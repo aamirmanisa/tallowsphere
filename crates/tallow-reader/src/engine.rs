@@ -1,17 +1,21 @@
-//! Article extraction engine — warm BrowserPool + stealth.
+//! Article extraction engine — BrowserPool + stealth.
 //!
-//! Acquires a pooled browser, wraps it as a `Page`, applies the stealth
+//! Acquires a fresh browser from the pool, wraps it as a `Page`, applies the stealth
 //! profile, navigates, lets JS render, scrolls to force lazy-load, then
 //! extracts title + article text. Returns a JSON-friendly struct.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use tallow::browser::{
-    BrowserPool, Page, StealthProfile, WaitUntil,
+    BrowserError, BrowserPool, Page, StealthProfile, WaitUntil,
 };
+use tallow::scope::Refusal;
+
+use crate::job::{JobError, OnDrop, run_limited};
 
 /// POST /extract request body.
 #[derive(Debug, Deserialize)]
@@ -65,42 +69,78 @@ impl ExtractResult {
 ///               note in main.rs).
 /// `anon=true`  → Tor-backed pool (socks5://127.0.0.1:9050).
 ///
-/// The pool pairs `acquire()` with `release(index)` — we call release
-/// explicitly (so cookies/cache are recycled) even on the error path.
+/// `limit` bounds the whole job, from waiting for a pool slot to the last
+/// read. A job that exceeds it, or whose caller goes away, is stopped.
 pub async fn extract(
     pool: &Arc<BrowserPool>,
     tor_pool: &Arc<BrowserPool>,
     url: &str,
     anon: bool,
-) -> ExtractResult {
-    let target = if anon { tor_pool } else { pool };
+    limit: Duration,
+) -> Result<ExtractResult, JobError> {
+    let target = Arc::clone(if anon { tor_pool } else { pool });
+    let url = url.to_string();
+    run_limited(limit, async move { extract_job(target, &url, anon).await }).await?
+}
+
+/// The register's answer as a job outcome.
+fn refused(refusal: Refusal) -> JobError {
+    JobError::Refused {
+        code: refusal.code(),
+        reason: refusal.explain(),
+    }
+}
+
+/// The job itself: one slot of `target`, one page, one result.
+async fn extract_job(
+    target: Arc<BrowserPool>,
+    url: &str,
+    anon: bool,
+) -> Result<ExtractResult, JobError> {
+    // A refused URL should not cost a browser. The navigation below asks the
+    // register again and is what enforces the answer.
+    Page::authorize_navigation(url).map_err(refused)?;
 
     // Fail fast if an anon (Tor) request arrives while Tor is down, rather
     // than letting the browser hang trying to connect through a dead SOCKS.
     if anon && !tor_up() {
-        return ExtractResult::error(url, "anonymous mode requested but Tor (127.0.0.1:9050) is not up");
+        return Ok(ExtractResult::error(url, "anonymous mode requested but Tor (127.0.0.1:9050) is not up"));
     }
 
     let handle = match target.acquire().await {
         Ok(h) => h,
-        Err(e) => return ExtractResult::error(url, format!("pool acquire: {e}")),
+        Err(e) => return Ok(ExtractResult::error(url, format!("pool acquire: {e}"))),
     };
     let idx = handle.index;
+    let client = handle.client.clone();
+    let session_id = handle.session_id.clone();
+
+    // The pool pairs `acquire()` with `release(index)`. Tie the release to
+    // this scope, so an early return, the limit and a client disconnect give
+    // the slot back too. The handle holds the pool's permit: it goes last, or
+    // the next job would be let in before a slot is free.
+    let releasing = Arc::clone(&target);
+    let _slot = OnDrop::new(async move {
+        if let Err(e) = releasing.release(idx).await {
+            tracing::warn!("pool release: {e}");
+        }
+        drop(handle);
+    });
 
     // Wrap the acquired browser as a Page. pool_index + pool set so the
     // Page cooperates with the pool lifecycle.
     let page = Page::from_cdp(
-        handle.client.clone(),
-        handle.session_id.clone(),
+        client.clone(),
+        session_id,
         Some(idx),
-        Some(Arc::clone(target)),
+        Some(Arc::clone(&target)),
     )
     .await;
 
     // Stealth profile (Chrome UA). Keeps Cloudflare/datacenter checks happy.
     let profile = StealthProfile::chrome_linux();
     if let Err(e) = page.apply_stealth(&profile).await {
-        return ExtractResult::error(url, format!("stealth: {e}"));
+        return Ok(ExtractResult::error(url, format!("stealth: {e}")));
     }
 
     // Site-specific referrer tricks via CDP headers (whitelisted heavy-traffic
@@ -127,8 +167,7 @@ pub async fn extract(
             );
         }
         if !hdrs.is_empty() {
-            let _ = handle
-                .client
+            let _ = client
                 .send_command(
                     "Network.setExtraHTTPHeaders",
                     Some(serde_json::json!({"headers": hdrs})),
@@ -148,6 +187,14 @@ pub async fn extract(
         }
     }
 
+    // Navigate; tolerate timeout (some sites never fire DOMContentLoaded). A
+    // refusal is not a soft error: the page never moved, so the job ends here.
+    match page.try_navigate(url, WaitUntil::DomContentLoaded).await {
+        Ok(n) => tracing::info!("nav status={:?} final={}", n.status_code, n.url),
+        Err(BrowserError::ScopeRefused(refusal)) => return Err(refused(refusal)),
+        Err(e) => tracing::warn!("nav (soft) err: {e}"),
+    }
+
     let mut result = run_extraction(&page, url).await;
 
     // Harvest cookies after navigation (DataDome `ct`, WSJ session, etc.) so the
@@ -161,10 +208,7 @@ pub async fn extract(
         result.cookies = map;
     }
 
-    // Release back to the pool regardless of outcome.
-    let _ = target.release(idx).await;
-
-    result
+    Ok(result)
 }
 
 /// Quick TCP check that the local Tor SOCKS port is accepting connections.
@@ -207,15 +251,8 @@ fn is_cxense_site(url: &str) -> bool {
     .any(|d| url.contains(d))
 }
 
+/// Read the article out of a page that has been navigated to `url`.
 async fn run_extraction(page: &Page, url: &str) -> ExtractResult {
-
-    // Navigate; tolerate timeout (some sites never fire DOMContentLoaded).
-    let nav = page.navigate(url, WaitUntil::DomContentLoaded).await;
-    match &nav {
-        Ok(n) => tracing::info!("nav status={:?} final={}", n.status_code, n.url),
-        Err(e) => tracing::warn!("nav (soft) err: {e}"),
-    }
-
     // Let JS render (paywall gate, lazy images, Cloudflare checks).
     tokio::time::sleep(std::time::Duration::from_millis(5000)).await;
 

@@ -466,13 +466,46 @@ impl Page {
         page.navigate_internal(url, WaitUntil::DomContentLoaded, true).await
     }
 
-    /// Internal navigation implementation shared by navigate() and navigate_soft().
+    /// Like [`Page::navigate`], but a register refusal comes back as
+    /// [`BrowserError::ScopeRefused`] instead of ending the process.
+    ///
+    /// For services, where one refused request must not stop the others. The
+    /// page has not moved after a refusal: a caller must handle that variant
+    /// and not go on as if this were a slow or failed load. Everything else
+    /// uses [`Page::navigate`], which cannot be ignored.
+    pub async fn try_navigate(
+        &self,
+        url: &str,
+        wait_until: WaitUntil,
+    ) -> Result<NavigationResult, BrowserError> {
+        let url = Self::authorize_navigation(url).map_err(BrowserError::ScopeRefused)?;
+        self.navigate_authorized(&url, wait_until, false).await
+    }
+
+    /// Internal navigation implementation shared by navigate(),
+    /// navigate_soft() and navigate_timed(). A refusal is fatal here: callers
+    /// (`stdlib/turnstile.rs`) discard `navigate`'s Result, so a returned Err
+    /// would not stop the program. Sentence is the register's.
     async fn navigate_internal(
         &self,
         url: &str,
         wait_until: WaitUntil,
         soft_timeout: bool,
     ) -> Result<NavigationResult, BrowserError> {
+        let url = match Self::authorize_navigation(url) {
+            Ok(url) => url,
+            Err(r) => {
+                eprintln!("runtime error: {} — {}", r.code(), r.explain());
+                std::process::exit(1);
+            }
+        };
+        self.navigate_authorized(&url, wait_until, soft_timeout)
+            .await
+    }
+
+    /// Ask the register whether a navigation to `url` may happen. Returns the
+    /// URL to navigate to, or the refusal. Contacts nothing.
+    pub fn authorize_navigation(url: &str) -> Result<String, crate::scope::Refusal> {
         // One normalization pass for every caller: the interpreter used to
         // apply ClearURLs + HTTPS Everywhere in its own goto arm, so the native
         // FFI (which calls this method) navigated to a different URL than the
@@ -480,15 +513,20 @@ impl Page {
         // the HTTPS upgrade (#108).
         let normalized = crate::browser::plugins::normalize_navigation_url(url);
         let url = normalized.as_str();
-        // Register first: the document URL is egress. One caller
-        // (`stdlib/turnstile.rs:160`) discards `navigate`'s Result, so a
-        // returned Err would not stop the hop. Sentence is the register's.
-        // Internal CDP (lifecycle enable, the control socket) is not gated —
-        // only this caller-supplied URL.
-        if let Err(r) = crate::scope::require(url, "GET") {
-            eprintln!("runtime error: {} — {}", r.code(), r.explain());
-            std::process::exit(1);
-        }
+        // Register first: the document URL is egress. Internal CDP (lifecycle
+        // enable, the control socket) is not gated — only this caller-supplied
+        // URL.
+        crate::scope::require(url, "GET")?;
+        Ok(normalized)
+    }
+
+    /// Navigate to a URL that [`Page::authorize_navigation`] returned.
+    async fn navigate_authorized(
+        &self,
+        url: &str,
+        wait_until: WaitUntil,
+        soft_timeout: bool,
+    ) -> Result<NavigationResult, BrowserError> {
         // Subscribe to events BEFORE enabling any domain or navigating. The
         // broadcast channel drops events broadcast while zero subscribers are
         // attached (`send()` → `Err(SendError)`). Enabling lifecycle events on
@@ -4678,6 +4716,23 @@ mod tests {
             require_at < lifecycle,
             "do not talk to the page at all before the register has spoken"
         );
+
+        // The ungated half has two callers, and both ask the register first.
+        let production = src
+            .split("#[cfg(test)]")
+            .next()
+            .expect("split yields a first part");
+        let call = "self.navigate_authorized(&url,";
+        assert_eq!(production.matches("navigate_authorized(").count(), 3);
+        assert_eq!(production.matches(call).count(), 2);
+        for caller in ["pub async fn try_navigate", "async fn navigate_internal"] {
+            let start = production.find(caller).expect("caller must exist");
+            let body = &production[start..];
+            let ask = body
+                .find("Self::authorize_navigation(url)")
+                .expect("caller must ask the register");
+            assert!(ask < body.find(call).expect("caller must navigate"));
+        }
     }
 
     /// Cookie-bridge HTTP must consult the register with the real method
