@@ -1674,6 +1674,13 @@ impl Interpreter {
         }
     }
 
+    /// Attach the source text of a program that has no file of its own, such as
+    /// one embedded in the host executable, so runtime errors still carry
+    /// line:col. Unlike [`Self::set_source_file`] this sets no project root.
+    pub fn set_source_text(&mut self, text: impl Into<String>) {
+        self.source_text = Some(text.into());
+    }
+
     /// Known stdlib module names. These always take priority over file imports.
     fn is_stdlib_module(name: &str) -> bool {
         matches!(

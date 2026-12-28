@@ -3,13 +3,14 @@
 | Repository | Owns | Changes to coordinate |
 | --- | --- | --- |
 | [Tallow-Language](https://github.com/aamirmanisa/Tallow-Language/tree/dc67938) | Language and standard library specifications | Match language changes with engine behavior and conformance examples |
-| Tallowsphere | Compiler, CLI, runtime, network services and Rust libraries | Review the [package graph](CRATES.md) and [wire contracts](PROTOCOLS.md) |
-| [Tallow-Copy](https://github.com/aamirmanisa/Tallow-Copy/tree/a75117c) | Transfer application, Tallow scripts and standalone Rust helper | Check the app against the engine and both transfer endpoints |
+| Tallowsphere | Compiler, CLI, runtime, network services, Rust libraries, and the [Tallow Copy](crates/tallow-copy/README.md) and [Tallow Ledger](crates/tallow-ledger/README.md) applications | Review the [package graph](CRATES.md) and [wire contracts](PROTOCOLS.md) |
 
 ## How changes travel
 
 The language specification describes the behavior that the Tallowsphere engine implements.
-Copy runs Tallow code and also has a standalone Rust helper outside the Cargo workspace.
+Tallow Copy (`tallowx`) is a Tallow program embedded in a Rust executable with the engine that runs it,
+so an engine change can change the app. Its CI runs on every engine change that reaches main.
+It moved here from its own repository, history included.
 A shared transport such as QUIC does not guarantee compatible framing or authentication.
 The engine release, individual Cargo versions and protocol versions advance independently.
 

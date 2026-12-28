@@ -217,18 +217,10 @@ fn sync() -> Res<()> {
     let spec: Value = serde_json::from_slice(&fs::read(
         PathBuf::from(env::var("TALLOW_LANGUAGE_DIR")?).join("spec/generated.json"),
     )?)?;
-    let workflow = fs::read_to_string(
-        PathBuf::from(env::var("TALLOW_COPY_DIR")?).join(".github/workflows/ci.yml"),
-    )?;
-    let copy = workflow
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("TALLOW_ENGINE_SHA:"))
-        .ok_or("missing copy pin")?
-        .trim();
     let lang = spec["engine_sha"].as_str().ok_or("missing language pin")?;
     let head = capture("git", &["rev-parse", "HEAD"])?;
-    println!("Language {lang}\nCopy {copy}\nEngine {head}");
-    if lang != copy || head.trim() != lang {
+    println!("Language {lang}\nEngine {head}");
+    if head.trim() != lang {
         return Err("engine pins differ".into());
     }
     Ok(())

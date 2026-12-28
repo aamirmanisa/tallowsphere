@@ -131,6 +131,18 @@ const REGISTRY: &[(&str, &str, &str, &str)] = &[
         "@TALLOW-SEND @TALLOW-RECV",
         "Standard library sender and receiver commands",
     ),
+    (
+        "Tallow Copy v1",
+        "crates/tallow-copy/scripts/tallowx-net.rs",
+        "@MAX_MANIFEST",
+        "Pack transfer over unencrypted TCP. Runs only when `--tcp` asks for it",
+    ),
+    (
+        "Tallow Copy v2",
+        "crates/tallow-copy/scripts/protocol-v2.tl.inc",
+        "@manifest-begin @round-done",
+        "Chunk transfer over pinned QUIC. Its hello line carries the version",
+    ),
 ];
 fn value(source: &str, key: &str) -> Res<String> {
     if let Some(marker) = key.strip_prefix('@') {
@@ -161,7 +173,7 @@ fn protocols() -> Res<String> {
             versions.join("<br>")
         )?;
     }
-    out+= "\n## Tallow-Copy\n\nOne separate transfer family has [v1 over TCP](https://github.com/aamirmanisa/Tallow-Copy/blob/a75117c/scripts/tallowx-net.rs)\nand [v2 over QUIC](https://github.com/aamirmanisa/Tallow-Copy/blob/a75117c/docs/PROTOCOL-V2.md).\nThese links are a pinned snapshot. Verify both endpoints before assuming interoperability.\n\nRegister new families in `tools/forge/src/inventory.rs` and regenerate both tables with `cargo forge inventory --write`.\nSee [architecture](ARCHITECTURE.md) for review rules.\n";
+    out+= "\nTallow Copy's two families do not talk to each other or to the transfer commands. See its [protocol notes](crates/tallow-copy/docs/PROTOCOL-V2.md).\n\nRegister new families in `tools/forge/src/inventory.rs` and regenerate both tables with `cargo forge inventory --write`.\nSee [architecture](ARCHITECTURE.md) for review rules.\n";
     Ok(out)
 }
 fn review(base: &str) -> Res<()> {

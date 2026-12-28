@@ -1,0 +1,66 @@
+# Maintainer: Aamir Manisa <tallowteam@proton.me>
+#
+# tallowx lives in the tallowsphere workspace, next to the engine it embeds.
+# One build compiles the engine, uses it to compile tallowx.tl, and links both
+# into /usr/bin/tallowx. The installed package needs no engine and no compiler.
+
+pkgname=tallowx
+pkgver=0.9.0
+pkgrel=2
+pkgdesc="Verified copy, move, pack and device-to-device transfer"
+arch=('x86_64' 'aarch64')
+url="https://github.com/aamirmanisa/tallowsphere/tree/main/crates/tallow-copy"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo' 'clang' 'cmake' 'git' 'xz' 'bzip2')
+# makepkg's -flto=auto goes into CFLAGS and produces C objects that rustc's
+# linker cannot read.
+options=('!lto')
+# No tallow-copy-v$pkgver tag exists yet, so this pins a commit. Once it does,
+# set _ref=tallow-copy-v$pkgver and run updpkgsums.
+_ref=21f069206d21013fad50a50e63e5c20feb4528b1
+source=("$pkgname-$pkgver.tar.gz::https://github.com/aamirmanisa/tallowsphere/archive/$_ref.tar.gz")
+sha256sums=('6adbfbe989af617c2d716037c9b9f146dc45dbf836992da877de76fdff02fa1d')
+
+_enter() {
+  cd "$srcdir/tallowsphere-$_ref"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+  # Cargo drops the flags in .cargo/config.toml when RUSTFLAGS is set, which
+  # makepkg does. The engine refuses to build on ARM without these two.
+  if [ "$CARCH" = aarch64 ] && [ -n "${RUSTFLAGS:-}" ]; then
+    export RUSTFLAGS="$RUSTFLAGS -C target-feature=+aes --cfg aes_armv8"
+  fi
+}
+
+prepare() {
+  _enter
+  cargo fetch --locked
+}
+
+build() {
+  _enter
+  cargo build --locked --offline --release --bin tallow --lib
+  TALLOW="$CARGO_TARGET_DIR/release/tallow" \
+    cargo build --locked --offline --release -p tallow-copy --features native
+}
+
+check() {
+  _enter
+  export TALLOW="$CARGO_TARGET_DIR/release/tallow"
+  export TALLOWX="$CARGO_TARGET_DIR/release/tallowx"
+  bash crates/tallow-copy/tests/smoke.sh
+  TALLOW_REQUIRE_NATIVE=1 bash crates/tallow-copy/tests/native.sh
+}
+
+package() {
+  _enter
+  # tallowx looks for tallowx-net beside itself.
+  install -Dm755 -t "$pkgdir/usr/bin" "$CARGO_TARGET_DIR/release/tallowx" \
+    "$CARGO_TARGET_DIR/release/tallowx-net"
+  # The engine inside is licensed by the workspace.
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-engine"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" NOTICE
+  cd crates/tallow-copy
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+}

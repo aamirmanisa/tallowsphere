@@ -3,7 +3,7 @@ name = "tallow-daemon"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Tallow Copy daemon — background service with HTTP REST API for CLI and GUI clients"
+description = "Tallow daemon — background sync service with HTTP REST API for CLI and GUI clients"
 
 [[bin]]
 name = "tallow-daemon"

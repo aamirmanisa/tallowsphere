@@ -1,0 +1,129 @@
+name: Tallow Copy build
+
+# Builds, tests and packages `tallowx` on every platform it ships for. Called by
+# tallow-copy.yml (every change) and tallow-copy-release.yml (a tag), so the
+# archives a release publishes come from steps that each change has already run.
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Build with the shipped optimization settings and upload the archives
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-24.04
+            native: true
+          - label: linux-aarch64
+            os: ubuntu-24.04-arm
+            native: true
+          - label: macos-aarch64
+            os: macos-15
+            native: true
+          - label: macos-x86_64
+            os: macos-15-intel
+            native: true
+          # The interpreter only: build.rs says why.
+          - label: windows-x86_64
+            os: windows-latest
+            native: false
+    env:
+      FEATURES: ${{ matrix.native && '--features=native' || '' }}
+      # Two settings that only the archives that ship pay for. Thin LTO links
+      # the whole engine into every binary again. And with panic=abort Cargo
+      # builds the engine a second time for the crate tests, whose harness has
+      # to unwind.
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_PANIC: ${{ inputs.release && 'abort' || 'unwind' }}
+    # No Cargo cache: it would hold a release build of the engine per platform,
+    # and the repository's 10 GB cache budget is already spoken for (see ci.yml).
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the native link dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang liblzma-dev libbz2-dev
+
+      - name: Build the engine that compiles tallowx.tl
+        shell: bash
+        run: cargo build --locked --release --bin tallow --lib
+
+      - name: Build tallowx
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TALLOW="$PWD/target/release/tallow"
+          cargo build --locked --release -p tallow-copy $FEATURES
+
+      - name: Type-check the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/release/tallow check crates/tallow-copy/tallowx.tl
+          target/release/tallow check crates/tallow-copy/tallowx-net.tl
+
+      - name: Crate tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TALLOW="$PWD/target/release/tallow"
+          cargo test --locked --release -p tallow-copy $FEATURES
+
+      - name: Package and unpack the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash crates/tallow-copy/scripts/package.sh "${{ matrix.label }}" dist
+          mkdir unpacked
+          case "${{ matrix.label }}" in
+            windows-*) 7z x -ounpacked dist/*.zip > /dev/null ;;
+            *) tar -C unpacked -xzf dist/*.tar.gz ;;
+          esac
+          # The suites below run what a user would download.
+          echo "TALLOWX=$(echo "$PWD"/unpacked/*/tallowx)" >> "$GITHUB_ENV"
+          echo "TALLOW=$PWD/target/release/tallow" >> "$GITHUB_ENV"
+
+      - name: End-to-end suite, interpreter
+        shell: bash
+        run: bash crates/tallow-copy/tests/smoke.sh
+
+      - name: End-to-end suite, compiled code
+        if: matrix.native
+        shell: bash
+        env:
+          TALLOW_REQUIRE_NATIVE: '1'
+        run: bash crates/tallow-copy/tests/native.sh
+
+      - name: Arch recipe
+        if: matrix.label == 'linux-x86_64'
+        run: bash crates/tallow-copy/packaging/arch/verify-recipe.sh
+
+      - name: Upload the archive
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.label }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3

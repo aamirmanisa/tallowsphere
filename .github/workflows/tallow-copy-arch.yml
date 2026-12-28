@@ -1,0 +1,53 @@
+name: Tallow Copy Arch package
+
+# Builds the package the way an Arch user does: makepkg, the pinned source and
+# the dependency list. It compiles the engine from nothing, so it runs only
+# when the recipe changes. tallow-copy.yml runs the recipe's functions against
+# the current tree on every change to the crate.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/tallow-copy/packaging/arch/PKGBUILD'
+      - '.github/workflows/tallow-copy-arch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  makepkg:
+    name: makepkg on Arch Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: archlinux:base-devel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and install the package
+        # makepkg refuses to run as root.
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed sudo
+          useradd --create-home builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          cp -r crates/tallow-copy/packaging/arch /home/builder/arch
+          chown -R builder: /home/builder/arch
+          sudo -u builder --login bash -c 'cd arch && makepkg --syncdeps --install --noconfirm'
+
+      - name: The installed program works
+        run: |
+          set -euo pipefail
+          tallowx --version
+          mkdir /tmp/in && echo hello > /tmp/in/file
+          TALLOWX_PLANE=native tallowx copy /tmp/in /tmp/out
+          TALLOWX_PLANE=interpret tallowx verify /tmp/in /tmp/out
+          pacman -Qlq tallowx

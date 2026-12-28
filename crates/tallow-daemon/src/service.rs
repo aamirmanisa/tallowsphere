@@ -200,7 +200,7 @@ mod linux {
 
         format!(
             r#"[Unit]
-Description=Tallow Copy Daemon
+Description=Tallow Daemon
 After=network.target
 
 [Service]
