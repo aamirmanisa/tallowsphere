@@ -1,6 +1,6 @@
 # `stdlib/*.tl` — declaration surface, not compilable source
 
-These 92 files declare the standard library's **surface**: every `fn` (and every
+These 93 files declare the standard library's **surface**: every `fn` (and every
 `native fn`) that a program may call, with its parameter and return types. They are
 read by `tallow doctor`, not by the compiler's parser:
 

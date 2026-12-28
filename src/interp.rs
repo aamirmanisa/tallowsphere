@@ -1685,7 +1685,7 @@ impl Interpreter {
     fn is_stdlib_module(name: &str) -> bool {
         matches!(
             name,
-            "fs" | "json"
+            "fs" | "io" | "json"
                 | "time"
                 | "env"
                 | "math"

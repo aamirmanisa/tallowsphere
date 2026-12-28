@@ -11318,6 +11318,11 @@ fn real_main() -> anyhow::Result<()> {
                         ctrlc::set_handler(move || {
                             flag.store(true, std::sync::atomic::Ordering::SeqCst);
                             eprintln!("\n[tallow] Shutdown signal received...");
+                            // Blocked on `io.read_stdin*`, the interpreter
+                            // cannot see the flag: end the wait here.
+                            if tallow::stdlib::io::is_reading() {
+                                std::process::exit(130);
+                            }
                         })
                         .unwrap_or_else(|e| {
                             eprintln!("Warning: could not set Ctrl-C handler: {e}");
@@ -11359,6 +11364,15 @@ fn real_main() -> anyhow::Result<()> {
                                         // Program exited with its own (non-zero) code -> propagate
                                         std::process::exit(st.code().unwrap());
                                     }
+                                    // Ctrl-C while the program waited for input is
+                                    // a request to stop, not a crash to recover from.
+                                    #[cfg(unix)]
+                                    Ok(st)
+                                        if std::os::unix::process::ExitStatusExt::signal(&st)
+                                            == Some(libc::SIGINT) =>
+                                    {
+                                        std::process::exit(130);
+                                    }
                                     Ok(st) => {
                                         // Crashed via signal (e.g. segfault) — the native codegen
                                         // is unsound for this program (e.g. it uses a construct
@@ -11375,6 +11389,7 @@ fn real_main() -> anyhow::Result<()> {
                                         eprintln!(
                                             "* native run crashed (no exit code); re-running in the interpreter"
                                         );
+                                        tallow::stdlib::io::mark_lost_to_native_run();
                                     }
                                     Err(e) => {
                                         eprintln!("native run failed to launch: {e}");

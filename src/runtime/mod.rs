@@ -40,6 +40,7 @@ pub mod string_ffi;
 pub mod gzip_ffi;
 pub mod hardening;
 pub mod html_ffi;
+pub mod io_ffi;
 pub mod io_uring_runtime;
 pub mod llm_ffi;
 pub mod mesh_ffi;

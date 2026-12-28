@@ -765,6 +765,7 @@ Source (.tl) → Lexer → Parser → Type Checker → Code Generator → LLVM I
 | `tallow.html` | ~15 | HTML parsing, CSS selectors (via scraper) |
 | `tallow.json` | ~10 | JSON encode/decode (serde_json) |
 | `tallow.fs` | ~25 | Filesystem operations, directory traversal, ACLs |
+| `tallow.io` | 2 | Standard input: piped text as lines or whole |
 | `tallow.net` | ~30 | Sockets, DNS, TLS (rustls/quinn), Tor, I2P, WireGuard |
 | `tallow.log` | ~10 | Structured logging with automatic privacy redaction |
 | `tallow.time` | ~15 | Time, duration, timezone (chrono) |

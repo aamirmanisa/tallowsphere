@@ -719,6 +719,8 @@ fn method_result_kind(recv_kind: Option<&str>, method: &str) -> Option<String> {
         ("Extract" | "extract", "pattern") => Some("StringArray".to_string()),
         ("env", "args") => Some("StringArray".to_string()),
         ("fs", "read_lines") => Some("StringArray".to_string()),
+        ("io", "read_stdin_lines") => Some("StringArray".to_string()),
+        ("io", "read_stdin") => Some("String".to_string()),
         ("fs", "list_dir") | ("fs", "readdir") => Some("StringArray".to_string()),
         // `fs.read_bytes(...)` → "Bytes" (t_70cad4f2). The native VALUE is the
         // base64 text the FFI returns, but a `Bytes` is not a `String`: the
@@ -2333,6 +2335,8 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare ptr @tallow_fs_cdc_offsets(ptr, i64, i64, i64)\n");
         ir.push_str("declare i32 @tallow_fs_remove_dir_all(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_read_lines(ptr)\n");
+        ir.push_str("declare ptr @tallow_io_read_stdin_lines()\n");
+        ir.push_str("declare ptr @tallow_io_read_stdin()\n");
         ir.push_str("declare ptr @tallow_fs_list_dir(ptr)\n");
         ir.push_str("declare i32 @tallow_fs_stat(ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_filecopy_copy_metadata(ptr, ptr, ptr)\n");
@@ -9145,6 +9149,10 @@ void tallow_async_runtime_shutdown(void) {
                 .into()),
 
             // ── Try / Await ──────────────────────────────────────────────
+            // `io.read_stdin()?`: these calls return their value bare, so there
+            // is no Result box to unwrap and `?` gives the value back, as in the
+            // interpreter. Reading a tag here would test the input itself.
+            ExprKind::Try(inner) if self.is_io_call(inner) => self.emit_expr(inner),
             ExprKind::Try(inner) => {
                 // ? operator: evaluate inner (should be ptr to TallowResult),
                 // check tag — if Err, propagate; if Ok, extract value
@@ -11522,7 +11530,7 @@ void tallow_async_runtime_shutdown(void) {
         // Stdlib module dispatch (math, env, time)
         if let ExprKind::Ident(module_name) = &object.kind {
             match module_name.as_str() {
-                "math" | "env" | "time" | "fs" | "json" | "crypto" | "http" | "net" | "db"
+                "math" | "env" | "time" | "fs" | "io" | "json" | "crypto" | "http" | "net" | "db"
                 | "compress" | "regex" | "rand" | "log" | "process" | "url" | "provenance"
                 | "ffi"
                 | "browser" | "Browser" | "llm" | "Llm" | "Mesh" | "mesh" | "FileCopy"
@@ -13324,6 +13332,8 @@ void tallow_async_runtime_shutdown(void) {
                     // `env.args()` returns a native string array; the kind lets
                     // `method_result_kind` mark it as one.
                     "env" => Some("env".to_string()),
+                    // `io.read_stdin_lines()` / `io.read_stdin()`: the same.
+                    "io" => Some("io".to_string()),
                     // `http.batch(...)` — same shape: the kind resolves the
                     // chained form (`http.batch(u, 1).len`) to
                     // "BatchResponseArray". Not a handle kind, so the dispatch
@@ -13473,12 +13483,12 @@ void tallow_async_runtime_shutdown(void) {
     }
 
     /// True when the expression is statically a `String` (literal, interpolation,
-    /// or a binding recorded as one at its `let`).
+    /// a binding recorded as one at its `let`, or `io.read_stdin()`).
     fn expr_is_string(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::StringLit(_) | ExprKind::Interpolation { .. } => true,
             ExprKind::Ident(name) => self.variable_is_string.get(name).copied().unwrap_or(false),
-            _ => false,
+            _ => self.is_io_call(expr) && self.infer_kind(expr).as_deref() == Some("String"),
         }
     }
 
@@ -27450,6 +27460,7 @@ impl<'a> CodeGen<'a> {
             "env" => self.emit_stdlib_env(method, args),
             "time" => self.emit_stdlib_time(method, args),
             "fs" => self.emit_stdlib_fs(method, args),
+            "io" => self.emit_stdlib_io(method, args),
             "json" => self.emit_stdlib_json(method, args),
             "crypto" => self.emit_stdlib_crypto(method, args),
             "http" => self.emit_stdlib_http(method, args),
@@ -30068,6 +30079,44 @@ impl<'a> CodeGen<'a> {
             "write_bytes" => Ok(Some(self.emit_fs_write_bytes(args)?)),
             _ => Ok(None),
         }
+    }
+
+    /// Is this a call on the `io` module, and not on a local named `io`?
+    fn is_io_call(&self, expr: &Expr) -> bool {
+        matches!(&expr.kind, ExprKind::MethodCall { object, .. }
+            if matches!(&object.kind, ExprKind::Ident(name) if name == "io"))
+            && !self.variables.contains_key("io")
+    }
+
+    /// `io.*` -> `src/runtime/io_ffi.rs`, which runs the interpreter's own
+    /// reader. A null result is a failed read or input that is not text, and
+    /// ends the program with the interpreter's message.
+    fn emit_stdlib_io(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+    ) -> Result<Option<LLValue>, String> {
+        let entry = match method {
+            "read_stdin_lines" => "tallow_io_read_stdin_lines",
+            "read_stdin" => "tallow_io_read_stdin",
+            _ => return Ok(None),
+        };
+        if !args.is_empty() {
+            return Err(format!("io.{method} takes no arguments, got {}", args.len()));
+        }
+        let reg = self.fresh_reg();
+        self.emit_line(&format!("{reg} = call ptr @{entry}()"));
+        let failed = self.fresh_reg();
+        self.emit_line(&format!("{failed} = icmp eq ptr {reg}, null"));
+        let ok_b = self.fresh_label("stdinok");
+        let fail_b = self.fresh_label("stdinfail");
+        self.emit_line(&format!("br i1 {failed}, label %{fail_b}, label %{ok_b}"));
+        self.body.push_str(&format!("{fail_b}:\n"));
+        let err_reg = self.fresh_reg();
+        self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
+        self.emit_fatal_exit1(&format!("io.{method}: "), &err_reg);
+        self.body.push_str(&format!("{ok_b}:\n"));
+        Ok(Some(LLValue::new(reg, LLType::I8Ptr)))
     }
 
     fn emit_fs_read_file(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
