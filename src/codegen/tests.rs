@@ -5,6 +5,17 @@
     use crate::parser;
     use crate::typeck::TypeChecker;
 
+    fn compile_to_ir_for(source: &str, target: &str) -> String {
+        let (tokens, errors) = lexer::tokenize(source);
+        assert!(errors.is_empty(), "lexer errors: {errors:?}");
+        let program = parser::Parser::parse(tokens).expect("parse error");
+        let (env, _) = TypeChecker::new(&program).check();
+        let target = TargetConfig::from_target_str(target).expect("target parses");
+        CodeGen::new_with_target(&program, &env, target)
+            .emit_module()
+            .expect("codegen error")
+    }
+
     fn compile_to_ir(source: &str) -> String {
         compile_to_cg(source).emit_module().expect("codegen error")
     }
@@ -8688,13 +8699,14 @@
 
     #[test]
     fn codegen_stdlib_fs_is_file() {
-        let ir = compile_to_ir(
+        let ir = compile_to_ir_for(
             r#"
             fn main() {
                 let f = fs.is_file("test.txt")
                 print(f)
             }
         "#,
+            "x86_64-linux",
         );
         assert!(ir.contains("call i32 @stat(ptr"), "should call stat");
         assert!(
@@ -8705,6 +8717,58 @@
             ir.contains("declare i32 @stat(ptr, ptr)"),
             "stat must be declared"
         );
+    }
+
+    #[test]
+    fn file_types_read_struct_stat_only_where_its_layout_is_known() {
+        let source = r#"
+            fn main() {
+                print(fs.is_file("a"))
+                print(fs.is_dir("b"))
+            }
+        "#;
+        for (target, mode_offset) in [("x86_64-linux", 24), ("arm64-linux", 16)] {
+            let ir = compile_to_ir_for(source, target);
+            assert_eq!(ir.matches("call i32 @stat(ptr").count(), 2, "{target}");
+            // The offset follows the target, not the machine that compiles.
+            let field = format!(", i64 {mode_offset}\n");
+            assert!(ir.contains(&field), "{target}: no read at {mode_offset}");
+        }
+        for target in ["x86_64-macos", "arm64-macos", "x86_64-windows"] {
+            let ir = compile_to_ir_for(source, target);
+            assert!(!ir.contains("call i32 @stat(ptr"), "{target}");
+            assert_eq!(
+                ir.matches("call i32 @tallow_fs_stat(ptr").count(),
+                2,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn errno_is_read_through_the_name_the_platform_has() {
+        let source = r#"
+            fn main() {
+                fs.mkdir("a")
+                fs.rename("a", "b")
+                print(fs.read_file("c"))
+            }
+        "#;
+        const NAMES: [&str; 3] = ["__errno_location", "__error", "_errno"];
+        for (target, name) in [
+            ("x86_64-linux", "__errno_location"),
+            ("aarch64-linux-musl", "__errno_location"),
+            ("x86_64-macos", "__error"),
+            ("arm64-macos", "__error"),
+            ("x86_64-windows", "_errno"),
+        ] {
+            let ir = compile_to_ir_for(source, target);
+            assert!(ir.contains(&format!("declare ptr @{name}()")), "{target}");
+            assert!(ir.contains(&format!("call ptr @{name}()")), "{target}");
+            for other in NAMES.into_iter().filter(|other| *other != name) {
+                assert!(!ir.contains(&format!("@{other}()")), "{target}: {other}");
+            }
+        }
     }
 
     #[test]

@@ -356,6 +356,38 @@ impl TargetConfig {
             || self.triple.starts_with("i586")
     }
 
+    /// The C library function that returns the address of `errno`. C code never
+    /// names it, because `errno` is a macro, but the IR has to.
+    fn errno_symbol(&self) -> &'static str {
+        if self.is_macos {
+            "__error"
+        } else if self.is_windows {
+            "_errno"
+        } else {
+            "__errno_location"
+        }
+    }
+
+    /// Byte offset of `st_mode` in the `struct stat` that `stat()` fills, where
+    /// this backend may read it directly.
+    ///
+    /// `None` where it may not: macOS and the Windows C runtime keep a 16-bit
+    /// mode at other offsets, and which layout the plain symbol `stat` fills
+    /// there depends on the architecture and the SDK.
+    fn stat_mode_offset(&self) -> Option<i64> {
+        if self.is_macos || self.is_windows {
+            None
+        } else if self.is_wasm || self.triple.starts_with("x86_64") {
+            // st_dev, st_ino and st_nlink come first, 8 bytes each.
+            Some(24)
+        } else if self.triple.starts_with("aarch64") {
+            // st_dev and st_ino come first.
+            Some(16)
+        } else {
+            None
+        }
+    }
+
     /// Return the TargetConfig for the current host platform.
     pub fn host() -> Self {
         if cfg!(target_os = "windows") {
@@ -2206,7 +2238,10 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i64 @strlen(ptr) nounwind willreturn readonly\n");
         // Syscall error text for `fs.read_file`'s Err payload, so the compiled
         // message matches the interpreter's `fs.read_file: <strerror> (os error N)`.
-        ir.push_str("declare ptr @__errno_location() nounwind willreturn readnone\n");
+        ir.push_str(&format!(
+            "declare ptr @{}() nounwind willreturn readnone\n",
+            self.target.errno_symbol()
+        ));
         ir.push_str("declare ptr @strerror(i32) nounwind willreturn readonly\n");
         ir.push_str("declare i64 @write(i32, ptr, i64) nounwind\n");
         ir.push_str("declare ptr @strcpy(ptr, ptr) nounwind willreturn\n");
@@ -30067,7 +30102,10 @@ impl<'a> CodeGen<'a> {
         // Rust's io::Error as `<strerror> (os error <code>)`.
         self.emit_line(&format!("{fail_label}:"));
         let errno_loc = self.fresh_reg();
-        self.emit_line(&format!("{errno_loc} = call ptr @__errno_location()"));
+        self.emit_line(&format!(
+            "{errno_loc} = call ptr @{}()",
+            self.target.errno_symbol()
+        ));
         let errno_val = self.fresh_reg();
         self.emit_line(&format!("{errno_val} = load i32, ptr {errno_loc}"));
         let errno64 = self.fresh_reg();
@@ -30207,32 +30245,57 @@ impl<'a> CodeGen<'a> {
         Ok(LLValue::new(cmp, LLType::I1))
     }
 
-    /// `fs.is_file(path)` -> Bool, via `stat` + `S_ISREG`.
-    ///
-    /// The interpreter asks Rust's `Path::is_file`, which is exactly
-    /// "stat succeeds and the mode is a regular file". `struct stat` is
-    /// ABI-fixed per architecture, so the mode offset is chosen from the host
-    /// triple — 24 on x86_64 (144-byte struct: st_dev, st_ino, st_nlink are 8
-    /// bytes each) and 16 on aarch64 (128-byte struct: st_dev, st_ino). An
-    /// unknown target is refused at build time so `tallow run` falls back to
-    /// the interpreter instead of guessing a layout.
+    /// `fs.is_file(path)` -> Bool: the path exists and is a regular file, as
+    /// Rust's `Path::is_file` answers for the interpreter.
     fn emit_fs_is_file(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
-        let mode_offset: i64 = if cfg!(target_arch = "x86_64") {
-            24
-        } else if cfg!(target_arch = "aarch64") {
-            16
-        } else {
-            return Err(format!(
-                "native backend has no `struct stat` layout for fs.is_file on {}; \
-                 failing loudly so the interpreter runs it",
-                std::env::consts::ARCH
-            ));
-        };
+        // S_IFREG = 0100000; `tallow_fs_stat` reports is_file in slot 1.
+        self.emit_fs_file_type(args, 32768, 1)
+    }
 
+    /// `fs.is_dir(path)` -> Bool, the directory counterpart of `is_file`.
+    fn emit_fs_is_dir(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
+        // S_IFDIR = 0040000; `tallow_fs_stat` reports is_dir in slot 2.
+        self.emit_fs_file_type(args, 16384, 2)
+    }
+
+    /// Whether `args[0]` names a file of the wanted type; false when it cannot
+    /// be read.
+    ///
+    /// Where the `struct stat` layout is known, this is a plain `stat()` call and
+    /// needs no runtime library. Elsewhere the runtime answers: a guessed offset
+    /// would return a wrong answer without any error.
+    fn emit_fs_file_type(
+        &mut self,
+        args: &[CallArg],
+        wanted_type: i64,
+        runtime_slot: i64,
+    ) -> Result<LLValue, String> {
         let path_val = self.emit_expr(&args[0].value)?;
         let path_str = self.coerce_to_string(&path_val)?;
 
-        // Zeroed so a failed stat leaves mode = 0 (S_ISREG false) rather than
+        let Some(mode_offset) = self.target.stat_mode_offset() else {
+            // Zeroed, because a failed call leaves the slots alone. On the heap,
+            // because these calls sit in loops and an alloca there grows the
+            // stack on every turn.
+            let buf = self.fresh_reg();
+            self.emit_line(&format!("{buf} = call ptr @calloc(i64 8, i64 8)"));
+            let rc = self.fresh_reg();
+            self.emit_line(&format!(
+                "{rc} = call i32 @tallow_fs_stat(ptr {path_str}, ptr {buf})"
+            ));
+            let slot_ptr = self.fresh_reg();
+            self.emit_line(&format!(
+                "{slot_ptr} = getelementptr i64, ptr {buf}, i64 {runtime_slot}"
+            ));
+            let slot = self.fresh_reg();
+            self.emit_line(&format!("{slot} = load i64, ptr {slot_ptr}"));
+            self.emit_line(&format!("call void @free(ptr {buf})"));
+            let answer = self.fresh_reg();
+            self.emit_line(&format!("{answer} = icmp ne i64 {slot}, 0"));
+            return Ok(LLValue::new(answer, LLType::I1));
+        };
+
+        // Zeroed so a failed stat leaves mode = 0 (no type matches) rather than
         // reading uninitialised memory.
         let buf = self.fresh_reg();
         self.emit_line(&format!("{buf} = call ptr @calloc(i64 1, i64 160)"));
@@ -30248,56 +30311,14 @@ impl<'a> CodeGen<'a> {
         ));
         let mode = self.fresh_reg();
         self.emit_line(&format!("{mode} = load i32, ptr {mode_ptr}"));
-        // S_IFMT = 0170000, S_IFREG = 0100000.
+        // S_IFMT = 0170000.
         let file_type = self.fresh_reg();
         self.emit_line(&format!("{file_type} = and i32 {mode}, 61440"));
-        let is_reg = self.fresh_reg();
-        self.emit_line(&format!("{is_reg} = icmp eq i32 {file_type}, 32768"));
+        let is_type = self.fresh_reg();
+        self.emit_line(&format!("{is_type} = icmp eq i32 {file_type}, {wanted_type}"));
 
         let both = self.fresh_reg();
-        self.emit_line(&format!("{both} = and i1 {ok}, {is_reg}"));
-        Ok(LLValue::new(both, LLType::I1))
-    }
-
-    /// `fs.is_dir(path)` — S_ISDIR on the same `struct stat` read `is_file` uses.
-    fn emit_fs_is_dir(&mut self, args: &[CallArg]) -> Result<LLValue, String> {
-        let mode_offset: i64 = if cfg!(target_arch = "x86_64") {
-            24
-        } else if cfg!(target_arch = "aarch64") {
-            16
-        } else {
-            return Err(format!(
-                "native backend has no `struct stat` layout for fs.is_dir on {}; \
-                 failing loudly so the interpreter runs it",
-                std::env::consts::ARCH
-            ));
-        };
-
-        let path_val = self.emit_expr(&args[0].value)?;
-        let path_str = self.coerce_to_string(&path_val)?;
-
-        let buf = self.fresh_reg();
-        self.emit_line(&format!("{buf} = call ptr @calloc(i64 1, i64 160)"));
-
-        let rc = self.fresh_reg();
-        self.emit_line(&format!("{rc} = call i32 @stat(ptr {path_str}, ptr {buf})"));
-        let ok = self.fresh_reg();
-        self.emit_line(&format!("{ok} = icmp eq i32 {rc}, 0"));
-
-        let mode_ptr = self.fresh_reg();
-        self.emit_line(&format!(
-            "{mode_ptr} = getelementptr i8, ptr {buf}, i64 {mode_offset}"
-        ));
-        let mode = self.fresh_reg();
-        self.emit_line(&format!("{mode} = load i32, ptr {mode_ptr}"));
-        // S_IFMT = 0170000, S_IFDIR = 0040000.
-        let file_type = self.fresh_reg();
-        self.emit_line(&format!("{file_type} = and i32 {mode}, 61440"));
-        let is_dir = self.fresh_reg();
-        self.emit_line(&format!("{is_dir} = icmp eq i32 {file_type}, 16384"));
-
-        let both = self.fresh_reg();
-        self.emit_line(&format!("{both} = and i1 {ok}, {is_dir}"));
+        self.emit_line(&format!("{both} = and i1 {ok}, {is_type}"));
         Ok(LLValue::new(both, LLType::I1))
     }
 
@@ -30312,7 +30333,10 @@ impl<'a> CodeGen<'a> {
         self.body.push_str(&format!("{fail_b}:\n"));
 
         let errno_loc = self.fresh_reg();
-        self.emit_line(&format!("{errno_loc} = call ptr @__errno_location()"));
+        self.emit_line(&format!(
+            "{errno_loc} = call ptr @{}()",
+            self.target.errno_symbol()
+        ));
         let errno_val = self.fresh_reg();
         self.emit_line(&format!("{errno_val} = load i32, ptr {errno_loc}"));
         let errno64 = self.fresh_reg();
@@ -30350,7 +30374,10 @@ impl<'a> CodeGen<'a> {
         self.emit_line(&format!("{failed} = icmp slt i32 {rc}, 0"));
 
         let errno_loc = self.fresh_reg();
-        self.emit_line(&format!("{errno_loc} = call ptr @__errno_location()"));
+        self.emit_line(&format!(
+            "{errno_loc} = call ptr @{}()",
+            self.target.errno_symbol()
+        ));
         let errno_val = self.fresh_reg();
         self.emit_line(&format!("{errno_val} = load i32, ptr {errno_loc}"));
         let exists = self.fresh_reg();
