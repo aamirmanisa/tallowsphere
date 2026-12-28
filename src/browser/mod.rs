@@ -71,6 +71,7 @@ pub mod llm_extract;
 pub mod llm_transfer;
 pub mod markdown;
 pub mod ml;
+pub mod money_text;
 pub mod network;
 pub mod network_stealth;
 pub mod observability;
@@ -187,7 +188,7 @@ pub use interaction::{
 };
 pub use llm_extract::{
     ExtractError, ExtractedData, ExtractionSchema, ExtractorContractVersion, FieldExtractor,
-    LlmExtractor, TransformFn, ValidationResult,
+    LlmExtractor, SchemaExtraction, TransformFn, ValidationResult,
 };
 pub use markdown::html_to_markdown;
 pub use network::{
