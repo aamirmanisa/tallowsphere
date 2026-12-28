@@ -63,7 +63,7 @@
 ### What a Run Looks Like
 
 ```console
-$ ./tallowx copy /mnt/nas/photos /mnt/backup/photos
+$ tallowx copy /mnt/nas/photos /mnt/backup/photos
 copy  /mnt/nas/photos/readme.txt -> /mnt/backup/photos/readme.txt
 copy  /mnt/nas/photos/2024/img_0003.jpg -> /mnt/backup/photos/2024/img_0003.jpg
 …
@@ -91,82 +91,28 @@ copy: 4 file(s), 6600006 bytes, 22 ms
 
 ## Quick Start
 
-### 1. Clone and Run
-
-Once the **Tallow 1.8.0+** engine (`tallow`) is on your `PATH`:
+Build it from the [tallowsphere](https://github.com/aamirmanisa/tallowsphere) workspace. The engine is part of the executable, so nothing else has to be installed to run it.
 
 ```console
-$ git clone https://github.com/aamirmanisa/Tallow-Copy.git tallowx && cd tallowx
-
-$ ./tallowx plan   SRC DST    # Preview what would be copied (writes nothing)
-$ ./tallowx copy   SRC DST    # Copy and verify every file with BLAKE3
-$ ./tallowx verify SRC DST    # Re-check an existing destination against source
+$ git clone https://github.com/aamirmanisa/tallowsphere.git && cd tallowsphere
+$ cargo build --locked --release -p tallow-copy
+$ install -m755 target/release/tallowx target/release/tallowx-net ~/.local/bin/
 ```
 
-*(You can also run directly without the launcher via `tallow run tallowx.tl -- copy SRC DST`.)*
-
-### 2. Install the Tallow 1.8.0 Engine
-
-Pick your operating system below to install `tallow` and its runtime libraries:
-
-<details open>
-<summary><strong>Linux (Debian / Ubuntu &amp; Arch / CachyOS)</strong></summary>
-
-<br>
-
-**Debian / Ubuntu** *(note: `clang`, `liblzma-dev`, and `libbz2-dev` are runtime dependencies — without `liblzma`/`libbz2`, the installer probe fails to link)*:
+Keep the two files in the same directory: `tallowx-net` carries the bytes for `send` and `receive` with `--tcp`.
 
 ```console
-$ sudo apt-get install -y clang liblzma-dev libbz2-dev
-$ curl -fsSL https://raw.githubusercontent.com/aamirmanisa/tallowsphere/main/install.sh | bash -s -- --version 1.8.0
+$ tallowx plan   SRC DST    # Preview what would be copied (writes nothing)
+$ tallowx copy   SRC DST    # Copy and verify every file with BLAKE3
+$ tallowx verify SRC DST    # Re-check an existing destination against source
 ```
 
-**Arch / CachyOS**:
+For the compiled plane (faster on many small files), build the engine first and let it compile `tallowx.tl`. This also needs `clang`, `liblzma-dev` and `libbz2-dev`:
 
 ```console
-$ sudo pacman -S clang xz bzip2
-$ curl -fsSL https://raw.githubusercontent.com/aamirmanisa/tallowsphere/main/install.sh | bash -s -- --version 1.8.0
-
-# Optional: build and install tallowx as a system package
-$ cd packaging/arch && makepkg -si
+$ cargo build --locked --release --bin tallow --lib
+$ TALLOW="$PWD/target/release/tallow" cargo build --locked --release -p tallow-copy --features native
 ```
-
-The `PKGBUILD` checks for the engine before compiling so it never fails halfway through.
-
-</details>
-
-<details>
-<summary><strong>macOS (Apple Silicon / Intel)</strong></summary>
-
-<br>
-
-No Homebrew formula exists yet — download the verified release archive and place it on `PATH`:
-
-```console
-# Example for Apple Silicon (arm64); swap aarch64 for x86_64 on Intel Macs
-$ curl -fLO https://github.com/aamirmanisa/tallowsphere/releases/download/v1.8.0/tallow-macos-aarch64-1.8.0.tar.gz
-$ curl -fLO https://github.com/aamirmanisa/tallowsphere/releases/download/v1.8.0/tallow-macos-aarch64-1.8.0.tar.gz.sha256
-$ shasum -a 256 -c tallow-macos-aarch64-1.8.0.tar.gz.sha256
-$ tar xzf tallow-macos-aarch64-1.8.0.tar.gz && sudo mv tallow libtallow.a /usr/local/bin/
-```
-
-</details>
-
-<details>
-<summary><strong>Windows (x86_64 — Git Bash or PowerShell)</strong></summary>
-
-<br>
-
-No Windows package manager recipe exists yet — download the verified `.zip` archive:
-
-```console
-$ curl -fLO https://github.com/aamirmanisa/tallowsphere/releases/download/v1.8.0/tallow-windows-x86_64-1.8.0.zip
-$ curl -fLO https://github.com/aamirmanisa/tallowsphere/releases/download/v1.8.0/tallow-windows-x86_64-1.8.0.zip.sha256
-$ certutil -hashfile tallow-windows-x86_64-1.8.0.zip SHA256   # Compare output with the .sha256 sidecar
-$ unzip tallow-windows-x86_64-1.8.0.zip -d tallow && setx PATH "%PATH%;%CD%\tallow"
-```
-
-</details>
 
 ---
 
@@ -174,12 +120,12 @@ $ unzip tallow-windows-x86_64-1.8.0.zip -d tallow && setx PATH "%PATH%;%CD%\tall
 
 | Goal | Command |
 | :--- | :--- |
-| **Back up photos to a NAS** | `./tallowx copy ~/photos /mnt/nas/photos` |
-| **Mirror a folder safely (preview first)** | `./tallowx plan ~/photos /mnt/nas/photos --delete`<br>`./tallowx copy ~/photos /mnt/nas/photos --delete --exclude '*.tmp'` |
-| **Check a backup for silent bit-rot** | `./tallowx verify ~/photos /mnt/nas/photos` |
-| **Create & check a portable manifest** | `./tallowx manifest ~/archive archive.manifest`<br>`./tallowx check /mnt/usb/archive archive.manifest` |
-| **Pack a verified sneakernet archive** | `./tallowx pack ~/project project.pack`<br>`./tallowx unpack project.pack ./restored` |
-| **Send over LAN/WAN (QUIC v2; needs a newer engine than published 1.8.0)** | `./tallowx receive ./inbox 9000 --name nas` *(receiver)*<br>`./tallowx send ~/photos nas` *(sender)* |
+| **Back up photos to a NAS** | `tallowx copy ~/photos /mnt/nas/photos` |
+| **Mirror a folder safely (preview first)** | `tallowx plan ~/photos /mnt/nas/photos --delete`<br>`tallowx copy ~/photos /mnt/nas/photos --delete --exclude '*.tmp'` |
+| **Check a backup for silent bit-rot** | `tallowx verify ~/photos /mnt/nas/photos` |
+| **Create & check a portable manifest** | `tallowx manifest ~/archive archive.manifest`<br>`tallowx check /mnt/usb/archive archive.manifest` |
+| **Pack a verified sneakernet archive** | `tallowx pack ~/project project.pack`<br>`tallowx unpack project.pack ./restored` |
+| **Send over LAN/WAN (QUIC v2; needs a newer engine than published 1.8.0)** | `tallowx receive ./inbox 9000 --name nas` *(receiver)*<br>`tallowx send ~/photos nas` *(sender)* |
 
 ---
 
@@ -306,18 +252,12 @@ $ rustc --edition 2021 -O bench/bench.rs -o /tmp/tallowx-bench && /tmp/tallowx-b
 
 <br>
 
-`tallowx` runs from the same `tallowx.tl` source on both the interpreter and a compiled native binary:
+One executable holds both planes of the same `tallowx.tl`: the interpreter always, and compiled code when it is built with the `native` feature. `send`, `receive` and `discover` always run on the interpreter.
 
 ```text
-./tallowx …                         # Uses build/tallowx if newer & engine-matched, else interpreter
-TALLOWX_PLANE=native ./tallowx …    # Require native binary (refuse interpreter fallback)
-TALLOWX_PLANE=interpret ./tallowx … # Force interpreter
-```
-
-Build the native binary into `build/` (running `tallow build` in the repo root would overwrite the `./tallowx` launcher with a ~110 MB ELF):
-
-```console
-$ ./scripts/build-native.sh
+tallowx …                         # Compiled code if it is built in, else the interpreter
+TALLOWX_PLANE=native tallowx …    # Require compiled code (exit 2 without it)
+TALLOWX_PLANE=interpret tallowx … # Force the interpreter
 ```
 
 **Platform Smoke Matrix** *(CI targets 1.8.0; table records historical 1.7.1 artifact measurements — CI run `41553888466` on 2026-11-02, plus local linux-aarch64 on 2026-11-03)*:
@@ -366,8 +306,9 @@ $ ./scripts/build-native.sh
 
 ```text
 tallowx.tl                   The tool — one Tallow program (702 lines)
-tallowx                      Launcher: runs fresh engine-matched native build or falls back to tallow run
-scripts/build-native.sh      Builds into build/ and records build/engine-version
+src/                         The executable: picks a plane and runs the embedded program
+build.rs                     Compiles tallowx.tl ahead of time for the `native` feature
+tests/cli.rs                 Arguments, exit status, pipes, wire helper
 tests/smoke.sh               End-to-end fixture suite (interpreter plane)
 tests/native.sh              Same fixture suite against compiled binary
 bench/bench.rs               Benchmark harness → bench/results.json

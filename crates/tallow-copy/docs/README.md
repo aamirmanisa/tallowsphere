@@ -5,7 +5,7 @@ found out the hard way.
 
 | Page | What it answers |
 |---|---|
-| [`DESIGN.md`](DESIGN.md) | The shape: one program, a three-line launcher, no state. Decisions and the alternatives that were rejected. |
+| [`DESIGN.md`](DESIGN.md) | The shape: one program, one executable, no state. Decisions and the alternatives that were rejected. |
 | [`ENGINE-FINDINGS.md`](ENGINE-FINDINGS.md) | Nine engine defects and gaps found while building this against 1.5.2 — each with the command that reproduces it. Most are now fixed; the file is the record of what "compiles" did not mean. |
 | [`OPTIMIZATION-REPORT.md`](OPTIMIZATION-REPORT.md) | Measured analysis of both the tool and the engine, in priority order, with the gates that decide whether a change helped. |
 | [`PRIOR-ART.md`](PRIOR-ART.md) | What `cp`, `rsync`, `rclone`, `bbcp`, `tar`+pipe and the content-addressed tools are each good at, and what was deliberately not researched. |

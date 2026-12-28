@@ -2,10 +2,10 @@
 
 QUIC transport for `send` / `receive` / `discover`, replacing the TCP
 wire helper (protocol v1) whenever the engine carries `QuicSession` +
-`Mdns` and CDC chunking. The launcher probes by execution
-(`TALLOWX_QUIC`: a program that prints the device fingerprint) and
-refuses on engines without it, including published 1.8.0, unless
-`--tcp` allows v1, which is unencrypted. A failed v2 handshake is an error, never a silent
+`Mdns` and CDC chunking. The engine linked into `tallowx` does, so v2 is
+the default (`TALLOWX_QUIC`, set by `src/main.rs`). Running
+`tallowx-net.tl` on an engine without it refuses, unless `--tcp` allows
+v1, which is unencrypted. A failed v2 handshake is an error, never a silent
 downgrade: silent downgrade would defeat pinning.
 
 > **Verification state.** The dev VM blocks UDP (even loopback), so the

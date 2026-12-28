@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# native.sh — the smoke suite, run against the COMPILED binary.
+# native.sh — the smoke suite, run against the COMPILED plane.
 #
-# smoke.sh exercises `tallow run` (the shipped interpreter plane). This script
-# asks a different question: does the native binary, if there is one, behave the
-# same? It builds first and then runs the same fixtures against the executable,
-# so an engine regression that only affects codegen shows up as a failure here
-# instead of in a user's copy.
+# smoke.sh exercises the interpreter plane. This script asks a different
+# question: does the copy of tallowx.tl that build.rs compiled ahead of time
+# (the `native` feature) behave the same? It runs the same fixtures with that
+# plane forced, so an engine regression that only affects codegen shows up as a
+# failure here instead of in a user's copy.
 #
-# Skips cleanly (exit 0, "skipped") when the build refuses to lower the program —
-# that is the known, documented state of the native plane being incomplete, not
-# a bug in this script.
+# TALLOWX is the program under test and TALLOW the engine for the probe
+# programs; both default to PATH. Skips cleanly (exit 0, "skipped") when
+# TALLOWX was built without the feature, unless TALLOW_REQUIRE_NATIVE=1.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,24 +24,20 @@ cleanup() { rm -rf "$ROOT"; }
 trap cleanup EXIT
 rustc --edition=2021 "$HERE/tests/fixture.rs" -o "$ROOT/fixture" || exit 1
 
-# ── build ────────────────────────────────────────────────────────────────
-# `tallow build` writes the binary beside the source and takes no -o, so build
-# inside a copy of the tree in the scratch dir: the repo's ./tallowx launcher
-# must never be overwritten by a build artifact.
-BUILD="$ROOT/build"
-mkdir -p "$BUILD"
-cp "$HERE/tallowx.tl" "$BUILD/"
-if ! "$TALLOW" build "$BUILD/tallowx.tl" --release >"$ROOT/build.log" 2>&1; then
+# ── the program under test ───────────────────────────────────────────────
+# A binary without the `native` feature refuses this plane, so asking for it by
+# name proves that compiled code ran and not the interpreter.
+BIN="${TALLOWX:-tallowx}"
+export TALLOWX_PLANE=native
+if ! "$BIN" --version >"$ROOT/out.log" 2>&1; then
     if [ "${TALLOW_REQUIRE_NATIVE:-0}" = 1 ]; then
-        cat "$ROOT/build.log" >&2
+        cat "$ROOT/out.log" >&2
         exit 1
     fi
-    printf 'skipped  native build refused: %s\n' "$(grep -m1 -E 'build failed|no lowering' "$ROOT/build.log" | cut -c1-120)"
+    printf 'skipped  no native plane: %s\n' "$(head -1 "$ROOT/out.log" | cut -c1-120)"
     exit 0
 fi
-BIN="$BUILD/tallowx"
-[ -x "$BIN" ] || { printf 'FAIL  build reported success but %s is missing\n' "$BIN"; exit 1; }
-pass "native build produced an executable"
+pass "native plane is built in"
 
 run() { "$BIN" "$@" >"$ROOT/out.log" 2>&1; }
 

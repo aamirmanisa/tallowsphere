@@ -1,5 +1,9 @@
 # Arch / CachyOS package
 
+> This recipe still packages the standalone Tallow-Copy repository at the commit
+> it pins. `verify-recipe.sh` expects that repository's layout and does not
+> apply to this crate.
+
 `tallowx` is one Tallow source file compiled by the Tallow engine, so the package
 has an unusual shape: the engine is a **build-time and run-time** dependency, and
 it is not packaged anywhere. That is a precondition, not an omission.

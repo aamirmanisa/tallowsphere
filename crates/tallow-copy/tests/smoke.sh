@@ -2,13 +2,14 @@
 # smoke.sh — end-to-end checks for tallowx on a scratch tree.
 #
 # Every assertion is a real command with a real exit status; nothing is
-# "verified" by inspection. Requires `tallow` on PATH (any 1.5.x engine; the
-# resume cases probe for their primitives instead of trusting a version string).
+# "verified" by inspection. TALLOWX is the program under test (with its
+# tallowx-net helper beside it) and TALLOW the engine for the probe programs;
+# both default to PATH.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TL="$HERE/tallowx.tl"
 TALLOW="${TALLOW:-tallow}"
+TALLOWX="${TALLOWX:-tallowx}"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tallowx-smoke.XXXXXX")"
 SRC="$ROOT/src"
 DST="$ROOT/dst"
@@ -29,7 +30,7 @@ rustc --edition=2021 "$HERE/tests/fixture.rs" -o "$ROOT/fixture" || exit 1
 # smoke runs the interpreter plane; say so, as the launcher does,
 # so the small-file fast path is exercised here too.
 export TALLOWX_PLANE=interpret
-run() { "$TALLOW" run --interpret "$TL" -- "$@" >"$ROOT/out.log" 2>&1; }
+run() { "$TALLOWX" "$@" >"$ROOT/out.log" 2>&1; }
 
 # ── does this engine carry the resume primitives? (fs.copy_range, Transfer.hash_prefix)
 # The tool's core paths work on any 1.5.x engine; --resume needs the build that
@@ -154,7 +155,7 @@ if [ "$left" -eq 0 ] && diff -r "$SRC" "$MVD" >/dev/null 2>&1; then pass "move e
 
 # 7 · relative paths work (mkdir_p must not absolutise them)
 mkdir -p "$ROOT/rel" && cp -a "$SRC" "$ROOT/rel/src"
-( cd "$ROOT/rel" && "$TALLOW" run --interpret "$TL" -- copy src dst >"$ROOT/rel.log" 2>&1 )
+( cd "$ROOT/rel" && "$TALLOWX" copy src dst >"$ROOT/rel.log" 2>&1 )
 if [ $? -eq 0 ] && diff -r "$SRC" "$ROOT/rel/dst" >/dev/null 2>&1; then pass "relative source and destination"; else fail "relative paths broken"; tail -3 "$ROOT/rel.log"; fi
 # A relative destination must never resolve to an absolute path. Running as
 # root hides that bug (mkdir /dst succeeds), so assert it directly.
@@ -206,7 +207,7 @@ done
 [ -f "$ROOT/mdst/a.txt" ] && pass "refused runs left the destination intact" || fail "a refused --delete run still deleted files"
 
 # 8 · usage exit code
-"$TALLOW" run --interpret "$TL" >"$ROOT/out.log" 2>&1; rc=$?
+"$TALLOWX" >"$ROOT/out.log" 2>&1; rc=$?
 if [ $rc -eq 2 ]; then pass "no arguments exits 2"; else fail "usage exit code was $rc"; fi
 
 # 10 · unknown flags and extra positionals are refused, not ignored
@@ -278,10 +279,13 @@ mkdir -p "$ROOT/ddst"
 cp "$ROOT/msrc/big.bin" "$ROOT/ddst/big.bin"
 flip_byte "$ROOT/msrc/big.bin" $((2*1024*1024+9))
 run copy "$ROOT/msrc" "$ROOT/ddst" --delta --json; rc=$?
-if [ $rc -eq 0 ] && cmp -s "$ROOT/msrc/big.bin" "$ROOT/ddst/big.bin" && grep -q '"delta_chunks_reused":3' "$ROOT/out.log" && [ ! -e "$ROOT/ddst/big.bin.tallowx-part" ]; then
-  pass "--delta reuses 3 of 4 chunks, result byte-identical, no temp left"
+# Content-defined chunks vary in size, so the count does too: one flipped byte
+# may cost at most two of them.
+reused=$(sed -n 's/.*"delta_chunks_reused":\([0-9]*\).*/\1/p' "$ROOT/out.log")
+if [ $rc -eq 0 ] && cmp -s "$ROOT/msrc/big.bin" "$ROOT/ddst/big.bin" && [ "${reused:-0}" -ge 3 ] && [ ! -e "$ROOT/ddst/big.bin.tallowx-part" ]; then
+  pass "--delta reuses $reused chunks, result byte-identical, no temp left"
 else
-  fail "--delta rc=$rc"
+  fail "--delta rc=$rc reused=${reused:-?}"
 fi
 
 # 16 · verify reports extra destination files
@@ -368,7 +372,7 @@ fi
 # The capabilities are forced off so this holds on every engine.
 for side in "send $ROOT/esc-src 127.0.0.1:9" "receive $ROOT/clear-dst 16932"; do
   # shellcheck disable=SC2086
-  TALLOWX_HOME="$ROOT/no-helper" TALLOWX_QUIC=0 TALLOWX_CDC=0 "$TALLOW" run --interpret "$HERE/tallowx-net.tl" -- $side >"$ROOT/out.log" 2>&1; rc=$?
+  TALLOWX_QUIC=0 TALLOWX_CDC=0 "$TALLOW" run --interpret "$HERE/tallowx-net.tl" -- $side >"$ROOT/out.log" 2>&1; rc=$?
   if [ "$rc" -eq 1 ] && grep -q 'refusing an unencrypted transfer' "$ROOT/out.log" && [ ! -e "$ROOT/clear-dst" ]; then
     pass "${side%% *} refuses cleartext without --tcp"
   else
@@ -386,7 +390,7 @@ mkdir -p "$ROOT/netsrc/sub" "$ROOT/netdst/sub"
 head -c 2097155 /dev/urandom > "$ROOT/netsrc/big.bin" || exit 1
 printf 'same' > "$ROOT/netsrc/sub/a.txt"
 cp "$ROOT/netsrc/sub/a.txt" "$ROOT/netdst/sub/a.txt"
-TALLOW="$TALLOW" "$HERE/tallowx" receive "$ROOT/netdst" 16931 --tcp >"$ROOT/recv.log" 2>&1 &
+"$TALLOWX" receive "$ROOT/netdst" 16931 --tcp >"$ROOT/recv.log" 2>&1 &
 recv_pid=$!
 # The first launcher invocation builds the TCP helper. A fixed delay lets
 # the sender race that build and leaves the receiver waiting indefinitely.
@@ -403,7 +407,7 @@ if ! grep -q 'listening on port 16931' "$ROOT/recv.log"; then
 fi
 # The CLI announces the port immediately before starting the helper.
 sleep 1
-TALLOW="$TALLOW" "$HERE/tallowx" send "$ROOT/netsrc" 127.0.0.1:16931 --tcp >"$ROOT/send.log" 2>&1; rc=$?
+"$TALLOWX" send "$ROOT/netsrc" 127.0.0.1:16931 --tcp >"$ROOT/send.log" 2>&1; rc=$?
 if [ "$rc" -ne 0 ]; then
   kill "$recv_pid" 2>/dev/null || true
 fi
@@ -510,7 +514,7 @@ if "$TALLOW" run "$HERE/tests/protocol-v2.tl" --interpret >"$ROOT/v2.log" 2>&1 &
 else
   fail "protocol v2 unit checks"; grep '^FAIL' "$ROOT/v2.log" || tail -3 "$ROOT/v2.log"
 fi
-TALLOW="$TALLOW" "$HERE/tallowx" discover >"$ROOT/discover.log" 2>&1; rc=$?
+"$TALLOWX" discover >"$ROOT/discover.log" 2>&1; rc=$?
 if grep -q 'discover: .* peer' "$ROOT/discover.log" || grep -q 'no tallowx peers' "$ROOT/discover.log"; then
   pass "discover runs on a QUIC/mDNS engine (rc=$rc)"
 elif grep -q 'needs a QuicSession/Mdns-capable engine' "$ROOT/discover.log"; then

@@ -1,6 +1,6 @@
 # Rust packages
 
-22 tracked Cargo packages. Each row links to the manifest with its complete dependency list.
+23 tracked Cargo packages. Each row links to the manifest with its complete dependency list.
 Local dependencies include optional, build, development and platform-specific path entries.
 
 | Package | Version | Build | Responsibility | Direct local dependencies |
@@ -11,6 +11,7 @@ Local dependencies include optional, build, development and platform-specific pa
 | [tallow-admission](crates/tallow-admission/Cargo.toml) | 0.1.0 | Workspace | Tallow mesh-door admission core — authenticated device admission with probe-indistinguishable cover (Rust port of the veil v0 reference core) | — |
 | [tallow-advisory](crates/tallow-advisory/Cargo.toml) | 0.1.0 | Workspace | Tallow advisory v1 — read-only, human-gated anomaly detection over jobs/mesh (checklist 3.6) | tallow-registry |
 | [tallow-bindgen](crates/tallow-bindgen/Cargo.toml) | 0.1.1 | Workspace | Generate Rust and C bindings for a Tallow library from its .tl pub declarations (tallow build --emit=header) | tallow-abi |
+| [tallow-copy](crates/tallow-copy/Cargo.toml) | 0.9.0 | Workspace | Verified copy, move, pack and device-to-device transfer: the tallowx Tallow program, embedded with the engine that runs it | tallow |
 | [tallow-crypto](crates/tallow-crypto/Cargo.toml) | 0.1.0 | Workspace | Cryptographic primitives for Tallow — PQC, symmetric, hashing, PAKE, ratchets | — |
 | [tallow-crypto-fuzz](crates/tallow-crypto/fuzz/Cargo.toml) | 0.0.0 | Separate | Crypto fuzz targets | tallow-crypto, tallow-protocol |
 | [tallow-daemon](crates/tallow-daemon/Cargo.toml) | 0.1.0 | Workspace | Tallow Copy daemon — background service with HTTP REST API for CLI and GUI clients | tallow-crypto, tallow-svid |

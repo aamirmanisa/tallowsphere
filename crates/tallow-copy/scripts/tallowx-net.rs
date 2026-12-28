@@ -17,8 +17,8 @@
 // same trust shape as LocalSend with encryption off. Do not expose the
 // port to untrusted networks.
 //
-// Build: rustc -O scripts/tallowx-net.rs -o build/tallowx-net
-// (the launcher does this automatically when rustc is available).
+// Built by cargo as the second binary of the tallow-copy crate; tallowx looks
+// for it beside its own executable.
 
 use std::convert::TryInto;
 use std::fs::File;
@@ -73,8 +73,8 @@ fn serve(port: u16, manifest_path: &str, out_pack: &str) -> io::Result<()> {
         options.mode(0o600);
     }
     let out = options.open(&staged)?;
-    let result = receive_frame(&mut conn, total, out)
-        .and_then(|()| std::fs::rename(&staged, out_pack));
+    let result =
+        receive_frame(&mut conn, total, out).and_then(|()| std::fs::rename(&staged, out_pack));
     if let Err(error) = result {
         let _ = std::fs::remove_file(&staged);
         return Err(error);
@@ -125,7 +125,10 @@ fn connect(host: &str, port: u16, manifest_out: &str, pack_path: &str) -> io::Re
     let deadline = Instant::now() + Duration::from_secs(600);
     while !Path::new(&ready).exists() {
         if Instant::now() > deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "pack was never built"));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "pack was never built",
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -148,14 +151,14 @@ fn connect(host: &str, port: u16, manifest_out: &str, pack_path: &str) -> io::Re
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let result = match args.get(1).map(|s| s.as_str()) {
-        Some("serve") if args.len() == 5 => {
-            serve(args[2].parse().unwrap_or(0), &args[3], &args[4])
-        }
+        Some("serve") if args.len() == 5 => serve(args[2].parse().unwrap_or(0), &args[3], &args[4]),
         Some("connect") if args.len() == 6 => {
             connect(&args[2], args[3].parse().unwrap_or(0), &args[4], &args[5])
         }
         _ => {
-            eprintln!("usage: tallowx-net serve PORT MANIFEST OUT_PACK | connect HOST PORT MANIFEST_OUT PACK");
+            eprintln!(
+                "usage: tallowx-net serve PORT MANIFEST OUT_PACK | connect HOST PORT MANIFEST_OUT PACK"
+            );
             std::process::exit(2);
         }
     };

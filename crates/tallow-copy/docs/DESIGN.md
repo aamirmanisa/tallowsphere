@@ -2,8 +2,9 @@
 
 ## Shape
 
-One Tallow program (`tallowx.tl`) plus a small bash launcher that chooses the
-plane. No dependencies, no build step required, no state on disk.
+One Tallow program (`tallowx.tl`) embedded, with the engine, in one executable.
+The Rust side (`src/`) chooses the plane and passes arguments, environment and
+exit status through; it makes no decisions about files. No state on disk.
 
 ```
 argv ──▶ parse (flags, positional)

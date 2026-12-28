@@ -1,7 +1,7 @@
 // ── send / receive / discover ───────────────────────────────────────────
 //
 // Protocol v2 (docs/PROTOCOL-V2.md) when the engine carries QuicSession
-// + Mdns (launcher probe TALLOWX_QUIC) and CDC chunking: QUIC sessions
+// + Mdns (the host sets TALLOWX_QUIC) and CDC chunking: QUIC sessions
 // with mutual fingerprint pinning, a control bi stream negotiating a
 // CDC manifest v2 + want-list, one uni stream per chunk, per-chunk
 // BLAKE3 verification, resume state in DST/.tallowx-resume, and an
@@ -16,11 +16,11 @@
 // downgrade would defeat pinning.
 
 fn net_helper() -> Result<String> {
-    let home = env.get_or("TALLOWX_HOME", "")
-    if home == "" {
-        bail "send/receive need the tallowx launcher (it sets TALLOWX_HOME)"
+    let helper = env.get_or("TALLOWX_NET_HELPER", "")
+    if helper == "" {
+        bail "--tcp needs the tallowx-net helper installed in the same directory as tallowx"
     }
-    Ok(home + "/build/tallowx-net")
+    Ok(helper)
 }
 
 fn split_host_port(addr: String) -> Result<[]String> {
