@@ -33,8 +33,8 @@ silently shipping. The runner honours the same optional keys as the canonical
 `requires_env`. A skipped case is printed with its reason and counted. The native
 plane finds `clang` on the caller's `PATH`.
 
-Cases: 61 · files: 122 ·
-tree sha256: 595bbabf766251fb9293cccf85841e7367988cc8059bc8de5ea43943d63f97d7
+Cases: 62 · files: 124 ·
+tree sha256: a89b8b3e5597c8dc2e3b6746a15bfb3d419fc33f58ed9c1f11bc66bde5bf6466
 
 The digest covers **every file** in `cases/`, computed as
 `find cases -type f | sort | xargs sha256sum | sha256sum`. It is the whole tree,
