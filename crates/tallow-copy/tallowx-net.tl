@@ -16,7 +16,9 @@
 //   * skip-if-identical, so a re-run is cheap
 //   * one machine-readable summary line, and exit codes that mean something
 //
-// Usage (the launcher prefers a native build and falls back to the interpreter):
+// Usage: `tallowx copy SRC DST`. The executable has this program and the engine
+// inside (src/main.rs) and tells it what the engine can do in TALLOWX_* variables.
+// An engine can also run this file by itself, without those (README.md):
 //   tallow run tallowx.tl -- copy   SRC DST [--no-verify] [--json]
 //   tallow run tallowx.tl -- move   SRC DST [...]
 //   tallow run tallowx.tl -- plan   SRC DST
@@ -57,12 +59,12 @@ struct Options {
     excludes: []String,
     // Small-file bytes fast path. Interpreter plane only: the native
     // plane's Bytes ABI segfaults in fs.write_bytes (docs/ENGINE-FINDINGS.md),
-    // so the launcher exports the resolved plane and anything that is not
+    // so src/main.rs exports the resolved plane and anything that is not
     // explicitly the interpreter takes the safe path.
     fast_small: bool,
     delta: bool,
     // fs.chmod + FileInfo.mode, merged upstream 2026-12-25 but not in
-    // every released engine; the launcher probes and exports this.
+    // every released engine; src/main.rs exports this.
     chmod_ok: bool,
     // fs.link + FileInfo.inode/nlink (hardlink preservation) and
     // fs.cdc_offsets + Transfer.hash_range (content-defined chunking):
@@ -1838,8 +1840,8 @@ fn report(opts: Options, stats: Stats) {
 fn usage() {
     // ASCII on purpose: engine releases up to 1.5.7 decode a multi-byte literal
     // one byte at a time, so an em dash here printed as mojibake. The lexer is
-    // fixed in 1.5.8; this line stays ASCII so an older engine, which the
-    // launcher still supports, renders it correctly.
+    // fixed in 1.5.8; this line stays ASCII so an older engine running this
+    // file directly renders it correctly.
     print("tallowx - verified copy/move for local and mounted storage")
     print("")
     print("  tallowx plan   SRC DST")
@@ -2450,7 +2452,9 @@ fn use_v2(opts: Options) -> bool {
 // ── known peers (~/.tallowx/peers) ──────────────────────────────────────
 
 fn peers_path() -> String {
-    env.get_or("HOME", ".") + "/.tallowx/peers"
+    // Windows sets USERPROFILE and usually no HOME. The engine keeps the
+    // device identity under the same directory.
+    env.get_or("HOME", env.get_or("USERPROFILE", ".")) + "/.tallowx/peers"
 }
 
 fn peers_read() -> String {
@@ -2804,6 +2808,11 @@ fn send_v2(opts: Options) -> Result<i64> {
         }
         if reply.lr_line == "complete" {
             complete = true
+            // Tell the receiver its last line arrived, then give that a
+            // moment to leave: closing drops whatever is still queued.
+            QuicSession.finish(control.id)
+            let last: QuicSessionStats = QuicSession.stats(session.id)
+            time.sleep(20 + (last.rtt_ms * 2.0).to_int())
         } else if reply.lr_line.starts_with("refuse") {
             bail "receiver refused: " + reply.lr_line
         } else if reply.lr_line.starts_with("want ") {
@@ -2964,13 +2973,21 @@ fn recv_one_chunk(stream_id: i64, parts_dir: String, tmp_prefix: String, table: 
     }
     // The chunk must be one the manifest asked for, at the geometry
     // the manifest declared; anything else is refused unread.
-    var known = false
-    var i = 0
-    while i < table.ct_hashes.len() {
-        if table.ct_hashes[i] == frame.cf_hash && table.ct_files[i] == frame.cf_file && table.ct_offsets[i] == frame.cf_offset && table.ct_sizes[i] == frame.cf_len {
-            known = true
+    // `for`, not an index: `array[i]` copies the whole array, which made
+    // this scan take longer than the chunk itself on a large transfer.
+    var same_hash: []i64 = []
+    var i: i64 = 0
+    for hash in table.ct_hashes {
+        if hash == frame.cf_hash {
+            same_hash = same_hash.push(i)
         }
         i = i + 1
+    }
+    var known = false
+    for at in same_hash {
+        if table.ct_files[at] == frame.cf_file && table.ct_offsets[at] == frame.cf_offset && table.ct_sizes[at] == frame.cf_len {
+            known = true
+        }
     }
     if !known {
         print("refused chunk not in manifest: " + frame.cf_hash)
@@ -3010,6 +3027,13 @@ fn recv_one_chunk(stream_id: i64, parts_dir: String, tmp_prefix: String, table: 
         fs.copy_range(piece_tmp, part_tmp, 0, piece.len())
         remaining = remaining - piece.len()
     }
+    // Read the end of the stream too. Until then QUIC counts the stream as
+    // open, and the sender may have only 100 of those: without this, a
+    // transfer of more than 100 chunks stopped there for good.
+    if QuicSession.read(stream_id, 1).len() != 0 {
+        print("refused chunk longer than it claims: " + frame.cf_hash)
+        return false
+    }
     if Transfer.hash(part_tmp) != frame.cf_hash {
         print("FAIL  chunk hash mismatch, discarding: " + frame.cf_hash)
         fs.delete(part_tmp)
@@ -3029,15 +3053,11 @@ fn recv_one_chunk(stream_id: i64, parts_dir: String, tmp_prefix: String, table: 
     }
     // Mark every manifest position carrying this hash (duplicate
     // chunks share one part file).
-    i = 0
-    while i < table.ct_hashes.len() {
-        if table.ct_hashes[i] == frame.cf_hash {
-            let flag = have[i]
-            if flag.compare_swap(0, 1) {
-                received.add(1)
-            }
+    for at in same_hash {
+        let flag = have[at]
+        if flag.compare_swap(0, 1) {
+            received.add(1)
         }
-        i = i + 1
     }
     true
 }
@@ -3051,25 +3071,36 @@ fn recv_session_data(session_id: i64, parts_dir: String, tmp_prefix: String, tab
 }
 
 /// Accept extra sessions the sender's controller probes open. Data
-/// only: the control stream lives on the first session.
+/// only: the control stream lives on the first session. No timeout, because
+/// one is an error that would end this thread, and the first probe comes only
+/// after 5 s; closing the listener ends the wait.
 @legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
-fn recv_acceptor(listener_id: i64, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, slot_counter: i64) {
+fn recv_acceptor(listener_id: i64, sender: String, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, slot_counter: i64) {
     while stop.load() == 0 {
-        let session: QuicSession = QuicSession.accept(listener_id, 5)
-        if session.id != 0 {
+        let session: QuicSession = QuicSession.accept(listener_id, 0)
+        if session.peer_fingerprint != sender {
+            QuicSession.close(session.id)
+        } else {
             let slot = slot_counter.add(1)
             spawn recv_session_data(session.id, parts_dir, tmp_prefix + slot.to_string() + "-", table, have, received, stop)
         }
     }
 }
 
+/// Set `gone` once the sender has ended the control stream. Runs in its own
+/// thread because a read on a closed connection is an error, and it must not
+/// take the finished transfer down with it.
+@legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
+fn wait_for_sender(stream_id: i64, gone: i64) {
+    while QuicSession.read(stream_id, 65536).len() > 0 {
+    }
+    gone.store(1)
+}
+
 fn have_bitmap(have: []i64) -> String {
     var out = ""
-    var i = 0
-    while i < have.len() {
-        let flag = have[i]
+    for flag in have {
         out = out + if flag.load() == 1 { "1" } else { "0" }
-        i = i + 1
     }
     out
 }
@@ -3241,7 +3272,7 @@ fn receive_v2(opts: Options) -> Result<i64> {
     fs.write_file(resume_path, resume_encode(root_hash, have_bitmap(have)))?
 
     spawn recv_session_data(session.id, parts_dir, opts.src + "/.tallowx-recv-0-", table, have, received, stop)
-    spawn recv_acceptor(listener.id, parts_dir, opts.src + "/.tallowx-recv-", table, have, received, stop, slot_counter)
+    spawn recv_acceptor(listener.id, hello.h_fingerprint, parts_dir, opts.src + "/.tallowx-recv-", table, have, received, stop, slot_counter)
 
     // Rounds: want -> chunks -> round-done -> want/complete. The
     // want-list is the ack: it states exactly what is still missing.
@@ -3332,6 +3363,18 @@ fn receive_v2(opts: Options) -> Result<i64> {
     ctrl_write(control.id, "complete")
     stop.store(1)
     Mdns.stop()
+    // Closing a QUIC connection drops data that has not been delivered, so
+    // the side that reads last closes first. That is the sender: wait for it,
+    // or "complete" is lost and the sender reports a failure for a transfer
+    // that succeeded. The files are already in place, so a sender that
+    // vanished only costs the wait.
+    let gone = sync.atomic(0)
+    spawn wait_for_sender(control.id, gone)
+    var waited_ms: i64 = 0
+    while gone.load() == 0 && waited_ms < 10000 {
+        time.sleep(10)
+        waited_ms = waited_ms + 10
+    }
     QuicSession.close(session.id)
     QuicSession.close_listener(listener.id)
     fs.delete(tmp_manifest)
@@ -3339,9 +3382,16 @@ fn receive_v2(opts: Options) -> Result<i64> {
         fs.delete(resume_path)
     }
     // Parts are content-addressed and verified; removing them is
-    // housekeeping, not correctness. Keep the directory empty-clean.
+    // housekeeping, not correctness. Leave only the received files, or a
+    // later verify reports the leftovers as extra.
     for part in fs.list_dir(parts_dir)? {
         fs.delete(parts_dir + "/" + part)
+    }
+    fs.delete(parts_dir)
+    for entry in fs.list_dir(opts.src)? {
+        if entry.starts_with(".tallowx-recv-") && (entry.ends_with("-part") || entry.ends_with("-piece")) {
+            fs.delete(opts.src + "/" + entry)
+        }
     }
     print("received and verified " + n.to_string() + " file(s)")
     Ok(n)

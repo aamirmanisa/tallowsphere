@@ -3,7 +3,7 @@
 //! program does with files is covered by `tests/smoke.sh` and `tests/native.sh`.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -265,4 +265,133 @@ fn cleartext_transfer_uses_the_helper_beside_the_executable() {
         b"space\n"
     );
     assert_eq!(fs::read(inbox.join("sub/zero.bin")).unwrap(), b"");
+}
+
+/// One encrypted transfer between two processes with separate identities.
+/// Returns both outputs, sender first.
+fn encrypted_transfer(source: &Path, inbox: &Path, homes: &Path) -> (Output, Output) {
+    let device = |name: &str| {
+        let home = homes.join(name);
+        fs::create_dir_all(&home).unwrap();
+        let mut command = tallowx("auto");
+        command
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("TALLOW_IDENTITY_DIR")
+            .env("TALLOWX_NO_MDNS", "1");
+        command
+    };
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut receiver = device("receiver")
+        .args(["receive", inbox.to_str().unwrap(), &port.to_string()])
+        .arg("--yes")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The port is bound before the fingerprint is printed.
+    let mut stdout = BufReader::new(receiver.stdout.take().unwrap());
+    let mut head = String::new();
+    let fingerprint = loop {
+        let mut line = String::new();
+        let read = stdout.read_line(&mut line).unwrap();
+        head.push_str(&line);
+        assert!(read > 0, "the receiver never printed a fingerprint: {head}");
+        if let Some(rest) = line.strip_prefix("fingerprint ") {
+            break rest.split_whitespace().next().unwrap().to_owned();
+        }
+    };
+    let sent = device("sender")
+        .args(["send", source.to_str().unwrap()])
+        .arg(format!("127.0.0.1:{port}"))
+        .args(["--pin", &fingerprint])
+        .output()
+        .unwrap();
+    if !sent.status.success() {
+        // The receiver may be done already, or may wait for ever.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = receiver.kill();
+    }
+    let mut rest = Vec::new();
+    stdout.read_to_end(&mut rest).unwrap();
+    let mut received = receiver.wait_with_output().unwrap();
+    received.stdout = [head.into_bytes(), rest].concat();
+    (sent, received)
+}
+
+/// Protocol v2 end to end. Repeated, because the bug this guards against, the
+/// receiver closing before its last message was delivered, lost a race and so
+/// failed most transfers but not all.
+#[test]
+fn encrypted_transfers_succeed_on_both_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    make_tree(&source);
+    for round in 0..8 {
+        let inbox = dir.path().join(format!("inbox-{round}"));
+        let (sent, received) = encrypted_transfer(&source, &inbox, dir.path());
+        let log = format!(
+            "round {round}\nsender:\n{}\nreceiver:\n{}",
+            text(&sent),
+            text(&received)
+        );
+        assert_eq!(sent.status.code(), Some(0), "{log}");
+        assert_eq!(received.status.code(), Some(0), "{log}");
+        // Exactly the files that were sent, and none of the working files.
+        assert_eq!(files(&inbox), files(&source), "{log}");
+    }
+}
+
+/// QUIC lets a sender have 100 streams open and each chunk uses one, so a
+/// receiver that does not finish its streams stops a larger transfer for good.
+#[test]
+fn encrypted_transfers_may_need_more_chunks_than_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    // Noise (xorshift64), so that chunks end where the content says.
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: Vec<u8> = (0..6_000_000)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        })
+        .collect();
+    fs::write(source.join("noise.bin"), &noise).unwrap();
+
+    let inbox = dir.path().join("inbox");
+    let (sent, received) = encrypted_transfer(&source, &inbox, dir.path());
+    let log = format!("sender:\n{}\nreceiver:\n{}", text(&sent), text(&received));
+    assert_eq!(sent.status.code(), Some(0), "{log}");
+    assert_eq!(received.status.code(), Some(0), "{log}");
+    assert!(files(&inbox) == files(&source), "{log}");
+    let chunks: usize = text(&sent)
+        .split_once("receiver wants ")
+        .and_then(|(_, rest)| rest.split_whitespace().next()?.parse().ok())
+        .unwrap();
+    assert!(chunks > 100, "only {chunks} chunks: make the file larger");
+}
+
+/// Every file below `root`: its path from there, and its bytes.
+fn files(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let name = path.strip_prefix(root).unwrap().to_path_buf();
+                found.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
 }

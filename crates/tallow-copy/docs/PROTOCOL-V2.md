@@ -8,13 +8,12 @@ the default (`TALLOWX_QUIC`, set by `src/main.rs`). Running
 v1, which is unencrypted. A failed v2 handshake is an error, never a silent
 downgrade: silent downgrade would defeat pinning.
 
-> **Verification state.** The dev VM blocks UDP (even loopback), so the
-> v2 wire has **not** been exercised end-to-end. What is verified:
-> the pure core (framing, bitmaps, pinning/consent decisions, resume
-> state, controller math) by `tests/protocol-v2.tl` on both engines,
-> the capability probe, discovery gating, and the full v1 path.
-> The wire needs a two-machine test before anyone trusts it with data
-> that matters. This document describes the protocol as implemented.
+> **Verification state.** `tests/cli.rs` runs whole v2 transfers between
+> two processes over loopback, on every platform in CI. The pure core
+> (framing, bitmaps, pinning/consent decisions, resume state, controller
+> math) is checked by `tests/protocol-v2.tl`. Two devices on a real
+> network, mDNS between them, and the controller's tuning are still
+> untested. This document describes the protocol as implemented.
 
 ## Identity and pairing
 
@@ -74,7 +73,14 @@ receiver -> want <bitmap>                       1 = chunk missing
 sender   -> <chunk streams>
 sender   -> round-done <chunk-count>
 receiver -> want <bitmap> | complete
+sender   -> FIN, then closes the connection
 ```
+
+The sender closes first. QUIC drops undelivered data when a connection
+closes, so if the receiver closed right after writing `complete`, that
+line could be lost and the sender would report a failure for a transfer
+that had succeeded. The receiver waits for the sender to close, for at
+most 10 s; its files are already in place by then.
 
 The want-list is the ack: each round it states exactly what is still
 missing, so lost/failed chunks are simply re-requested next round
@@ -120,7 +126,7 @@ only. Chunks already present anywhere in the existing destination
 tree (CDC hash identity) also count, and are copied locally at
 assembly instead of transferred. A different root discards the resume
 state; part files remain valid by hash. On completion the resume
-file and parts are removed.
+file, the parts and their directory are removed.
 
 ## Adaptive controller
 
@@ -151,5 +157,5 @@ checked; its tuning against a real link is not yet measured.
 |---|---|
 | QuicSession+Mdns+CDC present | v2 (QUIC, pinned, encrypted by TLS 1.3) |
 | `--tcp` | v1 (TCP helper, no encryption, trusted LAN only) |
-| Engine without v2 (incl. 1.8.0), no `--tcp` | refused; the error names `--tcp` |
+| `tallowx-net.tl` run on an engine without v2 (incl. 1.8.0), no `--tcp` | refused; the error names `--tcp` |
 | v2 handshake failure | error naming `--tcp`; no silent downgrade |

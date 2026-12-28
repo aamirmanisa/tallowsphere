@@ -11,7 +11,9 @@
 //   * skip-if-identical, so a re-run is cheap
 //   * one machine-readable summary line, and exit codes that mean something
 //
-// Usage (the launcher prefers a native build and falls back to the interpreter):
+// Usage: `tallowx copy SRC DST`. The executable has this program and the engine
+// inside (src/main.rs) and tells it what the engine can do in TALLOWX_* variables.
+// An engine can also run this file by itself, without those (README.md):
 //   tallow run tallowx.tl -- copy   SRC DST [--no-verify] [--json]
 //   tallow run tallowx.tl -- move   SRC DST [...]
 //   tallow run tallowx.tl -- plan   SRC DST
@@ -52,12 +54,12 @@ struct Options {
     excludes: []String,
     // Small-file bytes fast path. Interpreter plane only: the native
     // plane's Bytes ABI segfaults in fs.write_bytes (docs/ENGINE-FINDINGS.md),
-    // so the launcher exports the resolved plane and anything that is not
+    // so src/main.rs exports the resolved plane and anything that is not
     // explicitly the interpreter takes the safe path.
     fast_small: bool,
     delta: bool,
     // fs.chmod + FileInfo.mode, merged upstream 2026-12-25 but not in
-    // every released engine; the launcher probes and exports this.
+    // every released engine; src/main.rs exports this.
     chmod_ok: bool,
     // fs.link + FileInfo.inode/nlink (hardlink preservation) and
     // fs.cdc_offsets + Transfer.hash_range (content-defined chunking):
@@ -1833,8 +1835,8 @@ fn report(opts: Options, stats: Stats) {
 fn usage() {
     // ASCII on purpose: engine releases up to 1.5.7 decode a multi-byte literal
     // one byte at a time, so an em dash here printed as mojibake. The lexer is
-    // fixed in 1.5.8; this line stays ASCII so an older engine, which the
-    // launcher still supports, renders it correctly.
+    // fixed in 1.5.8; this line stays ASCII so an older engine running this
+    // file directly renders it correctly.
     print("tallowx - verified copy/move for local and mounted storage")
     print("")
     print("  tallowx plan   SRC DST")
