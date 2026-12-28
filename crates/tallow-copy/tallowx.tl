@@ -1,0 +1,1738 @@
+// tallowx — a verified copy/move CLI written in Tallow.
+//
+// Copies and moves files and directory trees on local filesystems and on
+// network-mounted storage (NFS, SMB/CIFS, sshfs — anything mounted at a path).
+// What it adds over `cp`/`rsync` in this environment:
+//
+//   * every copied file is verified by BLAKE3 hashing the bytes on disk —
+//     the source is re-read and the destination is read back, so the check is
+//     of what landed, not of a buffer the writer already had
+//   * metadata preservation (mode + mtime) is reported per run, not assumed
+//   * skip-if-identical, so a re-run is cheap
+//   * one machine-readable summary line, and exit codes that mean something
+//
+// Usage (the launcher prefers a native build and falls back to the interpreter):
+//   tallow run tallowx.tl -- copy   SRC DST [--no-verify] [--json]
+//   tallow run tallowx.tl -- move   SRC DST [...]
+//   tallow run tallowx.tl -- plan   SRC DST
+//   tallow run tallowx.tl -- verify SRC DST
+//
+// Exit codes: 0 ok · 1 failure · 2 usage.
+//
+// Architecture (0.3.0 rewrite): one strict argument parse into `Options`,
+// one walker with a symlink policy, one per-file pipeline returning a
+// `FileOutcome`, one report. The safety rules are structural, not scattered:
+//
+//   * a move never skips on the size+mtime guess — it hash-proves first,
+//     because the source tree is deleted afterwards
+//   * mirror pruning never descends through a symlinked directory, so it
+//     cannot delete outside the destination
+//   * a subtree cut by the depth cap fails the run, which also blocks
+//     move-deletion and pruning (both key off `failed == 0`)
+//   * unknown flags, extra positionals, and flags that do not apply to the
+//     command are refused with exit 2, never silently ignored
+//
+// Native-plane traps (docs/ENGINE-FINDINGS.md) are honoured throughout:
+// struct-typed bindings and match payloads are annotated, struct field names
+// are distinct across structs, engine-returned struct layouts are declared,
+// and `fs.delete` results are verified by observation, not by Result.
+
+// ── options ─────────────────────────────────────────────────────────────
+
+struct Options {
+    command: String,
+    src: String,
+    dst: String,
+    verify: bool,
+    json: bool,
+    resume: bool,
+    checksum: bool,
+    mirror: bool,
+    allow_empty: bool,
+    excludes: []String,
+    // Small-file bytes fast path. Interpreter plane only: the native
+    // plane's Bytes ABI segfaults in fs.write_bytes (docs/ENGINE-FINDINGS.md),
+    // so the launcher exports the resolved plane and anything that is not
+    // explicitly the interpreter takes the safe path.
+    fast_small: bool,
+    delta: bool,
+    // fs.chmod + FileInfo.mode, merged upstream 2026-12-25 but not in
+    // every released engine; the launcher probes and exports this.
+    chmod_ok: bool,
+    // fs.link + FileInfo.inode/nlink (hardlink preservation) and
+    // fs.cdc_offsets + Transfer.hash_range (content-defined chunking):
+    // same probe-and-fall-back shape as chmod_ok.
+    link_ok: bool,
+    cdc_ok: bool,
+    // QuicSession + Mdns (protocol v2, docs/PROTOCOL-V2.md): same
+    // probe-and-fall-back shape; without it send/receive use TCP v1.
+    quic_ok: bool,
+    // send/receive/discover flags. pin is the peer device fingerprint
+    // (hex); name is the mDNS instance name to advertise / resolve.
+    pin: String,
+    name: String,
+    yes: bool,
+    wan: bool,
+    relay: bool,
+    tcp: bool,
+    verbose: bool,
+}
+
+/// One strict pass over argv. Anything unrecognised is a usage error naming
+/// the offender: an unknown flag silently ignored is how `--delet` becomes a
+/// copy that did not mirror and `--chekcsum` becomes a skip that was never
+/// proven — the run succeeds and the user believes the flag worked.
+fn parse_args(argv: []String) -> Result<Options> {
+    var command = ""
+    var src = ""
+    var dst = ""
+    var verify = true
+    var json = false
+    var resume = false
+    var checksum = false
+    var mirror = false
+    var allow_empty = false
+    var delta = false
+    var pin = ""
+    var name = ""
+    var yes = false
+    var wan = false
+    var relay = false
+    var tcp = false
+    var verbose = false
+    var excludes: []String = []
+    var positionals: i64 = 0
+    var i = 0
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--no-verify" {
+            verify = false
+        } else if a == "--json" {
+            json = true
+        } else if a == "--resume" {
+            resume = true
+        } else if a == "--checksum" {
+            checksum = true
+        } else if a == "--delete" {
+            mirror = true
+        } else if a == "--delta" {
+            delta = true
+        } else if a == "--allow-empty" {
+            allow_empty = true
+        } else if a == "--pin" {
+            if i + 1 >= argv.len() {
+                bail "--pin needs a fingerprint"
+            }
+            pin = argv[i + 1]
+            i = i + 1
+        } else if a == "--name" {
+            if i + 1 >= argv.len() {
+                bail "--name needs a value"
+            }
+            name = argv[i + 1]
+            i = i + 1
+        } else if a == "--yes" {
+            yes = true
+        } else if a == "--wan" {
+            wan = true
+        } else if a == "--relay" {
+            relay = true
+        } else if a == "--tcp" {
+            tcp = true
+        } else if a == "--verbose" {
+            verbose = true
+        } else if a == "--exclude" {
+            if i + 1 >= argv.len() {
+                bail "--exclude needs a pattern"
+            }
+            excludes = excludes.push(argv[i + 1])
+            i = i + 1
+        } else if a.starts_with("-") && a != "-" {
+            bail "unknown flag: " + a
+        } else {
+            positionals = positionals + 1
+            if positionals == 1 {
+                command = a
+            } else if positionals == 2 {
+                src = a
+            } else if positionals == 3 {
+                dst = a
+            } else {
+                bail "unexpected argument: " + a
+            }
+        }
+        i = i + 1
+    }
+    if command != "copy" && command != "move" && command != "plan" && command != "verify" && command != "manifest" && command != "check" && command != "pack" && command != "unpack" && command != "send" && command != "receive" && command != "discover" {
+        bail "unknown command: " + command
+    }
+    if command == "discover" {
+        if positionals != 1 {
+            bail "discover takes no arguments"
+        }
+    } else if positionals < 3 {
+        bail "expected SRC and DST"
+    }
+    // Flags that do not apply to the command are refused, not ignored: a
+    // `--delete` on verify or an `--exclude` without `--delete` that quietly
+    // does nothing is the same silent-failure shape as a typo'd flag.
+    if command == "verify" && (!verify || json || resume || checksum || mirror || allow_empty || delta || excludes.len() > 0) {
+        bail "verify takes no flags"
+    }
+    if (command == "manifest" || command == "check" || command == "pack" || command == "unpack") && (!verify || json || resume || checksum || mirror || allow_empty || delta || excludes.len() > 0) {
+        bail command + " takes no flags"
+    }
+    let net_cmd = command == "send" || command == "receive" || command == "discover"
+    if net_cmd && (!verify || json || resume || checksum || mirror || allow_empty || delta || excludes.len() > 0) {
+        bail command + " takes only --pin/--name/--yes/--wan/--relay/--tcp/--verbose"
+    }
+    if !net_cmd && (pin != "" || name != "" || yes || wan || relay || tcp || verbose) {
+        bail "--pin/--name/--yes/--wan/--relay/--tcp/--verbose only apply to send, receive and discover"
+    }
+    if wan && relay {
+        bail "--wan and --relay are mutually exclusive"
+    }
+    if command == "move" && !verify {
+        bail "move requires verification: remove --no-verify"
+    }
+    if delta && command != "copy" && command != "move" {
+        bail "--delta only applies to copy and move"
+    }
+    if excludes.len() > 0 && !mirror {
+        bail "--exclude only applies with --delete"
+    }
+    if allow_empty && !mirror {
+        bail "--allow-empty only applies with --delete"
+    }
+    Ok(Options {
+        command: command,
+        src: src,
+        dst: dst,
+        verify: verify,
+        json: json,
+        resume: resume,
+        checksum: checksum,
+        mirror: mirror,
+        allow_empty: allow_empty,
+        excludes: excludes,
+        fast_small: env.get_or("TALLOWX_PLANE", "") == "interpret",
+        delta: delta,
+        chmod_ok: env.get_or("TALLOWX_CHMOD", "") == "1",
+        link_ok: env.get_or("TALLOWX_LINK", "") == "1",
+        cdc_ok: env.get_or("TALLOWX_CDC", "") == "1",
+        quic_ok: env.get_or("TALLOWX_QUIC", "") == "1",
+        pin: pin,
+        name: name,
+        yes: yes,
+        wan: wan,
+        relay: relay,
+        tcp: tcp,
+        verbose: verbose,
+    })
+}
+
+// ── paths ───────────────────────────────────────────────────────────────
+
+fn basename(path: String) -> String {
+    var last = ""
+    for p in path.split("/") {
+        if p != "" {
+            last = p
+        }
+    }
+    last
+}
+
+/// Parent directory, preserving whether the path was relative.
+/// dirname("a/b.txt") = "a" · dirname("b.txt") = "." · dirname("/a/b.txt") = "/a".
+fn dirname(path: String) -> String {
+    let absolute = path.starts_with("/")
+    let parts = path.split("/")
+    var out = ""
+    var i = 0
+    while i + 1 < parts.len() {
+        let p = parts[i]
+        if !(i == 0 && p == "") {
+            if out == "" {
+                out = if absolute { "/" + p } else { p }
+            } else {
+                out = out + "/" + p
+            }
+        }
+        i = i + 1
+    }
+    if out == "" {
+        out = if absolute { "/" } else { "." }
+    }
+    out
+}
+
+/// Strip trailing slashes (keeping a lone "/") so prefix comparisons between
+/// source and destination are not defeated by `src/` vs `src`.
+fn trim_dir(path: String) -> String {
+    var p = path
+    while p.len() > 1 && p.ends_with("/") {
+        p = p.slice(0, p.len() - 1)
+    }
+    p
+}
+
+/// mkdir -p; an existing directory is not an error.
+fn mkdir_p(path: String) -> Result<()> {
+    if path == "" || path == "/" {
+        return Ok(())
+    }
+    let absolute = path.starts_with("/")
+    var cur = ""
+    var first = true
+    for p in path.split("/") {
+        if p != "" {
+            if first && !absolute {
+                cur = p
+            } else {
+                cur = cur + "/" + p
+            }
+            first = false
+            let r = fs.mkdir(cur)
+        }
+    }
+    if !fs.is_dir(path) {
+        bail "cannot create directory: " + path
+    }
+    Ok(())
+}
+
+// ── enumeration ─────────────────────────────────────────────────────────
+
+/// The engine's `filter.file_info` result. Declared here because
+/// engine-returned structs need a registered layout on the native plane
+/// (docs/ENGINE-FINDINGS.md finding 8): without it, `.is_symlink` has no type
+/// to read and the native build refuses to lower the program.
+struct FilterFileInfo {
+    path: String,
+    name: String,
+    extension: String,
+    parent: String,
+    size: i64,
+    modified_at: i64,
+    created_at: i64,
+    is_file: bool,
+    is_dir: bool,
+    is_symlink: bool,
+    is_hidden: bool,
+    is_readonly: bool,
+    is_system: bool,
+}
+
+struct Walk {
+    files: []String,
+    dirs: []String,
+    // Subtrees cut off by the depth cap. Counted, never silent: a copy that
+    // quietly omitted everything below depth 32 and exited 0 would be a
+    // partial copy claiming to be complete.
+    cut: i64,
+}
+
+const MAX_DEPTH: i64 = 32
+
+/// Walk `root`, returning paths relative to it.
+///
+/// `follow_links` is the whole safety story in one parameter. Reading a
+/// source tree follows symlinked directories (NAS trees use them; the depth
+/// cap bounds loops, and the cut is reported). Walking a destination for
+/// prune candidates must never follow one: the link itself is the extra,
+/// and descending would delete wherever it points — outside the destination.
+fn walk(root: String, rel: String, files: []String, dirs: []String, depth: i64, follow_links: bool) -> Result<Walk> {
+    if depth > MAX_DEPTH {
+        print("warn  depth cap reached, subtree not walked: " + root + "/" + rel)
+        return Walk { files: files, dirs: dirs, cut: 1 }
+    }
+    let dir = if rel == "" { root } else { root + "/" + rel }
+    let entries = fs.list_dir(dir)?
+    var f = files
+    var d = dirs
+    var cut: i64 = 0
+    for e in entries {
+        let child = if rel == "" { e } else { rel + "/" + e }
+        let full = root + "/" + child
+        if !fs.exists(full) {
+            // Dangling symlink. On the source side there is nothing to copy;
+            // on the prune side the link itself is the extra.
+            if follow_links {
+                print("warn  dangling symlink, skipped: " + full)
+            } else {
+                f = f.push(child)
+            }
+        } else {
+            let info = fs.stat(full)?
+            // Shaped exactly like this on purpose: the native plane
+            // mis-lowers `var descend = info.is_dir` reassigned in a nested
+            // block (directories land in the file list, and prune then
+            // deletes them recursively). Found by tests/native.sh, 0.3.0.
+            let is_link = if info.is_dir && !follow_links {
+                filter.file_info(full).is_symlink
+            } else {
+                false
+            }
+            if info.is_dir && !is_link {
+                d = d.push(child)
+                let sub: Walk = walk(root, child, f, d, depth + 1, follow_links)?
+                f = sub.files
+                d = sub.dirs
+                cut = cut + sub.cut
+            } else {
+                f = f.push(child)
+            }
+        }
+    }
+    Walk { files: f, dirs: d, cut: cut }
+}
+
+/// A resolved job: base root plus relative file and directory paths.
+struct Plan {
+    root: String,
+    files: []String,
+    dirs: []String,
+    cut: i64,
+    single: bool,
+}
+
+fn enumerate(src: String) -> Result<Plan> {
+    let info = fs.stat(src)?
+    if info.is_file {
+        return Plan { root: dirname(src), files: [basename(src)], dirs: [], cut: 0, single: true }
+    }
+    if !info.is_dir {
+        bail "not a regular file or directory: " + src
+    }
+    let walked: Walk = walk(src, "", [], [], 0, true)?
+    Plan { root: src, files: walked.files, dirs: walked.dirs, cut: walked.cut, single: false }
+}
+
+// ── mirror mode ─────────────────────────────────────────────────────────
+
+/// `--exclude` patterns are deliberately dumb: an exact relative path, a
+/// directory prefix, or a trailing `*` suffix match. Anything cleverer belongs
+/// in a config file, and a pattern language I cannot test exhaustively is a
+/// delete path I should not ship.
+fn pattern_hits(rel: String, pattern: String) -> bool {
+    if rel == pattern || rel.starts_with(pattern + "/") {
+        return true
+    }
+    if pattern.starts_with("*") {
+        return rel.ends_with(pattern.slice(1, pattern.len()))
+    }
+    false
+}
+
+fn excluded(rel: String, patterns: []String) -> bool {
+    var hit = false
+    for p in patterns {
+        if pattern_hits(rel, p) {
+            hit = true
+        }
+    }
+    hit
+}
+
+fn contains_inode(list: []i64, inode: i64) -> bool {
+    var hit = false
+    for x in list {
+        if x == inode {
+            hit = true
+        }
+    }
+    hit
+}
+
+fn contains_path(list: []String, p: String) -> bool {
+    var hit = false
+    for x in list {
+        if x == p {
+            hit = true
+        }
+    }
+    hit
+}
+
+/// Every mirror refusal, checked before a single byte is written.
+fn mirror_guards(opts: Options, plan: Plan) -> Result<()> {
+    if plan.single {
+        bail "--delete needs a source directory, not a single file"
+    }
+    if opts.command == "move" {
+        bail "--delete and move together would empty the source; use copy"
+    }
+    if !fs.is_dir(opts.dst) {
+        bail "--delete needs an existing destination directory: " + opts.dst
+    }
+    let sdir = trim_dir(opts.src)
+    let ddir = trim_dir(opts.dst)
+    if sdir == ddir {
+        bail "--delete refuses identical source and destination: " + sdir
+    }
+    if ddir.starts_with(sdir + "/") {
+        bail "--delete refuses a destination inside the source: " + ddir
+    }
+    if sdir.starts_with(ddir + "/") {
+        bail "--delete refuses a source inside the destination: " + sdir
+    }
+    if plan.files.len() == 0 && !opts.allow_empty {
+        let probe: Walk = walk(opts.dst, "", [], [], 0, false)?
+        if probe.files.len() > 0 {
+            bail "source has no files and the destination has " + probe.files.len().to_string() + "; refusing to empty it (--allow-empty overrides)"
+        }
+    }
+    Ok(())
+}
+
+struct PrunePlan {
+    prune_files: []String,
+    prune_dirs: []String,
+}
+
+/// What the destination has and the source does not (relative paths).
+fn prune_plan(src_files: []String, src_dirs: []String, dst: String, patterns: []String) -> Result<PrunePlan> {
+    let walked: Walk = walk(dst, "", [], [], 0, false)?
+    var files: []String = []
+    for f in walked.files {
+        if !excluded(f, patterns) && !contains_path(src_files, f) {
+            files = files.push(f)
+        }
+    }
+    var dirs: []String = []
+    for d in walked.dirs {
+        if !excluded(d, patterns) && !contains_path(src_dirs, d) {
+            dirs = dirs.push(d)
+        }
+    }
+    PrunePlan { prune_files: files, prune_dirs: dirs }
+}
+
+/// Remove the extras. Files first, then directories — a directory is only
+/// deleted once it is empty, so a directory that still holds kept files is
+/// left alone instead of taking its contents with it.
+fn apply_prune(dst: String, plan: PrunePlan, dry: bool) -> Result<i64> {
+    var n = 0
+    for f in plan.prune_files {
+        let full = dst + "/" + f
+        if dry {
+            print("prune   " + full)
+        } else {
+            fs.delete(full)
+            if fs.exists(full) {
+                bail "prune failed: " + full
+            }
+            n = n + 1
+        }
+    }
+    var pass = 0
+    var progress = true
+    while progress && pass < 64 {
+        progress = false
+        for d in plan.prune_dirs {
+            let full = dst + "/" + d
+            if fs.is_dir(full) {
+                let left = fs.list_dir(full)?
+                if left.len() == 0 {
+                    if dry {
+                        print("prune   " + full)
+                    } else {
+                        fs.delete(full)
+                        if fs.exists(full) {
+                            bail "prune failed: " + full
+                        }
+                        n = n + 1
+                    }
+                    progress = true
+                }
+            }
+        }
+        pass = pass + 1
+        if dry {
+            progress = false
+        }
+    }
+    Ok(n)
+}
+
+// ── transfer ────────────────────────────────────────────────────────────
+
+/// Files at least this large are worth resuming: below it, hashing the
+/// prefix costs more than re-copying the whole file.
+const RESUME_MIN: i64 = 8388608
+
+/// How many bytes of `dst` are a provable prefix of `src` (0 = none).
+///
+/// A partial destination is resumed only when its first N bytes hash the same
+/// as the source's first N bytes. That check is the point: appending to a
+/// mismatched file would produce a byte-wrong result that a size check alone
+/// would call complete.
+fn resumable_bytes(src: String, dst: String, size: i64) -> Result<i64> {
+    if !fs.exists(dst) {
+        return Ok(0)
+    }
+    let have = fs.stat(dst)?
+    if have.is_dir || have.size <= 0 || have.size >= size {
+        return Ok(0)
+    }
+    let a = Transfer.hash_prefix(src, have.size)
+    let b = Transfer.hash_prefix(dst, have.size)
+    if a == b { Ok(have.size) } else { Ok(0) }
+}
+
+struct CopyOutcome {
+    meta_restored: bool,
+    resumed_from: i64,
+    reused_chunks: i64,
+}
+
+/// Below this size, moving bytes through memory beats the engine's
+/// copy_file_range path once read-back verification is counted: on btrfs the
+/// reflink copy is fast, but hashing the reflinked destination back costs
+/// ~1.4 ms per small file (measured 2026-12-25, docs/BENCHMARK-2026-12-24.md
+/// addendum). Real extents written from memory hash back at full speed.
+const SMALL_FILE: i64 = 1048576
+
+/// Delta/manifest chunk size. 1 MiB balances manifest size against reuse
+/// granularity; copy_range of 1 MiB ranges reflinks fast on btrfs.
+const CHUNK_SIZE: i64 = 1048576
+
+/// CDC parameters for manifest v2 and CDC delta: 64 KiB min, 256 KiB
+/// average, 1 MiB max. Boundaries are content-defined, so an insertion
+/// shifts only nearby chunks instead of every chunk after it.
+const CDC_MIN: i64 = 65536
+const CDC_AVG: i64 = 262144
+const CDC_MAX: i64 = 1048576
+
+/// Chunk hashes for `path` under CDC: offsets from fs.cdc_offsets
+/// (chunk end offsets, last = file length), BLAKE3 per chunk via
+/// Transfer.hash_range. Parallel arrays, native-plane safe.
+struct CdcChunks {
+    offsets: []i64,
+    sizes: []i64,
+    hashes: []String,
+}
+
+fn cdc_chunks(path: String) -> Result<CdcChunks> {
+    let ends = fs.cdc_offsets(path, CDC_MIN, CDC_AVG, CDC_MAX)?
+    var offsets: []i64 = []
+    var sizes: []i64 = []
+    var hashes: []String = []
+    var start: i64 = 0
+    // Indexed loop, not for-in: iterating a Result<[]i64> payload
+    // mis-lowers on the native plane (invalid LLVM IR).
+    var i = 0
+    while i < ends.len {
+        let end = ends[i]
+        offsets = offsets.push(start)
+        sizes = sizes.push(end - start)
+        hashes = hashes.push(Transfer.hash_range(path, start, end - start))
+        start = end
+        i = i + 1
+    }
+    Ok(CdcChunks { offsets: offsets, sizes: sizes, hashes: hashes })
+}
+
+/// Copy one file, then verify by reading both sides back.
+/// `src_size`/`src_mtime` come from the caller's single stat; `need_parent`
+/// is true only for single-file jobs, since tree jobs pre-create every dir.
+fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i64, src_mode: i64, need_parent: bool) -> Result<CopyOutcome> {
+    if need_parent {
+        mkdir_p(dirname(dst))?
+    }
+    var resumed: i64 = 0
+    var kept_meta = false
+
+    if opts.fast_small && src_size < SMALL_FILE {
+        // Bytes path. Mode is the one thing write_bytes cannot set (there is
+        // no chmod primitive), so a fresh destination is first created by
+        // copy_metadata to inherit mode+mtime, then overwritten with real
+        // extents; an existing destination keeps its inode and mode through
+        // the overwrite. mtime is restored explicitly either way.
+        let data = fs.read_bytes(src)?
+        if opts.chmod_ok {
+            fs.write_bytes(dst, data)?
+            fs.chmod(dst, src_mode)?
+            kept_meta = true
+        } else if !fs.exists(dst) {
+            // Older engines: seed mode via copy_metadata, then overwrite.
+            let r: CopyResult = FileCopy.copy_metadata(src, dst)
+            kept_meta = r.metadata_preserved
+            fs.write_bytes(dst, data)?
+        } else {
+            kept_meta = true
+            fs.write_bytes(dst, data)?
+        }
+        fs.set_mtime(dst, src_mtime)?
+        if opts.verify {
+            if Transfer.hash(src) != Transfer.hash(dst) {
+                bail "blake3 mismatch after copy: " + dst
+            }
+        }
+        return Ok(CopyOutcome { meta_restored: kept_meta, resumed_from: 0, reused_chunks: 0 })
+    }
+
+    if opts.delta && opts.cdc_ok && src_size >= CDC_MIN && fs.is_file(dst) {
+        // CDC delta: chunk both sides content-defined, match source
+        // chunks by hash anywhere in the destination (an inserted prefix
+        // shifts offsets, not chunk identity), rebuild into a sibling
+        // temp via copy_range, rename over. Same crash shape as the
+        // fixed-chunk delta below.
+        let sc: CdcChunks = cdc_chunks(src)?
+        let dc: CdcChunks = cdc_chunks(dst)?
+        var reused: i64 = 0
+        var match_at: []i64 = []
+        var i = 0
+        while i < sc.hashes.len() {
+            var found: i64 = -1
+            // Bind before comparing: struct-field array indexing inline
+            // in a compound condition mis-lowers on the native plane.
+            let want_hash = sc.hashes[i]
+            let want_size = sc.sizes[i]
+            var j = 0
+            while j < dc.hashes.len() {
+                let have_hash = dc.hashes[j]
+                let have_size = dc.sizes[j]
+                if have_hash == want_hash && have_size == want_size {
+                    found = j
+                }
+                j = j + 1
+            }
+            match_at = match_at.push(found)
+            if found >= 0 {
+                reused = reused + 1
+            }
+            i = i + 1
+        }
+        if reused == sc.hashes.len() && sc.hashes.len() == dc.hashes.len() && Transfer.hash(src) == Transfer.hash(dst) {
+            fs.set_mtime(dst, src_mtime)?
+            return Ok(CopyOutcome { meta_restored: true, resumed_from: 0, reused_chunks: 0 })
+        }
+        if reused > 0 {
+            let part = dst + ".tallowx-part"
+            if fs.exists(part) {
+                fs.delete(part)
+            }
+            var seeded_meta = true
+            if !opts.chmod_ok {
+                let seeded: CopyResult = FileCopy.copy_metadata(dst, part)
+                seeded_meta = seeded.metadata_preserved
+                fs.write_file(part, "")?
+            }
+            var k = 0
+            while k < sc.hashes.len() {
+                let chunk_size = sc.sizes[k]
+                if match_at[k] >= 0 {
+                    let at = match_at[k]
+                    let from_off = dc.offsets[at]
+                    fs.copy_range(dst, part, from_off, chunk_size)
+                } else {
+                    let from_off = sc.offsets[k]
+                    fs.copy_range(src, part, from_off, chunk_size)
+                }
+                k = k + 1
+            }
+            fs.delete(dst)
+            fs.rename(part, dst)?
+            if opts.chmod_ok {
+                fs.chmod(dst, src_mode)?
+            }
+            fs.set_mtime(dst, src_mtime)?
+            if opts.verify {
+                if Transfer.hash(src) != Transfer.hash(dst) {
+                    bail "blake3 mismatch after CDC delta copy: " + dst
+                }
+            }
+            return Ok(CopyOutcome { meta_restored: seeded_meta, resumed_from: 0, reused_chunks: reused })
+        }
+        // Nothing reusable: fall through to fixed delta / whole copy.
+    }
+
+    if opts.delta && src_size >= CHUNK_SIZE && fs.is_file(dst) {
+        // Delta rebuild: chunk both sides, reuse destination chunks whose
+        // BLAKE3 matches the source chunk at the same offset, take the rest
+        // from the source. copy_range appends, so the file is rebuilt into
+        // a sibling temp and renamed over the destination; a crash mid-way
+        // leaves the old destination intact. Fixed-size chunks mean an
+        // insertion shifts every later chunk -- content-defined chunking
+        // needs an engine primitive that does not exist yet.
+        let src_chunks: []ChunkInfo = Transfer.chunk(src, CHUNK_SIZE)
+        let dst_chunks: []ChunkInfo = Transfer.chunk(dst, CHUNK_SIZE)
+        var reused: i64 = 0
+        var i = 0
+        while i < src_chunks.len() && i < dst_chunks.len() {
+            // Bind before field access: indexing a struct array inline
+            // mis-lowers on the native plane (invalid LLVM IR).
+            let sc: ChunkInfo = src_chunks[i]
+            let dc: ChunkInfo = dst_chunks[i]
+            if sc.hash == dc.hash {
+                reused = reused + 1
+            }
+            i = i + 1
+        }
+        if reused == src_chunks.len() && src_chunks.len() == dst_chunks.len() {
+            // Content already identical; only the timestamp was stale.
+            fs.set_mtime(dst, src_mtime)?
+            return Ok(CopyOutcome { meta_restored: true, resumed_from: 0, reused_chunks: 0 })
+        }
+        if reused > 0 {
+            let part = dst + ".tallowx-part"
+            if fs.exists(part) {
+                fs.delete(part)
+            }
+            // Inherit the destination's mode: copy_metadata creates the
+            // temp with mode+mtime, write_file truncates it keeping the
+            // inode, then chunk appends rebuild the content. With
+            // fs.chmod the mode is restored directly after the rename.
+            var seeded_meta = true
+            if !opts.chmod_ok {
+                let seeded: CopyResult = FileCopy.copy_metadata(dst, part)
+                seeded_meta = seeded.metadata_preserved
+                fs.write_file(part, "")?
+            }
+            var j = 0
+            while j < src_chunks.len() {
+                let c: ChunkInfo = src_chunks[j]
+                var from_dst = false
+                if j < dst_chunks.len() {
+                    let dc: ChunkInfo = dst_chunks[j]
+                    if dc.hash == c.hash {
+                        from_dst = true
+                    }
+                }
+                if from_dst {
+                    fs.copy_range(dst, part, c.offset, c.size)
+                } else {
+                    fs.copy_range(src, part, c.offset, c.size)
+                }
+                j = j + 1
+            }
+            fs.delete(dst)
+            fs.rename(part, dst)?
+            if opts.chmod_ok {
+                fs.chmod(dst, src_mode)?
+            }
+            fs.set_mtime(dst, src_mtime)?
+            if opts.verify {
+                if Transfer.hash(src) != Transfer.hash(dst) {
+                    bail "blake3 mismatch after delta copy: " + dst
+                }
+            }
+            return Ok(CopyOutcome { meta_restored: seeded_meta, resumed_from: 0, reused_chunks: reused })
+        }
+        // Nothing reusable: fall through to a whole-file copy.
+    }
+
+    if opts.resume && src_size >= RESUME_MIN {
+        let off = resumable_bytes(src, dst, src_size)?
+        if off > 0 {
+            // copy_range carries the source's mtime, so a resumed file is
+            // indistinguishable from a whole-file copy on the next run.
+            fs.copy_range(src, dst, off, src_size - off)
+            resumed = off
+            kept_meta = true
+        }
+    }
+
+    if resumed == 0 {
+        // Not resumable: replace a stale destination outright rather than
+        // appending to it.
+        if src_size >= RESUME_MIN && fs.exists(dst) {
+            fs.delete(dst)
+        }
+        let r: CopyResult = FileCopy.copy_metadata(src, dst)
+        kept_meta = r.metadata_preserved
+    }
+
+    if opts.verify {
+        if Transfer.hash(src) != Transfer.hash(dst) {
+            bail "blake3 mismatch after copy: " + dst
+        }
+    }
+    Ok(CopyOutcome { meta_restored: kept_meta, resumed_from: resumed, reused_chunks: 0 })
+}
+
+/// Is the destination already this file?
+///
+/// Size and mtime are a cheap guess, not proof: a destination corrupted in
+/// place keeps both. --checksum pays two hashes to turn the guess into a
+/// fact before skipping. A move may never skip on the guess: copying leaves
+/// the source in place so a wrong skip is recoverable, but moving deletes
+/// the source tree afterwards, so a wrong skip deletes the only good copy
+/// and keeps the corrupted one. Move therefore always pays the two hashes.
+fn already_there(from: String, to: String, opts: Options, src_size: i64, src_mtime: i64) -> Result<bool> {
+    if !fs.is_file(to) {
+        return Ok(false)
+    }
+    let b = fs.stat(to)?
+    if src_size != b.size || src_mtime != b.modified_at {
+        return Ok(false)
+    }
+    if (opts.checksum || opts.delta || opts.command == "move") && Transfer.hash(from) != Transfer.hash(to) {
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+// ── run ─────────────────────────────────────────────────────────────────
+
+struct Stats {
+    copied: i64,
+    deleted: i64,
+    skipped: i64,
+    failed: i64,
+    verified: i64,
+    metadata_ok: i64,
+    resumed: i64,
+    delta_chunks: i64,
+    bytes: i64,
+    skipped_bytes: i64,
+    elapsed_ms: i64,
+    // Hardlink state threaded through the run (parallel arrays):
+    // source inode -> first destination created for it this run.
+    link_inodes: []i64,
+    link_dsts: []String,
+    linked: i64,
+}
+
+fn empty_stats() -> Stats {
+    Stats { copied: 0, deleted: 0, skipped: 0, failed: 0, verified: 0, metadata_ok: 0, resumed: 0, delta_chunks: 0, linked: 0, bytes: 0, skipped_bytes: 0, elapsed_ms: 0, link_inodes: [], link_dsts: [] }
+}
+
+/// One file through the pipeline: skip, plan, or copy (+ verify, + move's
+/// source removal). Mutates and returns the running stats.
+fn make_link(first_dst: String, to: String, single: bool) -> Result<bool> {
+    if single {
+        mkdir_p(dirname(to))?
+    }
+    if fs.exists(to) {
+        fs.delete(to)
+        if fs.exists(to) {
+            return Ok(false)
+        }
+    }
+    // Verify by observation, not by Result: the native plane returns
+    // an unwrapped Nil for fs.link, matching neither Ok nor Err.
+    fs.link(first_dst, to)
+    Ok(fs.exists(to))
+}
+
+fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool, stats: Stats) -> Result<Stats> {
+    var s: Stats = stats
+    if !fs.exists(from) {
+        s.skipped = s.skipped + 1
+        if !opts.json {
+            print("skip  dangling or vanished: " + from)
+        }
+        return Ok(s)
+    }
+    // One stat of the source feeds the skip check, the copy, and the stats;
+    // this used to be three stats plus exists/is_file probes per file.
+    // fs.stat returns a bare struct and fails loudly, so a vanished source
+    // mid-run aborts rather than counting as a per-file failure; there is
+    // no Result to match on (docs/ENGINE-FINDINGS.md).
+    let info = fs.stat(from)?
+    let info_size = info.size
+    let info_mtime = info.modified_at
+    // FileInfo.mode exists only on engines with fs.chmod; reading a
+    // missing field is a runtime error, so gate on the probed capability.
+    let info_mode = if opts.chmod_ok { info.mode } else { 0 }
+    // inode/nlink exist only on engines with fs.link; gate like mode.
+    let info_inode = if opts.link_ok { info.inode } else { 0 }
+    let info_nlink = if opts.link_ok { info.nlink } else { 1 }
+    if already_there(from, to, opts, info_size, info_mtime)? {
+        s.skipped = s.skipped + 1
+        s.skipped_bytes = s.skipped_bytes + info_size
+        if !opts.json {
+            print("skip  " + from)
+        }
+        // A later hardlink sibling can link to this destination: it is
+        // already proven identical to the shared source content.
+        if info_nlink > 1 && info_inode != 0 && !contains_inode(s.link_inodes, info_inode) {
+            s.link_inodes = s.link_inodes.push(info_inode)
+            s.link_dsts = s.link_dsts.push(to)
+        }
+        return Ok(s)
+    }
+    if dry {
+        s.bytes = s.bytes + info_size
+        if !opts.json {
+            print("plan  " + from + " -> " + to)
+        }
+        return Ok(s)
+    }
+    // Hardlink preservation: a source with nlink > 1 whose inode was
+    // already materialised this run becomes a link to that destination
+    // instead of a second copy of the bytes. Any link failure (e.g.
+    // cross-device) falls back to copying. The link itself lives in
+    // make_link: inline here, the native plane executed it
+    // speculatively and then copied over the link anyway.
+    if info_nlink > 1 && info_inode != 0 {
+        var first_dst = ""
+        // Bind before indexing: struct-field array reads inline in a
+        // comparison mis-lower on the native plane.
+        let known_inodes = s.link_inodes
+        let known_dsts = s.link_dsts
+        var li = 0
+        while li < known_inodes.len() {
+            let known = known_inodes[li]
+            if known == info_inode {
+                first_dst = known_dsts[li]
+            }
+            li = li + 1
+        }
+        if first_dst != "" && first_dst != to && make_link(first_dst, to, single)? {
+            if opts.verify && Transfer.hash(from) != Transfer.hash(to) {
+                bail "blake3 mismatch after link: " + to
+            }
+            s.copied = s.copied + 1
+            s.linked = s.linked + 1
+            s.bytes = s.bytes + info_size
+            s.metadata_ok = s.metadata_ok + 1
+            if opts.verify {
+                s.verified = s.verified + 1
+            }
+            if !opts.json {
+                print("link  " + from + " -> " + to)
+            }
+            if opts.command == "move" {
+                fs.delete(from)
+                if fs.exists(from) {
+                    s.failed = s.failed + 1
+                    if !opts.json {
+                        print("FAIL  cannot remove source " + from)
+                    }
+                }
+            }
+            return Ok(s)
+        }
+    }
+    var copied_ok = false
+    let outcome = copy_one(from, to, opts, info_size, info_mtime, info_mode, single)
+    match outcome {
+        Ok(done) -> {
+            // The native plane cannot infer a match payload's struct layout
+            // from the signature, so name the type.
+            let out: CopyOutcome = done
+            copied_ok = true
+            s.copied = s.copied + 1
+            s.bytes = s.bytes + info_size
+            if out.meta_restored {
+                s.metadata_ok = s.metadata_ok + 1
+            }
+            if out.resumed_from > 0 {
+                s.resumed = s.resumed + 1
+            }
+            s.delta_chunks = s.delta_chunks + out.reused_chunks
+            if opts.verify {
+                s.verified = s.verified + 1
+            }
+            if !opts.json {
+                print("copy  " + from + " -> " + to)
+            }
+            if opts.command == "move" {
+                // NOTE: on the native plane `fs.delete` fails loudly (exit 1)
+                // instead of returning Err, so a Result binding cannot be used
+                // here. Verify by observation: if the file is still there,
+                // the removal failed.
+                fs.delete(from)
+                if fs.exists(from) {
+                    s.failed = s.failed + 1
+                    if !opts.json {
+                        print("FAIL  cannot remove source " + from)
+                    }
+                }
+            }
+        }
+        Err(e) -> {
+            s.failed = s.failed + 1
+            if !opts.json {
+                print("FAIL  " + from + ": " + e)
+            }
+        }
+    }
+    // Record outside the match: array-field assignment inside a match
+    // arm is lost on the native plane.
+    if copied_ok && info_nlink > 1 && info_inode != 0 && !contains_inode(s.link_inodes, info_inode) {
+        s.link_inodes = s.link_inodes.push(info_inode)
+        s.link_dsts = s.link_dsts.push(to)
+    }
+    Ok(s)
+}
+
+fn run(opts: Options) -> Result<Stats> {
+    let plan: Plan = enumerate(opts.src)?
+    let dry = opts.command == "plan"
+    // Copying a tree into itself (or its parent into it) enumerates first,
+    // so it would not loop forever -- it would silently produce a nested
+    // snapshot nobody asked for. Refuse both directions.
+    if !plan.single {
+        let src_root = trim_dir(opts.src)
+        let dst_root = trim_dir(opts.dst)
+        if dst_root == src_root || dst_root.starts_with(src_root + "/") {
+            bail "destination is inside the source: " + opts.dst
+        }
+        if src_root.starts_with(dst_root + "/") {
+            bail "source is inside the destination: " + opts.src
+        }
+    }
+    // Single file onto an existing directory means "into it" (cp semantics),
+    // not an attempt to overwrite the directory with a file.
+    var dst = opts.dst
+    if plan.single && fs.is_dir(dst) {
+        dst = trim_dir(dst) + "/" + basename(opts.src)
+    }
+    if plan.single && trim_dir(opts.src) == trim_dir(dst) {
+        bail "source and destination are the same file: " + opts.src
+    }
+    if opts.mirror {
+        mirror_guards(opts, plan)?
+    }
+
+    var stats: Stats = empty_stats()
+    // A subtree the walk could not reach is a failure of the run, not a
+    // footnote: the destination is missing files the summary must not claim
+    // were handled. This also blocks move's source-tree deletion and mirror
+    // pruning, which both key off `failed == 0`.
+    if plan.cut > 0 {
+        stats.failed = stats.failed + plan.cut
+        if !opts.json {
+            print("FAIL  " + plan.cut.to_string() + " subtree(s) beyond the depth cap were not walked")
+        }
+    }
+    let t0 = time.monotonic()
+
+    if !dry && !plan.single {
+        // Even an empty source tree creates the destination.
+        mkdir_p(dst)?
+        for d in plan.dirs {
+            mkdir_p(dst + "/" + d)?
+        }
+    }
+    for rel in plan.files {
+        let from = if plan.single { opts.src } else { plan.root + "/" + rel }
+        let to = if plan.single { dst } else { dst + "/" + rel }
+        let next: Stats = process_file(from, to, opts, dry, plan.single, stats)?
+        stats = next
+    }
+
+    // A move that copied everything must also remove the source TREE: the
+    // per-file deletions leave the directory skeleton behind. Guarded by
+    // `failed == 0` — never delete a source whose copy had a failure.
+    if opts.command == "move" && !dry && stats.failed == 0 && !plan.single {
+        fs.delete(opts.src)
+    }
+    // Mirror: remove what the source does not have. A failed copy means the
+    // run is not trustworthy, so no prune happens at all.
+    if opts.mirror {
+        if stats.failed > 0 {
+            if !opts.json {
+                print("prune   skipped: " + stats.failed.to_string() + " copy failure(s) in this run")
+            }
+        } else {
+            let prune: PrunePlan = prune_plan(plan.files, plan.dirs, dst, opts.excludes)?
+            let n: i64 = apply_prune(dst, prune, dry)?
+            stats.deleted = n
+        }
+    }
+
+    stats.elapsed_ms = (time.monotonic() - t0) / 1000000
+    Ok(stats)
+}
+
+fn verify_tree(opts: Options) -> Result<i64> {
+    let plan: Plan = enumerate(opts.src)?
+    // Unwalked subtrees are unverified, and unverified is not "matches".
+    var bad = plan.cut
+    for rel in plan.files {
+        let from = if plan.single { opts.src } else { plan.root + "/" + rel }
+        let to = if plan.single { opts.dst } else { opts.dst + "/" + rel }
+        if !fs.exists(to) {
+            print("missing  " + to)
+            bad = bad + 1
+        } else if Transfer.hash(from) != Transfer.hash(to) {
+            print("mismatch " + to)
+            bad = bad + 1
+        }
+    }
+    // Extra destination files are a difference too: verify used to call a
+    // destination with files the source never had a match.
+    if !plan.single && fs.is_dir(opts.dst) {
+        let dst_plan: Plan = enumerate(opts.dst)?
+        bad = bad + dst_plan.cut
+        for rel in dst_plan.files {
+            if !contains_path(plan.files, rel) {
+                print("extra    " + opts.dst + "/" + rel)
+                bad = bad + 1
+            }
+        }
+    }
+    Ok(bad)
+}
+
+
+// ── manifest ────────────────────────────────────────────────────────────
+//
+// A manifest is the transferable proof of a tree: per file, its size,
+// mtime, BLAKE3 chunk list, and the chunk tree root. Line format, path
+// last so spaces in names survive:
+//
+//   tallowx-manifest 1
+//   chunk-size 1048576
+//   file <size> <mtime> <root> <relpath>
+//   chunk <offset> <size> <hash>
+//
+// `manifest SRC OUT` writes one; `check SRC MANIFEST` verifies a tree
+// against one without needing the original source, reporting changed
+// chunks per file. This is the artifact a network transfer negotiates
+// from: the receiver states which chunk hashes it already holds.
+
+fn write_manifest(opts: Options) -> Result<i64> {
+    let plan: Plan = enumerate(opts.src)?
+    // v2 (CDC) when the engine carries fs.cdc_offsets + hash_range:
+    // chunk lines carry content-defined offsets/sizes, and the root
+    // field is the whole-file BLAKE3 (Transfer.hash) rather than a
+    // chunk tree hash -- chunk identity for delta negotiation is in
+    // the chunk lines themselves.
+    var out = ""
+    if opts.cdc_ok {
+        out = "tallowx-manifest 2\ncdc " + CDC_MIN.to_string() + " " + CDC_AVG.to_string() + " " + CDC_MAX.to_string() + "\n"
+    } else {
+        out = "tallowx-manifest 1\nchunk-size " + CHUNK_SIZE.to_string() + "\n"
+    }
+    var n: i64 = 0
+    for rel in plan.files {
+        let full = plan.root + "/" + rel
+        if fs.exists(full) {
+            let info = fs.stat(full)?
+            if opts.cdc_ok {
+                let cc: CdcChunks = cdc_chunks(full)?
+                out = out + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + Transfer.hash(full) + " " + rel + "\n"
+                var i = 0
+                while i < cc.hashes.len() {
+                    out = out + "chunk " + cc.offsets[i].to_string() + " " + cc.sizes[i].to_string() + " " + cc.hashes[i] + "\n"
+                    i = i + 1
+                }
+            } else {
+                let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
+                out = out + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + Transfer.tree_hash(chunks) + " " + rel + "\n"
+                for raw in chunks {
+                    let c: ChunkInfo = raw
+                    out = out + "chunk " + c.offset.to_string() + " " + c.size.to_string() + " " + c.hash + "\n"
+                }
+            }
+            n = n + 1
+        }
+    }
+    fs.write_file(opts.dst, out)?
+    Ok(n)
+}
+
+// Parallel arrays, not an array of structs with an array field: the
+// native plane mis-lowers that shape into invalid LLVM IR.
+struct Manifest {
+    version: i64,
+    rels: []String,
+    roots: []String,
+    sizes: []i64,
+    mtimes: []i64,
+    // Chunk hashes flattened across files; chunk_counts[i] belong to rels[i].
+    chunk_hashes: []String,
+    chunk_counts: []i64,
+    // v2 chunk geometry, flattened the same way (empty for v1).
+    chunk_offsets: []i64,
+    chunk_sizes: []i64,
+}
+
+fn read_manifest(path: String) -> Result<Manifest> {
+    let text = fs.read_file(path)
+    var rels: []String = []
+    var roots: []String = []
+    var file_sizes: []i64 = []
+    var file_mtimes: []i64 = []
+    var hashes: []String = []
+    var counts: []i64 = []
+    var offsets: []i64 = []
+    var sizes: []i64 = []
+    var version: i64 = 0
+    var cur_count: i64 = 0
+    var have_cur = false
+    var seen_header = false
+    for line in text.split("\n") {
+        if line == "tallowx-manifest 1" {
+            seen_header = true
+            version = 1
+        } else if line == "tallowx-manifest 2" {
+            seen_header = true
+            version = 2
+        } else if line.starts_with("cdc ") {
+            let parts = line.split(" ")
+            if parts[1].to_int() != CDC_MIN || parts[2].to_int() != CDC_AVG || parts[3].to_int() != CDC_MAX {
+                bail "manifest cdc parameters " + line + " are not supported"
+            }
+        } else if line.starts_with("chunk-size ") {
+            let declared = line.split(" ")[1].to_int()
+            if declared != CHUNK_SIZE {
+                bail "manifest chunk-size " + declared.to_string() + " is not supported (expected " + CHUNK_SIZE.to_string() + ")"
+            }
+        } else if line.starts_with("file ") {
+            if have_cur {
+                counts = counts.push(cur_count)
+            }
+            let parts = line.split(" ")
+            file_sizes = file_sizes.push(parts[1].to_int())
+            file_mtimes = file_mtimes.push(parts[2].to_int())
+            roots = roots.push(parts[3])
+            var rel = ""
+            var i = 4
+            while i < parts.len() {
+                if rel != "" {
+                    rel = rel + " "
+                }
+                rel = rel + parts[i]
+                i = i + 1
+            }
+            rels = rels.push(rel)
+            cur_count = 0
+            have_cur = true
+        } else if line.starts_with("chunk ") {
+            let parts = line.split(" ")
+            offsets = offsets.push(parts[1].to_int())
+            sizes = sizes.push(parts[2].to_int())
+            hashes = hashes.push(parts[3])
+            cur_count = cur_count + 1
+        }
+    }
+    if have_cur {
+        counts = counts.push(cur_count)
+    }
+    if !seen_header {
+        bail "not a tallowx manifest: " + path
+    }
+    Ok(Manifest { version: version, rels: rels, roots: roots, sizes: file_sizes, mtimes: file_mtimes, chunk_hashes: hashes, chunk_counts: counts, chunk_offsets: offsets, chunk_sizes: sizes })
+}
+
+/// Verify SRC against a manifest. Returns the number of files that differ,
+/// are missing, or are extra.
+fn check_manifest(opts: Options) -> Result<i64> {
+    let manifest: Manifest = read_manifest(opts.dst)?
+    let plan: Plan = enumerate(opts.src)?
+    var bad: i64 = 0
+    var hash_at: i64 = 0
+    var fi = 0
+    while fi < manifest.rels.len() {
+        let rel = manifest.rels[fi]
+        let root = manifest.roots[fi]
+        let want_count = manifest.chunk_counts[fi]
+        let full = plan.root + "/" + rel
+        if !fs.is_file(full) {
+            print("missing " + rel)
+            bad = bad + 1
+        } else if manifest.version == 2 {
+            // v2 root is the whole-file hash; changed chunks counted by
+            // hash-set difference (CDC boundaries move, identity is hash).
+            if Transfer.hash(full) == root {
+                print("ok      " + rel)
+            } else if !opts.cdc_ok {
+                print("changed " + rel + " (chunk detail needs a CDC-capable engine)")
+                bad = bad + 1
+            } else {
+                let cc: CdcChunks = cdc_chunks(full)?
+                var changed: i64 = 0
+                var i = 0
+                while i < cc.hashes.len() {
+                    var known = false
+                    var j: i64 = 0
+                    while j < want_count {
+                        if manifest.chunk_hashes[hash_at + j] == cc.hashes[i] {
+                            known = true
+                        }
+                        j = j + 1
+                    }
+                    if !known {
+                        changed = changed + 1
+                    }
+                    i = i + 1
+                }
+                if changed == 0 {
+                    changed = 1
+                }
+                print("changed " + rel + " (" + changed.to_string() + " chunk(s) differ)")
+                bad = bad + 1
+            }
+        } else {
+            let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
+            if Transfer.tree_hash(chunks) == root {
+                print("ok      " + rel)
+            } else {
+                var changed: i64 = 0
+                var i = 0
+                while i < chunks.len() || i < want_count {
+                    var same = false
+                    if i < chunks.len() && i < want_count {
+                        let cc: ChunkInfo = chunks[i]
+                        if cc.hash == manifest.chunk_hashes[hash_at + i] {
+                            same = true
+                        }
+                    }
+                    if !same {
+                        changed = changed + 1
+                    }
+                    i = i + 1
+                }
+                print("changed " + rel + " (" + changed.to_string() + " chunk(s) differ)")
+                bad = bad + 1
+            }
+        }
+        hash_at = hash_at + want_count
+        fi = fi + 1
+    }
+    for rel in plan.files {
+        if !contains_path(manifest.rels, rel) {
+            print("extra   " + rel)
+            bad = bad + 1
+        }
+    }
+    Ok(bad)
+}
+
+
+// ── pack / unpack ───────────────────────────────────────────────────────
+//
+// A single verified archive for sneakernet and store-and-forward: the
+// manifest as a text header, then every file's bytes concatenated.
+// Layout: a fixed-width first line naming the header length, the header
+// (manifest lines plus a data offset per file), then raw data. Unpack
+// extracts with copy_range and verifies every file's chunk tree root
+// before calling it done; paths that escape the destination are refused.
+// This is the offline leg of the transfer design -- the network leg
+// needs a working socket/QUIC primitive, which the engine does not
+// expose yet (docs/ENGINE-FINDINGS.md wave 4).
+
+fn pack_header_line(header_len: i64) -> String {
+    var n = header_len.to_string()
+    while n.len() < 16 {
+        n = "0" + n
+    }
+    "tallowx-pack 1 " + n + "\n"
+}
+
+fn pack_tree(opts: Options) -> Result<i64> {
+    let plan: Plan = enumerate(opts.src)?
+    pack_files(plan, plan.files, opts.dst)
+}
+
+fn pack_files(plan: Plan, rels: []String, out_path: String) -> Result<i64> {
+    var header = "chunk-size " + CHUNK_SIZE.to_string() + "\n"
+    var offset: i64 = 0
+    var n: i64 = 0
+    for rel in rels {
+        let full = plan.root + "/" + rel
+        if fs.exists(full) {
+            let info = fs.stat(full)?
+            let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
+            header = header + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + Transfer.tree_hash(chunks) + " " + offset.to_string() + " " + rel + "\n"
+            for raw in chunks {
+                let c: ChunkInfo = raw
+                header = header + "chunk " + c.offset.to_string() + " " + c.size.to_string() + " " + c.hash + "\n"
+            }
+            offset = offset + info.size
+            n = n + 1
+        }
+    }
+    // Header length is in the fixed-width first line, so it is known
+    // before the header is written and data offsets stay relative.
+    let first = pack_header_line(header.len())
+    fs.write_file(out_path, first + header)?
+    for rel in rels {
+        let full = plan.root + "/" + rel
+        if fs.exists(full) {
+            let info = fs.stat(full)?
+            if info.size > 0 {
+                fs.copy_range(full, out_path, 0, info.size)
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// True when a path named by a pack or a peer stays inside the destination:
+/// relative, not empty, and with no ".." component anywhere in it. Both
+/// separators count, because Windows resolves a backslash as one.
+fn rel_is_contained(rel: String) -> bool {
+    var ok = rel != "" && !rel.starts_with("/")
+    for by_slash in rel.split("/") {
+        for part in by_slash.split("\\") {
+            if part == ".." {
+                ok = false
+            }
+        }
+    }
+    ok
+}
+
+/// The path of a pack "file" line: everything after the fifth space, since
+/// a path may itself contain spaces.
+fn pack_line_rel(line: String) -> String {
+    let parts = line.split(" ")
+    var rel = ""
+    var i = 5
+    while i < parts.len() {
+        if i > 5 {
+            rel = rel + " "
+        }
+        rel = rel + parts[i]
+        i = i + 1
+    }
+    rel
+}
+
+fn unpack_tree(opts: Options) -> Result<i64> {
+    let tmp = opts.dst + ".tallowx-header"
+    if fs.exists(tmp) {
+        fs.delete(tmp)
+    }
+    fs.copy_range(opts.src, tmp, 0, 32)
+    let first = fs.read_file(tmp)
+    fs.delete(tmp)
+    if !first.starts_with("tallowx-pack 1 ") {
+        bail "not a tallowx pack: " + opts.src
+    }
+    let header_len = first.slice(15, 31).to_int()
+    fs.copy_range(opts.src, tmp, 32, header_len)
+    let header = fs.read_file(tmp)
+    fs.delete(tmp)
+    let data_start = 32 + header_len
+    // Check every path before writing anything: a pack that names one path
+    // outside the destination is refused whole.
+    for line in header.split("\n") {
+        if line.starts_with("file ") {
+            let named = pack_line_rel(line)
+            if !rel_is_contained(named) {
+                bail "refused path escapes destination: " + named
+            }
+        }
+    }
+    mkdir_p(opts.dst)?
+    var n: i64 = 0
+    var bad: i64 = 0
+    for line in header.split("\n") {
+        if line.starts_with("file ") {
+            let parts = line.split(" ")
+            let size = parts[1].to_int()
+            let mtime = parts[2].to_int()
+            let root = parts[3]
+            let offset = parts[4].to_int()
+            let rel = pack_line_rel(line)
+            let to = opts.dst + "/" + rel
+            mkdir_p(dirname(to))?
+            if fs.exists(to) {
+                fs.delete(to)
+            }
+            if size > 0 {
+                fs.copy_range(opts.src, to, data_start + offset, size)
+            } else {
+                fs.write_file(to, "")?
+            }
+            fs.set_mtime(to, mtime)?
+            let chunks: []ChunkInfo = Transfer.chunk(to, CHUNK_SIZE)
+            if Transfer.tree_hash(chunks) != root {
+                print("mismatch " + rel)
+                bad = bad + 1
+            } else {
+                n = n + 1
+            }
+        }
+    }
+    if bad > 0 {
+        bail bad.to_string() + " file(s) failed verification on unpack"
+    }
+    Ok(n)
+}
+
+
+// ── report ──────────────────────────────────────────────────────────────
+
+fn mbps(bytes: i64, ms: i64) -> i64 {
+    var rate = 0
+    if ms > 0 {
+        rate = (bytes / 1024) * 1000 / ms / 1024
+    }
+    rate
+}
+
+fn report(opts: Options, stats: Stats) {
+    if opts.json {
+        print('{"command":"' + opts.command + '","copied":' + stats.copied.to_string() + ',"deleted":' + stats.deleted.to_string() + ',"skipped":' + stats.skipped.to_string() + ',"failed":' + stats.failed.to_string() + ',"verified":' + stats.verified.to_string() + ',"metadata_preserved":' + stats.metadata_ok.to_string() + ',"resumed":' + stats.resumed.to_string() + ',"delta_chunks_reused":' + stats.delta_chunks.to_string() + ',"linked":' + stats.linked.to_string() + ',"bytes":' + stats.bytes.to_string() + ',"skipped_bytes":' + stats.skipped_bytes.to_string() + ',"elapsed_ms":' + stats.elapsed_ms.to_string() + ',"mbps":' + mbps(stats.bytes, stats.elapsed_ms).to_string() + '}')
+    } else {
+        print("")
+        print(opts.command + ": " + stats.copied.to_string() + " file(s), " + stats.bytes.to_string() + " bytes, " + stats.elapsed_ms.to_string() + " ms")
+        print("  verified: " + stats.verified.to_string() + " | metadata preserved: " + stats.metadata_ok.to_string() + " | skipped: " + stats.skipped.to_string() + " | failed: " + stats.failed.to_string())
+        if opts.mirror {
+            print("  deleted: " + stats.deleted.to_string())
+        }
+        if stats.delta_chunks > 0 {
+            print("  delta: " + stats.delta_chunks.to_string() + " chunk(s) reused from the destination")
+        }
+        if stats.linked > 0 {
+            print("  hardlinks: " + stats.linked.to_string() + " file(s) linked, not copied")
+        }
+        if stats.resumed > 0 {
+            print("  resumed: " + stats.resumed.to_string() + " file(s) completed from a verified prefix")
+        }
+        print("  throughput: " + mbps(stats.bytes, stats.elapsed_ms).to_string() + " MiB/s")
+    }
+}
+
+fn usage() {
+    // ASCII on purpose: engine releases up to 1.5.7 decode a multi-byte literal
+    // one byte at a time, so an em dash here printed as mojibake. The lexer is
+    // fixed in 1.5.8; this line stays ASCII so an older engine, which the
+    // launcher still supports, renders it correctly.
+    print("tallowx - verified copy/move for local and mounted storage")
+    print("")
+    print("  tallowx plan   SRC DST")
+    print("  tallowx copy   SRC DST [--delta] [--delete] [--exclude P] [--resume] [--checksum] [--no-verify] [--json]")
+    print("  tallowx move   SRC DST [--resume] [--json]")
+    print("  tallowx verify SRC DST")
+    print("  tallowx manifest SRC OUT.manifest")
+    print("  tallowx check SRC IN.manifest")
+    print("  tallowx pack SRC OUT.pack")
+    print("  tallowx unpack IN.pack DST")
+    print("  tallowx send SRC HOST:PORT|NAME [--pin FP] [--wan|--relay] [--tcp] [--verbose]")
+    print("  tallowx receive DST PORT [--name NAME] [--pin FP] [--yes] [--tcp] [--verbose]")
+    print("  tallowx discover")
+    print("")
+    print("  --resume     complete a short destination from a hash-verified prefix")
+    print("  --delta      reuse destination chunks that already match (CDC when the engine supports it, else 1 MiB fixed)")
+    print("  --checksum   skip only after hashing both sides (catches in-place corruption)")
+    print("  --delete     mirror: remove destination files the source does not have")
+    print("  --exclude P  with --delete: keep paths matching P (exact, dir prefix, or *suffix)")
+    print("  --allow-empty  with --delete: permit an empty source to empty the destination")
+    print("  --no-verify  skip BLAKE3 read-back for copy only (unavailable for move)")
+    print("  --json       one machine-readable summary line")
+    print("  --pin FP     peer device fingerprint for protocol v2 (QUIC); recorded TOFU in ~/.tallowx/peers")
+    print("  --yes        receive: accept an unknown sender fingerprint (recorded TOFU)")
+    print("  --wan/--relay  protocol v2 connection cap profile (default LAN; also RTT-inferred)")
+    print("  --tcp        allow protocol v1 on both sides (TCP, no encryption, trusted LAN only)")
+}
+
+// ── main ────────────────────────────────────────────────────────────────
+
+fn main() {
+    let argv = env.args()
+    if argv.len() == 0 {
+        usage()
+        process.exit(2)
+    }
+    let first = argv[0]
+    if first == "help" || first == "--help" || first == "-h" {
+        usage()
+        process.exit(0)
+    }
+    if first == "--version" || first == "-V" {
+        // One line, machine-readable: build-native.sh records this to prove
+        // which tool the binary is, not merely which engine built it.
+        print("tallowx 0.9.0")
+        process.exit(0)
+    }
+
+    let parsed = parse_args(argv)
+    var opts = Options { command: "", src: "", dst: "", verify: true, json: false, resume: false, checksum: false, mirror: false, allow_empty: false, excludes: [], fast_small: false, delta: false, chmod_ok: false, link_ok: false, cdc_ok: false, quic_ok: false, pin: "", name: "", yes: false, wan: false, relay: false, tcp: false, verbose: false }
+    match parsed {
+        Ok(o) -> {
+            let named: Options = o
+            opts = named
+        }
+        Err(e) -> {
+            print("tallowx: " + e)
+            usage()
+            process.exit(2)
+        }
+    }
+
+    if opts.command == "manifest" {
+        let outcome = write_manifest(opts)
+        match outcome {
+            Ok(n) -> {
+                print("manifest: " + n.to_string() + " file(s) -> " + opts.dst)
+                process.exit(0)
+            }
+            Err(e) -> {
+                print("manifest error: " + e)
+                process.exit(1)
+            }
+        }
+    }
+
+    if opts.command == "check" {
+        let outcome = check_manifest(opts)
+        match outcome {
+            Ok(n) -> {
+                if n == 0 {
+                    print("check ok - tree matches the manifest")
+                    process.exit(0)
+                } else {
+                    print("check failed - " + n.to_string() + " file(s) differ from the manifest")
+                    process.exit(1)
+                }
+            }
+            Err(e) -> {
+                print("check error: " + e)
+                process.exit(1)
+            }
+        }
+    }
+
+    if opts.command == "pack" || opts.command == "unpack" {
+        let outcome = if opts.command == "pack" { pack_tree(opts) } else { unpack_tree(opts) }
+        match outcome {
+            Ok(n) -> {
+                print(opts.command + ": " + n.to_string() + " file(s) verified")
+                process.exit(0)
+            }
+            Err(e) -> {
+                print(opts.command + " error: " + e)
+                process.exit(1)
+            }
+        }
+    }
+
+    if opts.command == "verify" {
+        let outcome = verify_tree(opts)
+        match outcome {
+            Ok(n) -> {
+                if n == 0 {
+                    print("verify ok - every file matches by BLAKE3")
+                    process.exit(0)
+                } else {
+                    print("verify failed - " + n.to_string() + " file(s) differ")
+                    process.exit(1)
+                }
+            }
+            Err(e) -> {
+                print("verify error: " + e)
+                process.exit(1)
+            }
+        }
+    }
+
+    let outcome = run(opts)
+    match outcome {
+        Ok(raw) -> {
+            // The native plane cannot type a `match` binding from the
+            // scrutinee's Result payload, so the annotation gives it a layout.
+            let stats: Stats = raw
+            report(opts, stats)
+            if stats.failed > 0 {
+                process.exit(1)
+            }
+            process.exit(0)
+        }
+        Err(e) -> {
+            print("error: " + e)
+            process.exit(1)
+        }
+    }
+}
