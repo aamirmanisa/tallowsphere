@@ -979,7 +979,7 @@ fn send_tree_v1(opts: Options) -> Result<i64> {
                         }
                     } else {
                         let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
-                        if Transfer.tree_hash(chunks) == peer.roots[i] {
+                        if content_root(full, chunks) == peer.roots[i] {
                             have = true
                         }
                     }

@@ -249,5 +249,161 @@ else
   fail "native CDC delta rc=$rc reused=${reused:-?}"
 fi
 
+# 11 · empty files survive pack and unpack on the native plane too
+mkdir -p "$ROOT/zero/sub"
+: > "$ROOT/zero/empty.txt"
+printf 'data' > "$ROOT/zero/sub/full.txt"
+run pack "$ROOT/zero" "$ROOT/zero.pack"; rc=$?
+run unpack "$ROOT/zero.pack" "$ROOT/zero-out"; rc2=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && diff -r "$ROOT/zero" "$ROOT/zero-out" >/dev/null 2>&1; then
+  pass "native pack/unpack keeps empty files"
+else
+  fail "native pack/unpack of empty files rc=$rc/$rc2"
+fi
+
+# 12 · copy builds beside the destination and replaces it only once verified.
+# A file-size limit stops the engine mid-write, as a full disk or a crash would.
+mkdir -p "$ROOT/st-src" "$ROOT/st-dst"
+for size in 300000 9437184; do
+  head -c "$size" /dev/urandom > "$ROOT/st-src/f.bin"
+  printf 'precious' > "$ROOT/st-dst/f.bin"
+  ( ulimit -f 64; run copy "$ROOT/st-src" "$ROOT/st-dst" ) >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$ROOT/st-src/f.bin" "$ROOT/st-dst/f.bin"; then
+    echo "skip  interrupted copy of $size bytes: this platform does not enforce ulimit -f"
+  elif [ "$rc" -ne 0 ] && [ "$(cat "$ROOT/st-dst/f.bin")" = precious ]; then
+    pass "interrupted copy of $size bytes leaves the existing file untouched"
+  else
+    fail "interrupted copy of $size bytes damaged the existing file rc=$rc"
+  fi
+  run copy "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+  rm -f "$ROOT/st-dst"/*.tallowx-part*   # left by the interrupted run
+  if [ "$rc" -eq 0 ] && diff -r "$ROOT/st-src" "$ROOT/st-dst" >/dev/null 2>&1; then
+    pass "the next copy of $size bytes finishes"
+  else
+    fail "copy after an interruption rc=$rc"; ls -la "$ROOT/st-dst"
+  fi
+done
+if [ "$RESUME_OK" = 1 ]; then
+  # --resume picks up the temp file an interrupted copy left behind.
+  printf 'precious' > "$ROOT/st-dst/f.bin"
+  head -c 5242880 "$ROOT/st-src/f.bin" > "$ROOT/st-dst/f.bin.tallowx-part"
+  run copy --resume "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'resumed: 1' "$ROOT/out.log" && diff -r "$ROOT/st-src" "$ROOT/st-dst" >/dev/null 2>&1; then
+    pass "--resume continues from the interrupted temp file"
+  else
+    fail "--resume ignored the interrupted temp file rc=$rc"
+  fi
+fi
+# A file at the temp name that is not a piece of the source is someone's data.
+printf 'old' > "$ROOT/st-dst/f.bin"
+printf 'mine' > "$ROOT/st-dst/f.bin.tallowx-part"
+run copy "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$ROOT/st-src/f.bin" "$ROOT/st-dst/f.bin" && [ "$(cat "$ROOT/st-dst/f.bin.tallowx-part")" = mine ]; then
+  pass "copy keeps an unrelated file that uses the temp name"
+else
+  fail "copy destroyed an unrelated file at the temp name rc=$rc"
+fi
+# A directory in the way is refused, not deleted.
+rm "$ROOT/st-dst/f.bin"
+mkdir "$ROOT/st-dst/f.bin"
+printf 'inside' > "$ROOT/st-dst/f.bin/inner"
+run copy "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/st-dst/f.bin/inner")" = inside ]; then
+  pass "copy does not replace a directory with a file"
+else
+  fail "copy replaced a directory with a file rc=$rc"
+fi
+
+# 13 · two names for one folder, or one folder inside the other, are refused
+# before anything is written, however the paths are spelled.
+mkdir -p "$ROOT/ov/s/sub"
+printf 'one' > "$ROOT/ov/s/a"
+printf 'two' > "$ROOT/ov/s/sub/a"
+# Git Bash on Windows makes copies instead of links, so those cases need a probe.
+LINKS_OK=0
+ln -s s "$ROOT/ov/same" 2>/dev/null
+pairs=("s ./s" "s ./s/sub" "s ./s/new" "s/sub ./s")
+if [ -L "$ROOT/ov/same" ]; then
+  LINKS_OK=1
+  ln -s s/sub "$ROOT/ov/inner"
+  ln -s . "$ROOT/ov/outer"
+  pairs+=("s same" "same s" "s same/../s" "s inner" "s inner/new" "s outer" "s/sub inner/..")
+else
+  rm -rf "$ROOT/ov/same"
+  echo "skip  moves between linked folders: no symlinks on this platform"
+fi
+# find does not follow the links, one of which is a loop.
+ov_state() { ( cd "$ROOT/ov" && find . | LC_ALL=C sort && cat s/a s/sub/a ) 2>&1; }
+cp -RP "$ROOT/ov" "$ROOT/ov-want"
+ov_want=$(ov_state)
+for pair in "${pairs[@]}"; do
+  # shellcheck disable=SC2086
+  set -- $pair
+  for cmd in move "copy --delete"; do
+    ( cd "$ROOT/ov" || exit 9; run $cmd "$1" "$2" ); rc=$?
+    if [ "$rc" -eq 1 ] && [ "$(ov_state)" = "$ov_want" ]; then
+      pass "$cmd refuses $1 -> $2 and changes nothing"
+    else
+      fail "$cmd $1 -> $2 rc=$rc"; ov_state
+      rm -rf "$ROOT/ov"; cp -RP "$ROOT/ov-want" "$ROOT/ov"
+    fi
+  done
+done
+# The same for single files.
+printf 'solo' > "$ROOT/ov/f"
+names=(./f)
+if [ "$LINKS_OK" = 1 ]; then
+  ln -s f "$ROOT/ov/flink"
+  names+=(flink)
+fi
+for to in "${names[@]}"; do
+  ( cd "$ROOT/ov" || exit 9; run move f "$to" ); rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/ov/f")" = solo ]; then
+    pass "move of a file onto itself as $to keeps it"
+  else
+    fail "move f $to rc=$rc"; printf 'solo' > "$ROOT/ov/f"
+  fi
+done
+# A move onto identical files still empties the source, and only the source.
+mkdir -p "$ROOT/mi/src/sub/empty"
+printf 'data' > "$ROOT/mi/src/sub/f"
+cp -Rp "$ROOT/mi/src" "$ROOT/mi/dst"
+run move "$ROOT/mi/src" "$ROOT/mi/dst"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$ROOT/mi/src" ] && [ "$(cat "$ROOT/mi/dst/sub/f")" = data ]; then
+  pass "move onto identical files removes the source folder"
+else
+  fail "move onto identical files rc=$rc"
+fi
+if [ "$LINKS_OK" = 1 ]; then
+# What was not copied is not deleted: a dangling link keeps its folder.
+mkdir -p "$ROOT/dl/src"
+printf 'data' > "$ROOT/dl/src/f"
+ln -s nowhere "$ROOT/dl/src/broken"
+run move "$ROOT/dl/src" "$ROOT/dl/dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ -L "$ROOT/dl/src/broken" ] && [ "$(cat "$ROOT/dl/dst/f")" = data ] && grep -q 'source folder kept' "$ROOT/out.log"; then
+  pass "move keeps a source folder that still holds something"
+else
+  fail "move with a dangling link rc=$rc"
+fi
+fi
+
+# 14 · names outside ASCII, where characters and bytes differ
+mkdir -p "$ROOT/uni/dü" "$ROOT/uni/src/ordnér"
+printf 'one' > "$ROOT/uni/f"
+printf 'two' > "$ROOT/uni/src/ordnér/naïve 文件.txt"
+( cd "$ROOT/uni" || exit 9; run copy f dü/ ); rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$ROOT/uni/dü/f")" = one ]; then
+  pass "copy into a non-ASCII folder with a trailing slash lands inside it"
+else
+  fail "copy into dü/ rc=$rc: $(grep '^copy  ' "$ROOT/out.log")"
+fi
+run pack "$ROOT/uni/src" "$ROOT/uni.pack"; rc=$?
+run unpack "$ROOT/uni.pack" "$ROOT/uni-out"; rc2=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && diff -r "$ROOT/uni/src" "$ROOT/uni-out" >/dev/null 2>&1; then
+  pass "pack/unpack keeps non-ASCII names"
+else
+  fail "pack/unpack of non-ASCII names rc=$rc/$rc2"
+fi
+
 printf '\nnative: %d check(s) failed\n' "$fails"
 [ "$fails" -eq 0 ]

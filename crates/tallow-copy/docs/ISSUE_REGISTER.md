@@ -4,7 +4,6 @@
 
 ## Open
 
-- TX-01 · P0 · Verify staged copy and unpack before replacing existing files.
 - TX-02 · P0 · Require verified output before deleting move sources.
 - TX-05 · P1 · Verify two-device QUIC separately from TCP smoke tests.
 
@@ -17,3 +16,7 @@
 - TX-03 · P0 · Require explicit opt-in for cleartext TCP.
 
 [PR #11](https://github.com/aamirmanisa/Tallow-Copy/pull/11) makes `send` and `receive` refuse on an engine without QUIC unless `--tcp` is passed. `tests/smoke.sh` checks the refusal for both commands.
+
+- TX-01 · P0 · Verify staged copy before replacing existing files.
+
+[PR #12](https://github.com/aamirmanisa/Tallow-Copy/pull/12) does this for `unpack`, and [PR #14](https://github.com/aamirmanisa/Tallow-Copy/pull/14) for `copy` and `move`. `tests/smoke.sh` interrupts a copy and checks that the existing file survives.

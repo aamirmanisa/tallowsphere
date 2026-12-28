@@ -83,8 +83,8 @@ copy: 4 file(s), 6600006 bytes, 22 ms
   <img src="assets/tallowx-verify-light.png" alt="Verification flow: source file is copied by the kernel to destination, then BLAKE3 hashes are read back from both files; a match exits 0, a mismatch exits 1" width="100%">
 </picture>
 
-1. **Copy via the OS** — Files move through the kernel copy path while preserving mode bits and modification times (`mtime`).
-2. **Read back & compare** — Both source and destination bytes are read back from disk and hashed with BLAKE3.
+1. **Copy via the OS** — Each file is written to a temporary file beside the destination, preserving mode bits and modification times (`mtime`).
+2. **Read back & compare** — Both the source and the temporary file are read back and hashed with BLAKE3. Only a match is renamed into place, so an interrupted or corrupt copy leaves the file you already had.
 3. **Report honestly** — Already-identical files are skipped; any missing file or hash mismatch fails the run (`exit 1`) so a partial copy is never reported as success.
 
 ---
@@ -145,6 +145,10 @@ tallowx receive  DST PORT [--name NAME] [--yes] [--tcp]
 tallowx discover                            # List tallowx peers on the local network (mDNS)
 ```
 
+**Overwriting:** replacing a file needs free space for the new copy while the old one is still there. If the destination name is a symlink, the link is replaced and its target is left alone.
+
+**Moving:** `move` deletes each source file only after its copy is verified, then removes the folders that are left empty. If something could not be moved, such as a dangling link, its folder stays and the run exits `1`. A folder cannot be copied or moved onto itself, or into or out of itself, even under another name.
+
 **Exit codes:** `0` ok &nbsp;·&nbsp; `1` failure or verification mismatch &nbsp;·&nbsp; `2` usage / unknown flag.
 
 ### Key Flags
@@ -194,7 +198,7 @@ Deleting is the only action a re-run cannot undo, so `tallowx copy --delete` enf
 
 <br>
 
-With `--resume`, interrupted files of 8 MiB or larger have their existing bytes hashed (`Transfer.hash_prefix`) against the source prefix; only a verified match is appended via `fs.copy_range` (preserving `mtime`). Stale or mismatched partials are deleted and re-copied whole. Requires engine **1.5.5+** (`fs.copy_range` and `Transfer.hash_prefix`).
+With `--resume`, interrupted files of 8 MiB or larger have their existing bytes hashed (`Transfer.hash_prefix`) against the source prefix; only a verified match is completed via `fs.copy_range` (preserving `mtime`). An interrupted copy leaves a file named `NAME.tallowx-part-…` beside the destination, and `--resume` continues from it. Without `--resume` it stays there; delete it once no copy is running. A short destination file also works as a starting point. Without a match, the file is copied whole. Requires engine **1.5.5+** (`fs.copy_range` and `Transfer.hash_prefix`).
 
 **Measured on a 256 MiB file (90% present, native binary, 3 runs each):**
 

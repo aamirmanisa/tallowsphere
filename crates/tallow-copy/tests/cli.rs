@@ -216,9 +216,6 @@ fn cleartext_transfer_uses_the_helper_beside_the_executable() {
     let source = dir.path().join("source");
     let inbox = dir.path().join("inbox");
     make_tree(&source);
-    // Packing an empty file fails with "transfer.tree_hash: empty hash array".
-    // Tallow-Copy PR 13 fixes that; drop this line when it lands.
-    fs::remove_file(source.join("sub/zero.bin")).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -267,4 +264,5 @@ fn cleartext_transfer_uses_the_helper_beside_the_executable() {
         fs::read(inbox.join("sub/with space.txt")).unwrap(),
         b"space\n"
     );
+    assert_eq!(fs::read(inbox.join("sub/zero.bin")).unwrap(), b"");
 }

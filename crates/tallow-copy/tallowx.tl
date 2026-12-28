@@ -270,11 +270,24 @@ fn dirname(path: String) -> String {
 /// Strip trailing slashes (keeping a lone "/") so prefix comparisons between
 /// source and destination are not defeated by `src/` vs `src`.
 fn trim_dir(path: String) -> String {
-    var p = path
-    while p.len() > 1 && p.ends_with("/") {
-        p = p.slice(0, p.len() - 1)
+    // Built from the parts, not cut by length: on the interpreter plane len()
+    // counts characters and slice() counts bytes, so a name like "dü/" lost
+    // more than its slash.
+    let parts = path.split("/")
+    var keep = parts.len()
+    while keep > 0 && parts[keep - 1] == "" {
+        keep = keep - 1
     }
-    p
+    if keep == 0 {
+        return if path == "" { "" } else { "/" }
+    }
+    var out = parts[0]
+    var i = 1
+    while i < keep {
+        out = out + "/" + parts[i]
+        i = i + 1
+    }
+    out
 }
 
 /// mkdir -p; an existing directory is not an error.
@@ -581,6 +594,92 @@ fn resumable_bytes(src: String, dst: String, size: i64) -> Result<i64> {
     if a == b { Ok(have.size) } else { Ok(0) }
 }
 
+/// What every temp name beside `dst` starts with. Long names are cut so that
+/// adding the suffix cannot push a legal name past the usual 255-byte limit.
+/// A name with a backslash may be a whole Windows path, so it is never cut.
+fn part_stem(dst: String) -> String {
+    let name = basename(dst)
+    var base = dst
+    if name.len() > 50 && !name.contains("\\") {
+        base = dirname(dst) + "/" + name.slice(0, 50)
+    }
+    base + ".tallowx-part"
+}
+
+/// True when rewriting `path` would fail and its mode cannot be changed.
+/// Interpreter only: a native build cannot read this record and stops with an
+/// error at the write instead, which leaves the destination alone.
+fn is_stuck_readonly(path: String, opts: Options) -> bool {
+    if opts.chmod_ok || !opts.fast_small {
+        return false
+    }
+    let info: FilterFileInfo = filter.file_info(path)
+    info.is_readonly
+}
+
+/// A temp name beside `dst` that nothing uses yet. The process id keeps two
+/// runs with the same destination apart. An existing file is never taken over:
+/// it could be someone's data, or even the source of this copy.
+fn free_part(dst: String) -> String {
+    let base = part_stem(dst) + "-" + process.pid().to_string()
+    var name = base
+    var n: i64 = 0
+    while fs.exists(name) {
+        n = n + 1
+        name = base + "-" + n.to_string()
+    }
+    name
+}
+
+/// The longest temp file an interrupted copy of `src` to `dst` left behind, or
+/// "". It must be a proven, shorter start of `src`, which also means it cannot
+/// be `src` itself. Links and names the source folder also has are not ours.
+fn find_leftover(src: String, dst: String, size: i64) -> Result<String> {
+    let dir = dirname(dst)
+    let stem = basename(part_stem(dst))
+    var best = ""
+    var best_size: i64 = 0
+    if !fs.is_dir(dir) {
+        return Ok(best)
+    }
+    let entries = fs.list_dir(dir)?
+    for e in entries {
+        if e.starts_with(stem) && !fs.exists(dirname(src) + "/" + e) {
+            let path = dir + "/" + e
+            if fs.is_file(path) {
+                let is_link = filter.file_info(path).is_symlink
+                if !is_link {
+                    let have = resumable_bytes(src, path, size)?
+                    if have > best_size {
+                        best = path
+                        best_size = have
+                    }
+                }
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// Prove the finished temp file, then move it over the destination. Until the
+/// rename, whatever was at `dst` is untouched; a mismatch drops the temp file.
+fn publish(src: String, part: String, dst: String, verify: bool, what: String) -> Result<()> {
+    if verify && Transfer.hash(src) != Transfer.hash(part) {
+        fs.delete(part)
+        bail "blake3 mismatch after " + what + ", destination not changed: " + dst
+    }
+    fs.rename(part, dst)?
+    Ok(())
+}
+
+/// Create an empty temp file only the owner can read, so the content is never
+/// more exposed than the finished file. Needs fs.chmod.
+fn private_part(part: String) -> Result<()> {
+    fs.write_file(part, "")?
+    fs.chmod(part, 384)?
+    Ok(())
+}
+
 struct CopyOutcome {
     meta_restored: bool,
     resumed_from: i64,
@@ -634,7 +733,8 @@ fn cdc_chunks(path: String) -> Result<CdcChunks> {
     Ok(CdcChunks { offsets: offsets, sizes: sizes, hashes: hashes })
 }
 
-/// Copy one file, then verify by reading both sides back.
+/// Copy one file into a temp file beside `dst`, verify by reading both sides
+/// back, then rename it into place.
 /// `src_size`/`src_mtime` come from the caller's single stat; `need_parent`
 /// is true only for single-file jobs, since tree jobs pre-create every dir.
 fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i64, src_mode: i64, need_parent: bool) -> Result<CopyOutcome> {
@@ -644,36 +744,46 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
     var resumed: i64 = 0
     var kept_meta = false
 
+    let part = free_part(dst)
+    var in_part: i64 = 0
+    if opts.resume && src_size >= RESUME_MIN {
+        let leftover = find_leftover(src, dst, src_size)?
+        if leftover != "" && !is_stuck_readonly(leftover, opts) {
+            // Claimed by renaming, so only one run can continue it.
+            fs.rename(leftover, part)?
+            let left = fs.stat(part)?
+            in_part = left.size
+        }
+    }
+
     if opts.fast_small && src_size < SMALL_FILE {
-        // Bytes path. Mode is the one thing write_bytes cannot set (there is
-        // no chmod primitive), so a fresh destination is first created by
-        // copy_metadata to inherit mode+mtime, then overwritten with real
-        // extents; an existing destination keeps its inode and mode through
-        // the overwrite. mtime is restored explicitly either way.
+        // Bytes path: real extents hash back faster than a reflink. Mode is
+        // the one thing write_bytes cannot set, so it comes from fs.chmod or,
+        // on older engines, from seeding the temp file with copy_metadata. A
+        // read-only seed cannot be rewritten and is already a full copy.
         let data = fs.read_bytes(src)?
         if opts.chmod_ok {
-            fs.write_bytes(dst, data)?
-            fs.chmod(dst, src_mode)?
+            private_part(part)?
+            fs.write_bytes(part, data)?
+            fs.set_mtime(part, src_mtime)?
+            fs.chmod(part, src_mode)?
             kept_meta = true
-        } else if !fs.exists(dst) {
-            // Older engines: seed mode via copy_metadata, then overwrite.
-            let r: CopyResult = FileCopy.copy_metadata(src, dst)
-            kept_meta = r.metadata_preserved
-            fs.write_bytes(dst, data)?
         } else {
-            kept_meta = true
-            fs.write_bytes(dst, data)?
-        }
-        fs.set_mtime(dst, src_mtime)?
-        if opts.verify {
-            if Transfer.hash(src) != Transfer.hash(dst) {
-                bail "blake3 mismatch after copy: " + dst
+            let r: CopyResult = FileCopy.copy_metadata(src, part)
+            kept_meta = r.metadata_preserved
+            if !is_stuck_readonly(part, opts) {
+                fs.write_bytes(part, data)?
+                fs.set_mtime(part, src_mtime)?
             }
         }
+        publish(src, part, dst, opts.verify, "copy")?
         return Ok(CopyOutcome { meta_restored: kept_meta, resumed_from: 0, reused_chunks: 0 })
     }
 
-    if opts.delta && opts.cdc_ok && src_size >= CDC_MIN && fs.is_file(dst) {
+    // Rebuilding from the destination needs its mode on a writable temp file.
+    let dst_usable = fs.is_file(dst) && !is_stuck_readonly(dst, opts)
+
+    if in_part == 0 && opts.delta && opts.cdc_ok && src_size >= CDC_MIN && dst_usable {
         // CDC delta: chunk both sides content-defined, match source
         // chunks by hash anywhere in the destination (an inserted prefix
         // shifts offsets, not chunk identity), rebuild into a sibling
@@ -710,12 +820,10 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
             return Ok(CopyOutcome { meta_restored: true, resumed_from: 0, reused_chunks: 0 })
         }
         if reused > 0 {
-            let part = dst + ".tallowx-part"
-            if fs.exists(part) {
-                fs.delete(part)
-            }
             var seeded_meta = true
-            if !opts.chmod_ok {
+            if opts.chmod_ok {
+                private_part(part)?
+            } else {
                 let seeded: CopyResult = FileCopy.copy_metadata(dst, part)
                 seeded_meta = seeded.metadata_preserved
                 fs.write_file(part, "")?
@@ -733,23 +841,17 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
                 }
                 k = k + 1
             }
-            fs.delete(dst)
-            fs.rename(part, dst)?
+            fs.set_mtime(part, src_mtime)?
             if opts.chmod_ok {
-                fs.chmod(dst, src_mode)?
+                fs.chmod(part, src_mode)?
             }
-            fs.set_mtime(dst, src_mtime)?
-            if opts.verify {
-                if Transfer.hash(src) != Transfer.hash(dst) {
-                    bail "blake3 mismatch after CDC delta copy: " + dst
-                }
-            }
+            publish(src, part, dst, opts.verify, "CDC delta copy")?
             return Ok(CopyOutcome { meta_restored: seeded_meta, resumed_from: 0, reused_chunks: reused })
         }
         // Nothing reusable: fall through to fixed delta / whole copy.
     }
 
-    if opts.delta && src_size >= CHUNK_SIZE && fs.is_file(dst) {
+    if in_part == 0 && opts.delta && src_size >= CHUNK_SIZE && dst_usable {
         // Delta rebuild: chunk both sides, reuse destination chunks whose
         // BLAKE3 matches the source chunk at the same offset, take the rest
         // from the source. copy_range appends, so the file is rebuilt into
@@ -777,16 +879,14 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
             return Ok(CopyOutcome { meta_restored: true, resumed_from: 0, reused_chunks: 0 })
         }
         if reused > 0 {
-            let part = dst + ".tallowx-part"
-            if fs.exists(part) {
-                fs.delete(part)
-            }
             // Inherit the destination's mode: copy_metadata creates the
             // temp with mode+mtime, write_file truncates it keeping the
             // inode, then chunk appends rebuild the content. With
-            // fs.chmod the mode is restored directly after the rename.
+            // fs.chmod the source's mode is set just before the rename.
             var seeded_meta = true
-            if !opts.chmod_ok {
+            if opts.chmod_ok {
+                private_part(part)?
+            } else {
                 let seeded: CopyResult = FileCopy.copy_metadata(dst, part)
                 seeded_meta = seeded.metadata_preserved
                 fs.write_file(part, "")?
@@ -808,49 +908,161 @@ fn copy_one(src: String, dst: String, opts: Options, src_size: i64, src_mtime: i
                 }
                 j = j + 1
             }
-            fs.delete(dst)
-            fs.rename(part, dst)?
+            fs.set_mtime(part, src_mtime)?
             if opts.chmod_ok {
-                fs.chmod(dst, src_mode)?
+                fs.chmod(part, src_mode)?
             }
-            fs.set_mtime(dst, src_mtime)?
-            if opts.verify {
-                if Transfer.hash(src) != Transfer.hash(dst) {
-                    bail "blake3 mismatch after delta copy: " + dst
-                }
-            }
+            publish(src, part, dst, opts.verify, "delta copy")?
             return Ok(CopyOutcome { meta_restored: seeded_meta, resumed_from: 0, reused_chunks: reused })
         }
         // Nothing reusable: fall through to a whole-file copy.
     }
 
     if opts.resume && src_size >= RESUME_MIN {
-        let off = resumable_bytes(src, dst, src_size)?
-        if off > 0 {
+        if in_part == 0 && dst_usable {
+            // A short destination, left by an older version or another tool,
+            // seeds the temp file rather than being appended to in place.
+            let off = resumable_bytes(src, dst, src_size)?
+            if off > 0 {
+                let seeded: CopyResult = FileCopy.copy_metadata(dst, part)
+                in_part = off
+            }
+        }
+        if in_part > 0 {
+            if opts.chmod_ok {
+                fs.chmod(part, 384)?
+            }
             // copy_range carries the source's mtime, so a resumed file is
             // indistinguishable from a whole-file copy on the next run.
-            fs.copy_range(src, dst, off, src_size - off)
-            resumed = off
+            fs.copy_range(src, part, in_part, src_size - in_part)
+            if opts.chmod_ok {
+                fs.chmod(part, src_mode)?
+            }
+            resumed = in_part
             kept_meta = true
         }
     }
 
     if resumed == 0 {
-        // Not resumable: replace a stale destination outright rather than
-        // appending to it.
-        if src_size >= RESUME_MIN && fs.exists(dst) {
-            fs.delete(dst)
-        }
-        let r: CopyResult = FileCopy.copy_metadata(src, dst)
+        let r: CopyResult = FileCopy.copy_metadata(src, part)
         kept_meta = r.metadata_preserved
     }
 
-    if opts.verify {
-        if Transfer.hash(src) != Transfer.hash(dst) {
-            bail "blake3 mismatch after copy: " + dst
+    publish(src, part, dst, opts.verify, "copy")?
+    Ok(CopyOutcome { meta_restored: kept_meta, resumed_from: resumed, reused_chunks: 0 })
+}
+
+/// Remove a moved file's source, but only once `to` is known to be another
+/// file. The source is set aside under a temp name first: if `to` vanishes with
+/// it, both names were the same file, so it is put back. False means the source
+/// is still there.
+fn remove_source(from: String, to: String, json: bool) -> Result<bool> {
+    let aside = free_part(from)
+    fs.rename(from, aside)?
+    if !fs.exists(to) {
+        fs.rename(aside, from)?
+        if !json {
+            print("FAIL  source and destination are the same file: " + from)
+        }
+        return Ok(false)
+    }
+    // NOTE: on the native plane `fs.delete` fails loudly (exit 1) instead of
+    // returning Err, so verify by observation.
+    fs.delete(aside)
+    if fs.exists(aside) {
+        if !json {
+            print("FAIL  cannot remove source " + aside)
+        }
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+/// Why these folders cannot be used together, or "" when they can. Refused
+/// when `dst` is the source folder, inside it, or around it under another
+/// spelling: a symlink, "./", "..", or a name differing only in case.
+/// Comparing the strings cannot tell, so a marker file is put in `dst` and
+/// looked for from the source's side. A `dst` that does not exist yet is judged
+/// by its nearest existing parent, before anything is created.
+fn overlap_reason(src: String, dirs: []String, dst: String) -> Result<String> {
+    let existed = fs.is_dir(dst)
+    var place = trim_dir(dst)
+    while !fs.is_dir(place) && place != "." && place != "/" {
+        place = dirname(place)
+    }
+    let marker = free_part(place + "/overlap")
+    fs.write_file(marker, "")?
+    let name = basename(marker)
+    var inside = fs.exists(src + "/" + name)
+    for d in dirs {
+        if fs.exists(src + "/" + d + "/" + name) {
+            inside = true
         }
     }
-    Ok(CopyOutcome { meta_restored: kept_meta, resumed_from: resumed, reused_chunks: 0 })
+    var around = false
+    var up = src
+    var i = 0
+    while i < 64 {
+        up = up + "/.."
+        if fs.exists(up + "/" + name) {
+            around = true
+        }
+        i = i + 1
+    }
+    fs.delete(marker)
+    var reason = ""
+    // A folder that does not exist cannot hold the source.
+    if around && existed {
+        reason = "source is inside the destination: " + src
+    }
+    if inside {
+        reason = "destination is inside the source: " + dst
+    }
+    Ok(reason)
+}
+
+/// Remove the folders a move emptied, deepest first. Anything still holding
+/// something is left alone, so nothing that was not copied can be deleted.
+fn remove_emptied_dirs(src: String, dirs: []String) -> Result<bool> {
+    // The walk follows links to folders, so a link listed here can point at a
+    // folder removed below. It then dangles and goes too.
+    var links: []String = []
+    for d in dirs {
+        let is_link = filter.file_info(src + "/" + d).is_symlink
+        if is_link {
+            links = links.push(src + "/" + d)
+        }
+    }
+    var pass = 0
+    var progress = true
+    while progress && pass < 64 {
+        progress = false
+        var i = dirs.len()
+        while i > 0 {
+            i = i - 1
+            let full = src + "/" + dirs[i]
+            if fs.is_dir(full) {
+                let left = fs.list_dir(full)?
+                if left.len() == 0 {
+                    fs.delete(full)
+                    progress = true
+                }
+            }
+        }
+        if progress {
+            for link in links {
+                if !fs.exists(link) {
+                    fs.delete(link)
+                }
+            }
+        }
+        pass = pass + 1
+    }
+    let left = fs.list_dir(src)?
+    if left.len() == 0 {
+        fs.delete(src)
+    }
+    Ok(!fs.exists(src))
 }
 
 /// Is the destination already this file?
@@ -900,24 +1112,29 @@ fn empty_stats() -> Stats {
     Stats { copied: 0, deleted: 0, skipped: 0, failed: 0, verified: 0, metadata_ok: 0, resumed: 0, delta_chunks: 0, linked: 0, bytes: 0, skipped_bytes: 0, elapsed_ms: 0, link_inodes: [], link_dsts: [] }
 }
 
-/// One file through the pipeline: skip, plan, or copy (+ verify, + move's
-/// source removal). Mutates and returns the running stats.
-fn make_link(first_dst: String, to: String, single: bool) -> Result<bool> {
+/// Link `to` to a file this run already wrote. The link is made and checked
+/// under a temp name, so an existing `to` survives a failed link.
+fn make_link(from: String, first_dst: String, to: String, single: bool, verify: bool) -> Result<bool> {
     if single {
         mkdir_p(dirname(to))?
     }
-    if fs.exists(to) {
-        fs.delete(to)
-        if fs.exists(to) {
-            return Ok(false)
-        }
-    }
+    let part = free_part(to)
     // Verify by observation, not by Result: the native plane returns
     // an unwrapped Nil for fs.link, matching neither Ok nor Err.
-    fs.link(first_dst, to)
-    Ok(fs.exists(to))
+    fs.link(first_dst, part)
+    if !fs.exists(part) {
+        return Ok(false)
+    }
+    publish(from, part, to, verify, "link")?
+    // Renaming one link over another link to the same file does nothing.
+    if fs.exists(part) {
+        fs.delete(part)
+    }
+    Ok(true)
 }
 
+/// One file through the pipeline: skip, plan, or copy (+ verify, + move's
+/// source removal). Mutates and returns the running stats.
 fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool, stats: Stats) -> Result<Stats> {
     var s: Stats = stats
     if !fs.exists(from) {
@@ -953,12 +1170,23 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             s.link_inodes = s.link_inodes.push(info_inode)
             s.link_dsts = s.link_dsts.push(to)
         }
+        if opts.command == "move" && !remove_source(from, to, opts.json)? {
+            s.failed = s.failed + 1
+        }
         return Ok(s)
     }
     if dry {
         s.bytes = s.bytes + info_size
         if !opts.json {
             print("plan  " + from + " -> " + to)
+        }
+        return Ok(s)
+    }
+    // Renaming over a directory or a device would destroy it, not fill it.
+    if fs.exists(to) && !fs.is_file(to) {
+        s.failed = s.failed + 1
+        if !opts.json {
+            print("FAIL  " + from + ": destination is not a regular file: " + to)
         }
         return Ok(s)
     }
@@ -982,10 +1210,7 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             }
             li = li + 1
         }
-        if first_dst != "" && first_dst != to && make_link(first_dst, to, single)? {
-            if opts.verify && Transfer.hash(from) != Transfer.hash(to) {
-                bail "blake3 mismatch after link: " + to
-            }
+        if first_dst != "" && first_dst != to && make_link(from, first_dst, to, single, opts.verify)? {
             s.copied = s.copied + 1
             s.linked = s.linked + 1
             s.bytes = s.bytes + info_size
@@ -996,14 +1221,8 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             if !opts.json {
                 print("link  " + from + " -> " + to)
             }
-            if opts.command == "move" {
-                fs.delete(from)
-                if fs.exists(from) {
-                    s.failed = s.failed + 1
-                    if !opts.json {
-                        print("FAIL  cannot remove source " + from)
-                    }
-                }
+            if opts.command == "move" && !remove_source(from, to, opts.json)? {
+                s.failed = s.failed + 1
             }
             return Ok(s)
         }
@@ -1031,18 +1250,8 @@ fn process_file(from: String, to: String, opts: Options, dry: bool, single: bool
             if !opts.json {
                 print("copy  " + from + " -> " + to)
             }
-            if opts.command == "move" {
-                // NOTE: on the native plane `fs.delete` fails loudly (exit 1)
-                // instead of returning Err, so a Result binding cannot be used
-                // here. Verify by observation: if the file is still there,
-                // the removal failed.
-                fs.delete(from)
-                if fs.exists(from) {
-                    s.failed = s.failed + 1
-                    if !opts.json {
-                        print("FAIL  cannot remove source " + from)
-                    }
-                }
+            if opts.command == "move" && !remove_source(from, to, opts.json)? {
+                s.failed = s.failed + 1
             }
         }
         Err(e) -> {
@@ -1105,6 +1314,10 @@ fn run(opts: Options) -> Result<Stats> {
 
     if !dry && !plan.single {
         // Even an empty source tree creates the destination.
+        let overlap = overlap_reason(opts.src, plan.dirs, dst)?
+        if overlap != "" {
+            bail overlap
+        }
         mkdir_p(dst)?
         for d in plan.dirs {
             mkdir_p(dst + "/" + d)?
@@ -1117,11 +1330,15 @@ fn run(opts: Options) -> Result<Stats> {
         stats = next
     }
 
-    // A move that copied everything must also remove the source TREE: the
-    // per-file deletions leave the directory skeleton behind. Guarded by
-    // `failed == 0` — never delete a source whose copy had a failure.
+    // Moving the files leaves the source's folders behind. Only empty ones go:
+    // a dangling link, or a file that appeared during the move, was not copied.
     if opts.command == "move" && !dry && stats.failed == 0 && !plan.single {
-        fs.delete(opts.src)
+        if !remove_emptied_dirs(opts.src, plan.dirs)? {
+            stats.failed = stats.failed + 1
+            if !opts.json {
+                print("FAIL  source folder kept, it still holds something that was not moved: " + opts.src)
+            }
+        }
     }
     // Mirror: remove what the source does not have. A failed copy means the
     // run is not trustworthy, so no prune happens at all.
@@ -1188,6 +1405,16 @@ fn verify_tree(opts: Options) -> Result<i64> {
 // chunks per file. This is the artifact a network transfer negotiates
 // from: the receiver states which chunk hashes it already holds.
 
+/// The content root a manifest v1 or a pack records for a file: the tree hash
+/// of its chunks. An empty file has no chunks, and tree_hash aborts the
+/// program on an empty list, so its root is the BLAKE3 of zero bytes.
+fn content_root(path: String, chunks: []ChunkInfo) -> String {
+    if chunks.len() == 0 {
+        return Transfer.hash(path)
+    }
+    Transfer.tree_hash(chunks)
+}
+
 fn write_manifest(opts: Options) -> Result<i64> {
     let plan: Plan = enumerate(opts.src)?
     // v2 (CDC) when the engine carries fs.cdc_offsets + hash_range:
@@ -1216,7 +1443,7 @@ fn write_manifest(opts: Options) -> Result<i64> {
                 }
             } else {
                 let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
-                out = out + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + Transfer.tree_hash(chunks) + " " + rel + "\n"
+                out = out + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + content_root(full, chunks) + " " + rel + "\n"
                 for raw in chunks {
                     let c: ChunkInfo = raw
                     out = out + "chunk " + c.offset.to_string() + " " + c.size.to_string() + " " + c.hash + "\n"
@@ -1363,7 +1590,7 @@ fn check_manifest(opts: Options) -> Result<i64> {
             }
         } else {
             let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
-            if Transfer.tree_hash(chunks) == root {
+            if content_root(full, chunks) == root {
                 print("ok      " + rel)
             } else {
                 var changed: i64 = 0
@@ -1432,7 +1659,7 @@ fn pack_files(plan: Plan, rels: []String, out_path: String) -> Result<i64> {
         if fs.exists(full) {
             let info = fs.stat(full)?
             let chunks: []ChunkInfo = Transfer.chunk(full, CHUNK_SIZE)
-            header = header + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + Transfer.tree_hash(chunks) + " " + offset.to_string() + " " + rel + "\n"
+            header = header + "file " + info.size.to_string() + " " + info.modified_at.to_string() + " " + content_root(full, chunks) + " " + offset.to_string() + " " + rel + "\n"
             for raw in chunks {
                 let c: ChunkInfo = raw
                 header = header + "chunk " + c.offset.to_string() + " " + c.size.to_string() + " " + c.hash + "\n"
@@ -1443,7 +1670,11 @@ fn pack_files(plan: Plan, rels: []String, out_path: String) -> Result<i64> {
     }
     // Header length is in the fixed-width first line, so it is known
     // before the header is written and data offsets stay relative.
-    let first = pack_header_line(header.len())
+    // It counts bytes, and len() counts characters on the interpreter plane,
+    // so the length is taken from the written file.
+    fs.write_file(out_path, header)?
+    let written = fs.stat(out_path)?
+    let first = pack_header_line(written.size)
     fs.write_file(out_path, first + header)?
     for rel in rels {
         let full = plan.root + "/" + rel
@@ -1504,13 +1735,20 @@ fn unpack_tree(opts: Options) -> Result<i64> {
     let header = fs.read_file(tmp)
     fs.delete(tmp)
     let data_start = 32 + header_len
-    // Check every path before writing anything: a pack that names one path
-    // outside the destination is refused whole.
+    // Check every entry before writing anything. A pack that names one path
+    // outside the destination, or that is shorter than its header says, is
+    // refused whole: copy_range aborts the program on a short read.
+    let pack_info = fs.stat(opts.src)?
     for line in header.split("\n") {
         if line.starts_with("file ") {
             let named = pack_line_rel(line)
             if !rel_is_contained(named) {
                 bail "refused path escapes destination: " + named
+            }
+            let fields = line.split(" ")
+            let entry_end = data_start + fields[4].to_int() + fields[1].to_int()
+            if entry_end > pack_info.size {
+                bail "pack is truncated: " + opts.src
             }
         }
     }
@@ -1526,22 +1764,29 @@ fn unpack_tree(opts: Options) -> Result<i64> {
             let offset = parts[4].to_int()
             let rel = pack_line_rel(line)
             let to = opts.dst + "/" + rel
-            mkdir_p(dirname(to))?
-            if fs.exists(to) {
-                fs.delete(to)
-            }
-            if size > 0 {
-                fs.copy_range(opts.src, to, data_start + offset, size)
-            } else {
-                fs.write_file(to, "")?
-            }
-            fs.set_mtime(to, mtime)?
-            let chunks: []ChunkInfo = Transfer.chunk(to, CHUNK_SIZE)
-            if Transfer.tree_hash(chunks) != root {
-                print("mismatch " + rel)
+            if fs.is_dir(to) {
+                print("refused to replace a directory with a file: " + rel)
                 bad = bad + 1
             } else {
-                n = n + 1
+                // Unpack beside the target and verify there. Only a file that
+                // matches the pack replaces what is already in place.
+                mkdir_p(dirname(to))?
+                let part = free_part(to)
+                if size > 0 {
+                    fs.copy_range(opts.src, part, data_start + offset, size)
+                } else {
+                    fs.write_file(part, "")?
+                }
+                let chunks: []ChunkInfo = Transfer.chunk(part, CHUNK_SIZE)
+                if content_root(part, chunks) != root {
+                    fs.delete(part)
+                    print("mismatch " + rel)
+                    bad = bad + 1
+                } else {
+                    fs.set_mtime(part, mtime)?
+                    fs.rename(part, to)?
+                    n = n + 1
+                }
             }
         }
     }

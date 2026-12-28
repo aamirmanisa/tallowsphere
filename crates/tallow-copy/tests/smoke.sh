@@ -338,6 +338,40 @@ else
   fail "unpack missed tamper rc=$rc"
 fi
 
+# 19a · empty files have no chunks to hash; they must still pack, alone or
+# beside others, and a pack that claims bytes for them must not verify.
+mkdir -p "$ROOT/zero-src/sub" "$ROOT/zero-only"
+: > "$ROOT/zero-src/empty.txt"
+: > "$ROOT/zero-src/sub/.keep"
+printf 'data' > "$ROOT/zero-src/sub/full.txt"
+: > "$ROOT/zero-only/one"
+for tree in zero-src zero-only; do
+  run pack "$ROOT/$tree" "$ROOT/$tree.pack"; rc=$?
+  run unpack "$ROOT/$tree.pack" "$ROOT/$tree-out"; rc2=$?
+  if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && diff -r "$ROOT/$tree" "$ROOT/$tree-out" >/dev/null 2>&1; then
+    pass "pack/unpack keeps empty files ($tree)"
+  else
+    fail "pack/unpack of empty files ($tree) rc=$rc/$rc2"
+  fi
+done
+# The recorded hash of the empty file is checked, not assumed.
+LC_ALL=C sed 's/^\(file 0 [0-9]* \)af1349/\1000000/' "$ROOT/zero-only.pack" > "$ROOT/zero-bad.pack"
+run unpack "$ROOT/zero-bad.pack" "$ROOT/zero-bad-out"; rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'mismatch one' "$ROOT/out.log" && [ ! -e "$ROOT/zero-bad-out/one" ]; then
+  pass "unpack rejects a wrong hash on an empty file"
+else
+  fail "unpack accepted a wrong hash on an empty file rc=$rc"
+fi
+run manifest "$ROOT/zero-src" "$ROOT/zero.manifest"; rc=$?
+run check "$ROOT/zero-src" "$ROOT/zero.manifest"; rc2=$?
+printf 'x' > "$ROOT/zero-src/empty.txt"
+run check "$ROOT/zero-src" "$ROOT/zero.manifest"; rc3=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$rc3" -eq 1 ] && grep -q 'changed empty.txt' "$ROOT/out.log"; then
+  pass "manifest/check cover empty files"
+else
+  fail "manifest/check with empty files rc=$rc/$rc2/$rc3"
+fi
+
 # 19b · a pack that names a path outside the destination is refused whole.
 # Each replacement is as long as the original, so the header length holds.
 mkdir -p "$ROOT/esc-src/sub/aa/bb"
@@ -368,7 +402,276 @@ else
   fail "unpack refused a harmless dotted name rc=$rc"
 fi
 
-# 19c · without protocol v2, an unencrypted transfer needs an explicit --tcp.
+# 19c · a corrupt pack leaves the files already in the destination alone.
+mkdir -p "$ROOT/keep-src" "$ROOT/keep-dst"
+printf 'new-a' > "$ROOT/keep-src/a.txt"
+printf 'new-b' > "$ROOT/keep-src/b.txt"
+run pack "$ROOT/keep-src" "$ROOT/keep.pack"
+LC_ALL=C sed 's/new-a/bad-a/' "$ROOT/keep.pack" > "$ROOT/keep-bad.pack"
+printf 'precious' > "$ROOT/keep-dst/a.txt"
+printf 'old-b' > "$ROOT/keep-dst/b.txt"
+run unpack "$ROOT/keep-bad.pack" "$ROOT/keep-dst"; rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'mismatch a.txt' "$ROOT/out.log" && [ "$(cat "$ROOT/keep-dst/a.txt")" = precious ] && [ "$(cat "$ROOT/keep-dst/b.txt")" = new-b ]; then
+  pass "corrupt pack entry leaves the existing file untouched"
+else
+  fail "corrupt pack entry damaged an existing file rc=$rc"
+fi
+# A pack cut short mid-data is the same promise.
+keep_len=$(($(wc -c < "$ROOT/keep.pack")))
+head -c $((keep_len-7)) "$ROOT/keep.pack" > "$ROOT/keep-short.pack"
+printf 'precious' > "$ROOT/keep-dst/a.txt"
+printf 'precious' > "$ROOT/keep-dst/b.txt"
+run unpack "$ROOT/keep-short.pack" "$ROOT/keep-dst"; rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'pack is truncated' "$ROOT/out.log" && [ "$(cat "$ROOT/keep-dst/a.txt")" = precious ] && [ "$(cat "$ROOT/keep-dst/b.txt")" = precious ] && [ -z "$(find "$ROOT/keep-dst" -name '*.tallowx-part')" ]; then
+  pass "truncated pack leaves existing files untouched"
+else
+  fail "truncated pack damaged an existing file rc=$rc"
+fi
+run unpack "$ROOT/keep.pack" "$ROOT/keep-dst"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$ROOT/keep-dst/a.txt")" = new-a ] && [ -z "$(find "$ROOT/keep-dst" -name '*.tallowx-part')" ]; then
+  pass "intact pack replaces existing files and leaves no temp"
+else
+  fail "intact pack did not replace cleanly rc=$rc"
+fi
+rm "$ROOT/keep-dst/a.txt"
+mkdir "$ROOT/keep-dst/a.txt"
+printf 'inside' > "$ROOT/keep-dst/a.txt/inner"
+run unpack "$ROOT/keep.pack" "$ROOT/keep-dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/keep-dst/a.txt/inner")" = inside ]; then
+  pass "unpack does not replace a directory with a file"
+else
+  fail "unpack replaced a directory rc=$rc"
+fi
+
+# 19d · copy builds beside the destination and replaces it only once verified.
+# A file-size limit stops the engine mid-write, as a full disk or a crash would.
+mkdir -p "$ROOT/st-src" "$ROOT/st-dst"
+for size in 300000 9437184; do
+  head -c "$size" /dev/urandom > "$ROOT/st-src/f.bin"
+  printf 'precious' > "$ROOT/st-dst/f.bin"
+  ( ulimit -f 64; run copy "$ROOT/st-src" "$ROOT/st-dst" ) >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$ROOT/st-src/f.bin" "$ROOT/st-dst/f.bin"; then
+    echo "skip  interrupted copy of $size bytes: this platform does not enforce ulimit -f"
+  elif [ "$rc" -ne 0 ] && [ "$(cat "$ROOT/st-dst/f.bin")" = precious ]; then
+    pass "interrupted copy of $size bytes leaves the existing file untouched"
+  else
+    fail "interrupted copy of $size bytes damaged the existing file rc=$rc"
+  fi
+  run copy "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+  rm -f "$ROOT/st-dst"/*.tallowx-part*   # left by the interrupted run
+  if [ "$rc" -eq 0 ] && diff -r "$ROOT/st-src" "$ROOT/st-dst" >/dev/null 2>&1; then
+    pass "the next copy of $size bytes finishes"
+  else
+    fail "copy after an interruption rc=$rc"; ls -la "$ROOT/st-dst"
+  fi
+done
+if [ "$RESUME_OK" = 1 ]; then
+  # --resume picks up the temp file an interrupted copy left behind.
+  printf 'precious' > "$ROOT/st-dst/f.bin"
+  head -c 5242880 "$ROOT/st-src/f.bin" > "$ROOT/st-dst/f.bin.tallowx-part"
+  run copy --resume "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'resumed: 1' "$ROOT/out.log" && diff -r "$ROOT/st-src" "$ROOT/st-dst" >/dev/null 2>&1; then
+    pass "--resume continues from the interrupted temp file"
+  else
+    fail "--resume ignored the interrupted temp file rc=$rc"
+  fi
+fi
+# A file at the temp name that is not a piece of the source is someone's data.
+printf 'old' > "$ROOT/st-dst/f.bin"
+printf 'mine' > "$ROOT/st-dst/f.bin.tallowx-part"
+run copy "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$ROOT/st-src/f.bin" "$ROOT/st-dst/f.bin" && [ "$(cat "$ROOT/st-dst/f.bin.tallowx-part")" = mine ]; then
+  pass "copy keeps an unrelated file that uses the temp name"
+else
+  fail "copy destroyed an unrelated file at the temp name rc=$rc"
+fi
+# A directory in the way is refused, not deleted.
+rm "$ROOT/st-dst/f.bin"
+mkdir "$ROOT/st-dst/f.bin"
+printf 'inside' > "$ROOT/st-dst/f.bin/inner"
+run copy "$ROOT/st-src" "$ROOT/st-dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/st-dst/f.bin/inner")" = inside ]; then
+  pass "copy does not replace a directory with a file"
+else
+  fail "copy replaced a directory with a file rc=$rc"
+fi
+# The temp name must not collide with source names or exceed the name limit.
+mkdir -p "$ROOT/nm-src"
+# Windows limits the whole path, so only the collision applies there.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) long=short ;;
+  *) long=$(printf 'n%.0s' $(seq 1 250)) ;;
+esac
+printf 'long' > "$ROOT/nm-src/$long"
+printf 'abcdef' > "$ROOT/nm-src/x"
+printf 'abc' > "$ROOT/nm-src/x.tallowx-part"
+run copy "$ROOT/nm-src" "$ROOT/nm-dst"; rc=$?
+run pack "$ROOT/nm-src" "$ROOT/nm.pack"
+run unpack "$ROOT/nm.pack" "$ROOT/nm-out"; rc2=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && diff -r "$ROOT/nm-src" "$ROOT/nm-dst" >/dev/null 2>&1 && diff -r "$ROOT/nm-src" "$ROOT/nm-out" >/dev/null 2>&1; then
+  pass "copy and unpack handle long names and names that end like a temp file"
+else
+  fail "copy/unpack of awkward names rc=$rc/$rc2"
+fi
+# The source may itself be a leftover temp file, or a link to one.
+printf 'data' > "$ROOT/self.tallowx-part"
+run copy "$ROOT/self.tallowx-part" "$ROOT/self"; rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$ROOT/self.tallowx-part")" = data ] && [ "$(cat "$ROOT/self")" = data ]; then
+  pass "copying a leftover temp file to its real name keeps the source"
+else
+  fail "copy lost a source named like a temp file rc=$rc"
+fi
+if [ "$RESUME_OK" = 1 ]; then
+  head -c 9437184 /dev/urandom > "$ROOT/self2.tallowx-part"
+  ln -s "$ROOT/self2.tallowx-part" "$ROOT/self2-link"
+  run copy --resume "$ROOT/self2-link" "$ROOT/self2"; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$ROOT/self2.tallowx-part" "$ROOT/self2"; then
+    pass "--resume does not take over the file it is copying"
+  else
+    fail "--resume took over its own source rc=$rc"
+  fi
+fi
+# Two runs with the same destination do not share a temp file.
+race_bad=0
+for i in 1 2 3 4 5; do
+  head -c 3000000 /dev/urandom > "$ROOT/race-src"
+  rm -f "$ROOT/race-dst"   # same size and second would count as unchanged
+  "$TALLOWX" copy "$ROOT/race-src" "$ROOT/race-dst" >"$ROOT/race1.log" 2>&1 & race_pid=$!
+  "$TALLOWX" copy "$ROOT/race-src" "$ROOT/race-dst" >"$ROOT/race2.log" 2>&1 || race_bad=$((race_bad+1))
+  wait "$race_pid" || race_bad=$((race_bad+1))
+  cmp -s "$ROOT/race-src" "$ROOT/race-dst" || race_bad=$((race_bad+1))
+done
+if [ "$race_bad" -eq 0 ] && [ -z "$(find "$ROOT" -maxdepth 1 -name 'race-dst.*')" ]; then
+  pass "two copies to one destination at once both succeed"
+else
+  fail "simultaneous copies: $race_bad problem(s)"; tail -2 "$ROOT/race1.log" "$ROOT/race2.log"
+fi
+# A mismatch drops the temp file and keeps the destination.
+{ awk '/^fn main\(\) \{/{exit} {print}' "$HERE/tallowx.tl"; cat <<'PROBETL'
+fn main() {
+    let dir = env.args()[0]
+    fs.write_file(dir + "/pub-src", "good")?
+    fs.write_file(dir + "/pub-part", "evil")?
+    fs.write_file(dir + "/pub-dst", "precious")?
+    match publish(dir + "/pub-src", dir + "/pub-part", dir + "/pub-dst", true, "copy") {
+        Ok(done) -> { print("published") }
+        Err(e) -> { print("refused " + e) }
+    }
+}
+PROBETL
+} > "$ROOT/publish.tl"
+"$TALLOW" run --interpret "$ROOT/publish.tl" -- "$ROOT" >"$ROOT/out.log" 2>&1
+if grep -q 'refused blake3 mismatch' "$ROOT/out.log" && [ "$(cat "$ROOT/pub-dst")" = precious ] && [ ! -e "$ROOT/pub-part" ]; then
+  pass "a copy that fails verification never reaches the destination"
+else
+  fail "a copy that failed verification changed the destination"; tail -3 "$ROOT/out.log"
+fi
+
+# 19e · two names for one folder, or one folder inside the other, are refused
+# before anything is written, however the paths are spelled.
+mkdir -p "$ROOT/ov/s/sub"
+printf 'one' > "$ROOT/ov/s/a"
+printf 'two' > "$ROOT/ov/s/sub/a"
+# Git Bash on Windows makes copies instead of links, so those cases need a probe.
+LINKS_OK=0
+ln -s s "$ROOT/ov/same" 2>/dev/null
+pairs=("s ./s" "s ./s/sub" "s ./s/new" "s/sub ./s")
+if [ -L "$ROOT/ov/same" ]; then
+  LINKS_OK=1
+  ln -s s/sub "$ROOT/ov/inner"
+  ln -s . "$ROOT/ov/outer"
+  pairs+=("s same" "same s" "s same/../s" "s inner" "s inner/new" "s outer" "s/sub inner/..")
+else
+  rm -rf "$ROOT/ov/same"
+  echo "skip  moves between linked folders: no symlinks on this platform"
+fi
+# find does not follow the links, one of which is a loop.
+ov_state() { ( cd "$ROOT/ov" && find . | LC_ALL=C sort && cat s/a s/sub/a ) 2>&1; }
+cp -RP "$ROOT/ov" "$ROOT/ov-want"
+ov_want=$(ov_state)
+for pair in "${pairs[@]}"; do
+  # shellcheck disable=SC2086
+  set -- $pair
+  for cmd in move "copy --delete"; do
+    ( cd "$ROOT/ov" || exit 9; run $cmd "$1" "$2" ); rc=$?
+    if [ "$rc" -eq 1 ] && [ "$(ov_state)" = "$ov_want" ]; then
+      pass "$cmd refuses $1 -> $2 and changes nothing"
+    else
+      fail "$cmd $1 -> $2 rc=$rc"; ov_state
+      rm -rf "$ROOT/ov"; cp -RP "$ROOT/ov-want" "$ROOT/ov"
+    fi
+  done
+done
+# The same for single files.
+printf 'solo' > "$ROOT/ov/f"
+names=(./f)
+if [ "$LINKS_OK" = 1 ]; then
+  ln -s f "$ROOT/ov/flink"
+  names+=(flink)
+fi
+for to in "${names[@]}"; do
+  ( cd "$ROOT/ov" || exit 9; run move f "$to" ); rc=$?
+  if [ "$rc" -eq 1 ] && [ "$(cat "$ROOT/ov/f")" = solo ]; then
+    pass "move of a file onto itself as $to keeps it"
+  else
+    fail "move f $to rc=$rc"; printf 'solo' > "$ROOT/ov/f"
+  fi
+done
+# A move onto identical files still empties the source, and only the source.
+mkdir -p "$ROOT/mi/src/sub/empty"
+printf 'data' > "$ROOT/mi/src/sub/f"
+cp -Rp "$ROOT/mi/src" "$ROOT/mi/dst"
+run move "$ROOT/mi/src" "$ROOT/mi/dst"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$ROOT/mi/src" ] && [ "$(cat "$ROOT/mi/dst/sub/f")" = data ]; then
+  pass "move onto identical files removes the source folder"
+else
+  fail "move onto identical files rc=$rc"
+fi
+if [ "$LINKS_OK" = 1 ]; then
+# Links to folders are followed, then removed with the source; what a link
+# points at outside the source keeps its folder.
+mkdir -p "$ROOT/lk/src/real" "$ROOT/lk/ext"
+printf 'in' > "$ROOT/lk/src/real/x"
+printf 'out' > "$ROOT/lk/ext/y"
+ln -s real "$ROOT/lk/src/alias"
+ln -s ../ext "$ROOT/lk/src/away"
+run move "$ROOT/lk/src" "$ROOT/lk/dst"; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$ROOT/lk/src" ] && [ -d "$ROOT/lk/ext" ] && [ "$(cat "$ROOT/lk/dst/away/y")" = out ] && [ "$(cat "$ROOT/lk/dst/real/x" "$ROOT/lk/dst/alias/x" 2>/dev/null | cut -c1-2)" = in ]; then
+  pass "move of a folder with linked folders removes the source"
+else
+  fail "move with linked folders rc=$rc"; tail -5 "$ROOT/out.log"
+fi
+# What was not copied is not deleted: a dangling link keeps its folder.
+mkdir -p "$ROOT/dl/src"
+printf 'data' > "$ROOT/dl/src/f"
+ln -s nowhere "$ROOT/dl/src/broken"
+run move "$ROOT/dl/src" "$ROOT/dl/dst"; rc=$?
+if [ "$rc" -eq 1 ] && [ -L "$ROOT/dl/src/broken" ] && [ "$(cat "$ROOT/dl/dst/f")" = data ] && grep -q 'source folder kept' "$ROOT/out.log"; then
+  pass "move keeps a source folder that still holds something"
+else
+  fail "move with a dangling link rc=$rc"
+fi
+fi
+
+# 19f · names outside ASCII, where characters and bytes differ
+mkdir -p "$ROOT/uni/dü" "$ROOT/uni/src/ordnér"
+printf 'one' > "$ROOT/uni/f"
+printf 'two' > "$ROOT/uni/src/ordnér/naïve 文件.txt"
+( cd "$ROOT/uni" || exit 9; run copy f dü/ ); rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$ROOT/uni/dü/f")" = one ]; then
+  pass "copy into a non-ASCII folder with a trailing slash lands inside it"
+else
+  fail "copy into dü/ rc=$rc: $(grep '^copy  ' "$ROOT/out.log")"
+fi
+run pack "$ROOT/uni/src" "$ROOT/uni.pack"; rc=$?
+run unpack "$ROOT/uni.pack" "$ROOT/uni-out"; rc2=$?
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && diff -r "$ROOT/uni/src" "$ROOT/uni-out" >/dev/null 2>&1; then
+  pass "pack/unpack keeps non-ASCII names"
+else
+  fail "pack/unpack of non-ASCII names rc=$rc/$rc2"
+fi
+
+# 19g · without protocol v2, an unencrypted transfer needs an explicit --tcp.
 # The capabilities are forced off so this holds on every engine.
 for side in "send $ROOT/esc-src 127.0.0.1:9" "receive $ROOT/clear-dst 16932"; do
   # shellcheck disable=SC2086
@@ -390,6 +693,9 @@ mkdir -p "$ROOT/netsrc/sub" "$ROOT/netdst/sub"
 head -c 2097155 /dev/urandom > "$ROOT/netsrc/big.bin" || exit 1
 printf 'same' > "$ROOT/netsrc/sub/a.txt"
 cp "$ROOT/netsrc/sub/a.txt" "$ROOT/netdst/sub/a.txt"
+: > "$ROOT/netsrc/sub/empty-new"
+: > "$ROOT/netsrc/sub/empty-same"
+: > "$ROOT/netdst/sub/empty-same"
 "$TALLOWX" receive "$ROOT/netdst" 16931 --tcp >"$ROOT/recv.log" 2>&1 &
 recv_pid=$!
 # The first launcher invocation builds the TCP helper. A fixed delay lets
@@ -412,7 +718,7 @@ if [ "$rc" -ne 0 ]; then
   kill "$recv_pid" 2>/dev/null || true
 fi
 wait "$recv_pid"; rc2=$?
-if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && cmp -s "$ROOT/netsrc/big.bin" "$ROOT/netdst/big.bin" && grep -q 'sending 1 of 2' "$ROOT/send.log"; then
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && cmp -s "$ROOT/netsrc/big.bin" "$ROOT/netdst/big.bin" && [ -f "$ROOT/netdst/sub/empty-new" ] && grep -q 'sending 2 of 4' "$ROOT/send.log"; then
   pass "send/receive transfers only what the receiver lacks, verified"
 else
   cat "$ROOT/recv.log" "$ROOT/send.log" >&2
@@ -454,6 +760,16 @@ if [ "$LINK_OK" = 1 ]; then
     pass "hardlink preserved: same inode at destination, linked counted"
   else
     fail "hardlink not preserved rc=$rc inodes=$i1/$i2"
+  fi
+  # Both names exist now; new content must replace them and stay linked.
+  head -c 310000 /dev/urandom > "$ROOT/hsrc/orig.bin"
+  chmod 640 "$ROOT/hsrc/orig.bin"
+  run copy "$ROOT/hsrc" "$ROOT/hdst"; rc=$?
+  i1=$(stat -c %i "$ROOT/hdst/orig.bin"); i2=$(stat -c %i "$ROOT/hdst/sub/alias.bin")
+  if [ $rc -eq 0 ] && [ "$i1" = "$i2" ] && [ "$(stat -c %a "$ROOT/hdst/orig.bin")" = "$(stat -c %a "$ROOT/hsrc/orig.bin")" ] && diff -r "$ROOT/hsrc" "$ROOT/hdst" >/dev/null 2>&1; then
+    pass "hardlinked files are replaced, stay linked, keep mode, leave no temp"
+  else
+    fail "hardlink replacement rc=$rc inodes=$i1/$i2"
   fi
 else
   echo "skip  hardlink: engine has no fs.link/FileInfo.inode"
