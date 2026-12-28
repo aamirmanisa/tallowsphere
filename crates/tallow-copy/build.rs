@@ -66,7 +66,11 @@ fn build_native() -> Result<(), String> {
     let object = work.join("tallowx_native.o");
     let clang = std::env::var_os("CLANG").unwrap_or_else(|| "clang".into());
     let mut compile = Command::new(clang);
-    compile.args(["-c", "-O2", "-fPIC", "-Wno-override-module"]);
+    compile.args(["-c", "-O2", "-Wno-override-module"]);
+    // Windows code is always relocatable, and clang refuses the flag there.
+    if variable("CARGO_CFG_TARGET_OS")? != "windows" {
+        compile.arg("-fPIC");
+    }
     if variable("CARGO_CFG_TARGET_ARCH")? == "x86_64" {
         compile.arg("-fcf-protection=full");
     }

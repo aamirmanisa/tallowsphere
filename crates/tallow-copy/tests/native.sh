@@ -220,7 +220,7 @@ fi
 "$BIN" >/dev/null 2>&1
 [ $? -eq 2 ] && pass "no arguments exits 2" || fail "no arguments did not exit 2"
 
-# 10 · hardlinks + CDC on the native plane (capability env, as launcher sets)
+# 10 · hardlinks + CDC on the native plane 
 mkdir -p "$ROOT/hsrc/sub"
 head -c 300000 /dev/urandom > "$ROOT/hsrc/orig.bin"
 ln "$ROOT/hsrc/orig.bin" "$ROOT/hsrc/sub/alias.bin"

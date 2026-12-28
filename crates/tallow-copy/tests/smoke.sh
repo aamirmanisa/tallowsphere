@@ -27,8 +27,7 @@ cleanup() { rm -rf "$ROOT"; }
 trap cleanup EXIT
 rustc --edition=2021 "$HERE/tests/fixture.rs" -o "$ROOT/fixture" || exit 1
 
-# smoke runs the interpreter plane; say so, as the launcher does,
-# so the small-file fast path is exercised here too.
+# smoke runs the interpreter plane, small-file fast path included.
 export TALLOWX_PLANE=interpret
 run() { "$TALLOWX" "$@" >"$ROOT/out.log" 2>&1; }
 
@@ -684,11 +683,8 @@ for side in "send $ROOT/esc-src 127.0.0.1:9" "receive $ROOT/clear-dst 16932"; do
 done
 
 # 20 · send/receive over loopback with manifest delta selection.
-# --tcp pins protocol v1: on a QUIC-capable engine the default is now
-# protocol v2 (UDP), which this suite cannot exercise end-to-end --
-# the dev VM blocks UDP even on loopback. v2's framing/controller/
-# pinning math is unit-checked in section 22 instead; the v2 wire
-# needs a two-machine test (docs/PROTOCOL-V2.md).
+# --tcp pins protocol v1. Whole protocol v2 transfers are in tests/cli.rs,
+# and v2's framing/controller/pinning math is unit-checked in section 22.
 mkdir -p "$ROOT/netsrc/sub" "$ROOT/netdst/sub"
 head -c 2097155 /dev/urandom > "$ROOT/netsrc/big.bin" || exit 1
 printf 'same' > "$ROOT/netsrc/sub/a.txt"
@@ -698,8 +694,8 @@ cp "$ROOT/netsrc/sub/a.txt" "$ROOT/netdst/sub/a.txt"
 : > "$ROOT/netdst/sub/empty-same"
 "$TALLOWX" receive "$ROOT/netdst" 16931 --tcp >"$ROOT/recv.log" 2>&1 &
 recv_pid=$!
-# The first launcher invocation builds the TCP helper. A fixed delay lets
-# the sender race that build and leaves the receiver waiting indefinitely.
+# A fixed delay would let the sender race a receiver that is slow to start,
+# and leave the receiver waiting indefinitely.
 for ((tick = 0; tick < 600; tick++)); do
   grep -q 'listening on port 16931' "$ROOT/recv.log" && break
   kill -0 "$recv_pid" 2>/dev/null || break
@@ -823,8 +819,7 @@ fi
 unset TALLOWX_LINK TALLOWX_CDC TALLOWX_CHMOD
 
 # 22 · protocol v2 pure core (framing, bitmaps, pinning, controller)
-# plus discover's engine gating. The v2 wire itself needs UDP and a
-# second machine; everything decidable without it is checked here.
+# plus discover's engine gating.
 if "$TALLOW" run "$HERE/tests/protocol-v2.tl" --interpret >"$ROOT/v2.log" 2>&1 && grep -q 'protocol-v2: all checks passed' "$ROOT/v2.log"; then
   pass "protocol v2 unit checks (framing/bitmap/pinning/controller/resume)"
 else
