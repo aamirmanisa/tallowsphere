@@ -24,7 +24,7 @@ deleting it. A `--delete` sync would remove live security code and break the pro
 The repositories are named, never pathed. sendtallow's remote is expected to move; a manifest that
 hard-codes a clone location turns a repository rename into a false drift report.
 
-**Pinned:** 198 files. Last regenerated 2026-10-15 by `scripts/gen-canonical-pins.sh`.
+**Pinned:** 204 files. Last regenerated 2026-12-28 by `scripts/gen-canonical-pins.sh`.
 
 ## Verify
 

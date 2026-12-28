@@ -64,12 +64,19 @@ if analysis::is_compressible(&payload) {
 ### Version negotiation
 
 ```rust
-use tallow_protocol::wire::version::PROTOCOL_VERSION;
+use tallow_protocol::wire::version::{process_version_response, version_request, PROTOCOL_VERSION};
+use tallow_protocol::wire::Message;
 
 assert_eq!(PROTOCOL_VERSION, 9);
+
+// The offer names every supported version, and the answer must be one of them.
+if let Message::VersionRequest { supported_versions } = version_request() {
+    let reply = Message::VersionResponse { selected_version: 7 };
+    assert_eq!(process_version_response(&supported_versions, &reply)?, 7);
+}
 ```
 
-A peer older than the minimum is refused during the handshake. There is no "best effort" path, because a partially-understood message is worse than no message.
+A declared version below the minimum or above the maximum is refused by both sides of the handshake. There is no "best effort" path, because a partially-understood message is worse than no message. A peer that speaks a later version must negotiate first, or declare one in the range.
 
 ## Configuration
 
