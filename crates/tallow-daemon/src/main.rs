@@ -92,7 +92,7 @@ pub struct AppState {
 }
 
 #[derive(Parser)]
-#[command(name = "tallow-daemon", version, about = "Tallow Copy background daemon")]
+#[command(name = "tallow-daemon", version, about = "Tallow background daemon")]
 struct Cli {
     #[command(subcommand)]
     command: Option<DaemonCommand>,

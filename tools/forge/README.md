@@ -53,8 +53,8 @@ the Forge CLI or its conformance reader.
   Exits 124 and above are reserved for infrastructure failures. Fixtures
   are read-only. Skipped cases are listed and an empty run fails.
 - `cargo forge sync` compares the local engine HEAD with the Language
-  spec and Copy CI pins. Set TALLOW_LANGUAGE_DIR and TALLOW_COPY_DIR to
-  checkout paths. This check never rewrites pins.
+  spec pin. Set TALLOW_LANGUAGE_DIR to a checkout path. This check never
+  rewrites the pin.
 - `cargo forge verify` builds the workspace, runs the native test subset,
   audit, conformance and pin check. Use the default engine path for a fresh
   build. Existing integration and release gates are still required.

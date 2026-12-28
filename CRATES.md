@@ -14,7 +14,7 @@ Local dependencies include optional, build, development and platform-specific pa
 | [tallow-copy](crates/tallow-copy/Cargo.toml) | 0.9.0 | Workspace | Verified copy, move, pack and device-to-device transfer: the tallowx Tallow program, embedded with the engine that runs it | tallow |
 | [tallow-crypto](crates/tallow-crypto/Cargo.toml) | 0.1.0 | Workspace | Cryptographic primitives for Tallow — PQC, symmetric, hashing, PAKE, ratchets | — |
 | [tallow-crypto-fuzz](crates/tallow-crypto/fuzz/Cargo.toml) | 0.0.0 | Separate | Crypto fuzz targets | tallow-crypto, tallow-protocol |
-| [tallow-daemon](crates/tallow-daemon/Cargo.toml) | 0.1.0 | Workspace | Tallow Copy daemon — background service with HTTP REST API for CLI and GUI clients | tallow-crypto, tallow-svid |
+| [tallow-daemon](crates/tallow-daemon/Cargo.toml) | 0.1.0 | Workspace | Tallow daemon — background sync service with HTTP REST API for CLI and GUI clients | tallow-crypto, tallow-svid |
 | [tallow-egress](crates/tallow-egress/Cargo.toml) | 0.1.0 | Workspace | Egress throughput: parallel range streams, exit-node fan-out, and path capability probes | — |
 | [tallow-jobs](crates/tallow-jobs/Cargo.toml) | 0.1.0 | Workspace | Tallow jobs v1 — `.tl` recipe scheduler: priority queue, bounded retries, dead-letter, Ed25519-signed run receipts (local) | tallow-registry |
 | [tallow-ledger](crates/tallow-ledger/Cargo.toml) | 0.2.1 | Workspace | Ultra-light offline double-entry ledger and SHA-256 content-addressed receipt vault compatible with hledger 2.0 | tallow-money |

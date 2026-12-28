@@ -1,52 +1,45 @@
 # Arch / CachyOS package
 
-> This recipe still packages the standalone Tallow-Copy repository at the commit
-> it pins. `verify-recipe.sh` expects that repository's layout and does not
-> apply to this crate.
-
-`tallowx` is one Tallow source file compiled by the Tallow engine, so the package
-has an unusual shape: the engine is a **build-time and run-time** dependency, and
-it is not packaged anywhere. That is a precondition, not an omission.
+The recipe builds `tallowx` from the tallowsphere workspace. It compiles the
+Tallow engine, lets that engine compile `tallowx.tl`, and links both into one
+executable. The installed package needs no engine and no compiler.
 
 ## Build
 
 ```sh
-# 1. the engine (once) — it installs `tallow` plus the `libtallow.a` beside it.
-#    Do not pipe a script from a branch into a shell: fetch a tagged release,
-#    verify its published checksum, then run what you verified.
-sudo -S -p '' pacman -S --needed base-devel clang xz bzip2
-ver=1.6.0
-curl -fsSLO "https://github.com/aamirmanisa/tallowsphere/releases/download/v${ver}/install.sh"
-curl -fsSLO "https://github.com/aamirmanisa/tallowsphere/releases/download/v${ver}/install.sh.sha256"
-sha256sum -c "install.sh.sha256" && bash install.sh
-
-# 2. the package
-cd packaging/arch
-updpkgsums          # once v<pkgver> is tagged upstream
+sudo pacman -S --needed base-devel
+cd crates/tallow-copy/packaging/arch
 makepkg -si
 ```
 
-`prepare()` fails with an explicit message if `tallow` or `clang` is missing,
-rather than letting `tallow build` fail somewhere in the middle of a compile.
+`makepkg -s` installs the build dependencies. Expect 10 to 30 minutes and about
+10 GB of disk, because the whole engine is compiled.
+
+`rust-toolchain.toml` pins the compiler for people who use rustup. The `rust`
+package from the Arch repositories works too, as long as it is not older than
+that pin.
 
 ## What the package installs
 
-- `/usr/bin/tallowx` — a two-line PATH entry that execs the launcher
-- `/usr/lib/tallowx/tallowx` — the launcher; it prefers a native binary and runs
-  the interpreter otherwise
-- `/usr/lib/tallowx/tallowx.tl` — the source, so the installed tool can be read
-  and rebuilt
-- `/usr/lib/tallowx/build/tallowx` — present only when the native build succeeded
-- licence and README under the usual Arch paths
+- `/usr/bin/tallowx` — the tool, with the engine inside
+- `/usr/bin/tallowx-net` — carries the bytes for `send` and `receive --tcp`;
+  `tallowx` looks for it in its own directory
+- licence, README and changelog under the usual Arch paths
 
-As of engine 1.7.0 the compiled plane cannot lower `Array.push`, so `tallow
-build` refuses this program by name and `build()` keeps going: the package ships
-the launcher and runs on the interpreter plane. The native binary is installed
-when a future engine can build it, and the launcher picks it up automatically.
+It replaces the earlier `tallowx` package, which installed a launcher script in
+`/usr/lib/tallowx` and needed the engine installed separately.
 
-## Why `check()` runs both suites
+## The pinned source
 
-`tests/smoke.sh` runs on the interpreter plane and needs nothing but the engine;
-`tests/native.sh` rebuilds the binary and exercises the destructive paths
-(`--delete`, `--checksum`, `--resume`) against real files. A package that builds
-but does not pass those should not be installable.
+No release of Tallow Copy has been tagged yet, so the recipe downloads a pinned
+commit and checks its hash. When `tallow-copy-v<pkgver>` exists, set `_ref` to
+that tag and run `updpkgsums`.
+
+## Checks
+
+`check()` runs both end-to-end suites against the files it is about to package:
+`tests/smoke.sh` on the interpreter and `tests/native.sh` on the compiled code.
+
+`verify-recipe.sh` runs the recipe's own `prepare`, `build` and `package`
+functions against this checkout without `makepkg`, then tries what they install.
+CI runs it on every change to the crate.

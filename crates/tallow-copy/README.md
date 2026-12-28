@@ -20,10 +20,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/aamirmanisa/Tallow-Copy/releases"><img src="https://img.shields.io/badge/version-0.9.0-E39B3E?style=flat-square&labelColor=171513" alt="Version 0.9.0"></a>
-  <a href="https://github.com/aamirmanisa/Tallow-Language"><img src="https://img.shields.io/badge/engine-Tallow%201.8.0%2B-E39B3E?style=flat-square&labelColor=171513" alt="Requires Tallow engine 1.8.0 or newer"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.9.0-E39B3E?style=flat-square&labelColor=171513" alt="Version 0.9.0"></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/engine-built%20in-E39B3E?style=flat-square&labelColor=171513" alt="The Tallow engine is built in"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6E675D?style=flat-square&labelColor=171513" alt="MIT License"></a>
-  <a href="https://github.com/aamirmanisa/Tallow-Copy/actions/workflows/ci.yml"><img src="https://github.com/aamirmanisa/Tallow-Copy/actions/workflows/ci.yml/badge.svg" alt="CI build status"></a>
+  <a href="https://github.com/aamirmanisa/tallowsphere/actions/workflows/tallow-copy.yml"><img src="https://github.com/aamirmanisa/tallowsphere/actions/workflows/tallow-copy.yml/badge.svg?branch=main" alt="CI build status"></a>
 </p>
 
 </div>
@@ -31,7 +31,7 @@
 `tallowx` is a command-line file transfer tool written in [Tallow](https://github.com/aamirmanisa/Tallow-Language). Instead of copying files and hoping nothing silently corrupted along the way, it copies your files, reads both sides back from disk, verifies them with **BLAKE3**, checks that timestamps and permissions survived, and prints a clear summary.
 
 > [!NOTE]
-> **Built for proof, not raw speed.** `tallowx` does not try to beat `cp` or `rsync` on a stopwatch — it matches `cp` on bulk transfers and is slower on thousands of tiny files. You reach for it when you want verifiable evidence that a backup actually landed unchanged. *(CLI-only repository: no GUI or desktop app.)*
+> **Built for proof, not raw speed.** `tallowx` does not try to beat `cp` or `rsync` on a stopwatch — it matches `cp` on bulk transfers and is slower on thousands of tiny files. You reach for it when you want verifiable evidence that a backup actually landed unchanged. *(Command line only: no GUI or desktop app. It is also not the engine's `tallow copy` command, which is a separate and simpler tool.)*
 
 ---
 
@@ -51,7 +51,7 @@
   <tr>
     <td width="50%" valign="top">
       <strong>💾 Local Drives, NAS &amp; Network</strong><br>
-      Works across ext4, XFS, btrfs, ZFS, NFS, SMB/CIFS, and sshfs — plus sneakernet packs, and peer-to-peer transfers over encrypted QUIC on engines that support it (published 1.8.0 does not yet).
+      Works across ext4, XFS, btrfs, ZFS, NFS, SMB/CIFS, and sshfs — plus sneakernet packs, and device-to-device transfers over encrypted QUIC.
     </td>
     <td width="50%" valign="top">
       <strong>🧾 Clean Human &amp; JSON Output</strong><br>
@@ -91,15 +91,19 @@ copy: 4 file(s), 6600006 bytes, 22 ms
 
 ## Quick Start
 
-Build it from the [tallowsphere](https://github.com/aamirmanisa/tallowsphere) workspace. The engine is part of the executable, so nothing else has to be installed to run it.
+The engine is part of the executable, so nothing else has to be installed to run it.
+
+**Download.** Releases are on the [tallowsphere releases page](https://github.com/aamirmanisa/tallowsphere/releases) under tags that start with `tallow-copy-v`, for Linux, macOS and Windows. Unpack one and put `tallowx` and `tallowx-net` in a directory on your `PATH`. The first one, `tallow-copy-v0.9.0`, is not out yet; until then, build it.
+
+**Build.** This needs Rust, a C and C++ compiler and CMake, and takes 10 to 30 minutes, because it compiles the whole engine:
 
 ```console
-$ git clone https://github.com/aamirmanisa/tallowsphere.git && cd tallowsphere
-$ cargo build --locked --release -p tallow-copy
-$ install -m755 target/release/tallowx target/release/tallowx-net ~/.local/bin/
+$ cargo install --locked --git https://github.com/aamirmanisa/tallowsphere tallow-copy
 ```
 
-Keep the two files in the same directory: `tallowx-net` carries the bytes for `send` and `receive` with `--tcp`.
+**Arch and CachyOS.** See [`packaging/arch`](packaging/arch/README.md).
+
+Keep `tallowx` and `tallowx-net` in the same directory: `tallowx-net` carries the bytes for `send` and `receive` with `--tcp`.
 
 ```console
 $ tallowx plan   SRC DST    # Preview what would be copied (writes nothing)
@@ -107,12 +111,23 @@ $ tallowx copy   SRC DST    # Copy and verify every file with BLAKE3
 $ tallowx verify SRC DST    # Re-check an existing destination against source
 ```
 
-For the compiled plane (faster on many small files), build the engine first and let it compile `tallowx.tl`. This also needs `clang`, `liblzma-dev` and `libbz2-dev`:
+Releases and the Arch package also carry `tallowx.tl` as compiled code, which is faster on many small files. To build that yourself, build the engine first and let it compile the program. This also needs `clang`, and on Debian or Ubuntu `liblzma-dev` and `libbz2-dev`:
 
 ```console
+$ git clone https://github.com/aamirmanisa/tallowsphere.git && cd tallowsphere
 $ cargo build --locked --release --bin tallow --lib
 $ TALLOW="$PWD/target/release/tallow" cargo build --locked --release -p tallow-copy --features native
+$ install -m755 target/release/tallowx target/release/tallowx-net ~/.local/bin/
 ```
+
+### Coming from the Tallow-Copy repository
+
+Tallow Copy used to be its own repository, where `./tallowx` was a shell script that looked for an installed engine. Commands, flags, exit codes, manifests, packs and saved peers are the same here.
+
+- **Replace the script** with the `tallowx` executable. Remove an old checkout from your `PATH`, or it may still be found first.
+- **`TALLOW` is no longer read.** The engine is the one inside.
+- **`send` and `receive` now encrypt by default.** Both devices need this version for that. To talk to an old checkout, pass `--tcp` on both sides, which is unencrypted.
+- **`tallow run tallowx.tl -- copy SRC DST` still works** from this directory, with an engine on your `PATH`. The program then assumes the least about the engine: it does not preserve hard links and writes version 1 manifests. The executable is the supported way to run it.
 
 ---
 
@@ -125,7 +140,7 @@ $ TALLOW="$PWD/target/release/tallow" cargo build --locked --release -p tallow-c
 | **Check a backup for silent bit-rot** | `tallowx verify ~/photos /mnt/nas/photos` |
 | **Create & check a portable manifest** | `tallowx manifest ~/archive archive.manifest`<br>`tallowx check /mnt/usb/archive archive.manifest` |
 | **Pack a verified sneakernet archive** | `tallowx pack ~/project project.pack`<br>`tallowx unpack project.pack ./restored` |
-| **Send over LAN/WAN (QUIC v2; needs a newer engine than published 1.8.0)** | `tallowx receive ./inbox 9000 --name nas` *(receiver)*<br>`tallowx send ~/photos nas` *(sender)* |
+| **Send to another device (encrypted)** | `tallowx receive ./inbox 9000 --name nas` *(receiver)*<br>`tallowx send ~/photos nas` *(sender)* |
 
 ---
 
@@ -165,10 +180,10 @@ tallowx discover                            # List tallowx peers on the local ne
 | `--pin FP` | Pins peer device fingerprint for Protocol v2 (TOFU, stored in `~/.tallowx/peers`) | First contact or locking a receiver to one trusted sender |
 | `--yes` | `receive`: accepts and records an unknown sender fingerprint | First transfer from a new device (verify pairing code first) |
 | `--wan` / `--relay` | Protocol v2 connection-cap profiles (LAN `2` / WAN `8` / relay `4`) | Non-LAN links (WAN is also RTT-inferred) |
-| `--tcp` | Allows Protocol v1 (**unencrypted** TCP); pass it on both sides | Engines without QUIC, including published 1.8.0, on a trusted LAN only |
+| `--tcp` | Allows Protocol v1 (**unencrypted** TCP); pass it on both sides | Networks that block UDP, or a peer that still runs the old script, on a trusted LAN only |
 
 > [!TIP]
-> **Protocol v2 (QUIC) status:** Published engine 1.8.0 does not include QUIC, so `send`/`receive` refuse to run there unless you pass `--tcp`, which is unencrypted. When supported by the engine, `send`/`receive` uses QUIC with mutual device-fingerprint pinning (TOFU), CDC manifest + want-list negotiation, per-chunk BLAKE3 verification, and resume state in `DST/.tallowx-resume`. See [`docs/PROTOCOL-V2.md`](docs/PROTOCOL-V2.md) — note that the v2 wire still needs a live two-machine test (the dev VM blocks UDP).
+> **How device-to-device transfer works:** `send`/`receive` uses QUIC with mutual device-fingerprint pinning (TOFU), CDC manifest + want-list negotiation, per-chunk BLAKE3 verification, and resume state in `DST/.tallowx-resume`. If QUIC cannot connect, the transfer fails rather than falling back to an unencrypted one. See [`docs/PROTOCOL-V2.md`](docs/PROTOCOL-V2.md) — note that it is tested between two processes on one machine, and still needs a test between two devices.
 
 ---
 
@@ -264,24 +279,17 @@ TALLOWX_PLANE=native tallowx …    # Require compiled code (exit 2 without it)
 TALLOWX_PLANE=interpret tallowx … # Force the interpreter
 ```
 
-**Platform Smoke Matrix** *(CI targets 1.8.0; table records historical 1.7.1 artifact measurements — CI run `41553888466` on 2026-11-02, plus local linux-aarch64 on 2026-11-03)*:
+**What CI runs** *([tallow-copy.yml](../../.github/workflows/tallow-copy.yml), on every change to this crate, and on every engine change that reaches main)*. Both suites run the files from the packaged archive:
 
-| Platform | Engine Artifact (1.7.1) | Smoke Suite | Notes |
-| :--- | :--- | :---: | :--- |
-| `linux-x86_64` | `tallow-linux-x86_64-1.7.1.tar.gz` | ✅ Pass | CI, published asset |
-| `linux-aarch64` | `tallow-linux-aarch64-1.7.1.tar.gz` | ✅ Pass | Local, published asset (`native.sh` skips: no lowering for `Array.push`) |
-| `macos-aarch64` | `tallow-macos-aarch64-1.7.1.tar.gz` | ✅ Pass | CI, published asset |
-| `macos-x86_64` | `tallow-macos-x86_64-1.7.1.tar.gz` | ⚠️ Not verified | Matrix entry exists (`macos-13`), no verdict recorded |
-| `windows-x86_64` | `tallow-windows-x86_64-1.7.1.zip` | ✅ Pass | CI, published asset |
+| Platform | Interpreter (`tests/smoke.sh`) | Compiled code (`tests/native.sh`) | Crate tests, encrypted transfer included |
+| :--- | :---: | :---: | :---: |
+| Linux x86_64 | ✅ | ✅ | ✅ |
+| Linux ARM64 | ✅ | ✅ | ✅ |
+| macOS Apple silicon | ✅ | ✅ | ✅ |
+| macOS Intel | ✅ | ✅ | ✅ |
+| Windows x86_64 | ✅ | ✅ | ✅ |
 
-**Verification Gates** *(measured 2026-10-26 on engine 1.5.8; Arch recipe on 1.5.7)*:
-
-| Gate | Result |
-| :--- | :--- |
-| `tallow check tallowx.tl` | Passed: 28 items, **0 warnings** *(3 expected `W0102` warnings on ≤ 1.5.7)* |
-| `tests/smoke.sh` (interpreter) | 29 checks, 0 failed |
-| `tests/native.sh` (compiled) | 29 checks, 0 failed |
-| `packaging/arch/verify-recipe.sh` | PASS — 110,815,672-byte binary, 4-file package, copies external file |
+Linux x86_64 also runs the Arch recipe and checks that the wire helper streams a pack in bounded memory.
 
 </details>
 
@@ -309,14 +317,15 @@ TALLOWX_PLANE=interpret tallowx … # Force the interpreter
 <br>
 
 ```text
-tallowx.tl                   The tool — one Tallow program (702 lines)
+tallowx.tl                   The tool — one Tallow program (about 2,000 lines)
 src/                         The executable: picks a plane and runs the embedded program
 build.rs                     Compiles tallowx.tl ahead of time for the `native` feature
-tests/cli.rs                 Arguments, exit status, pipes, wire helper
+tests/cli.rs                 Arguments, exit status, pipes, whole transfers of both kinds
 tests/smoke.sh               End-to-end fixture suite (interpreter plane)
 tests/native.sh              Same fixture suite against compiled binary
 bench/bench.rs               Benchmark harness → bench/results.json
 packaging/arch/              Arch PKGBUILD and non-makepkg recipe verifier
+scripts/package.sh           Builds the archive that a release ships
 assets/                      Light & dark hero and verification diagrams (SVG + PNG)
 docs/README.md               Index of architecture, engine findings, prior art, and optimization reports
 ```
