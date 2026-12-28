@@ -17,7 +17,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts" / "run_tallow_request_plan.py"
-MOCK_SERVER = ROOT / "examples" / "fixtures" / "mock_server.py"
+FORGE_TARGET = ROOT / "target" / "forge-example-fixtures"
+
+def fixture_command() -> list[str]:
+    explicit = os.environ.get("TALLOW_FORGE_BIN")
+    if explicit:
+        return [str(Path(explicit).resolve()), "mock-server", "--port", "0"]
+    subprocess.run(["cargo", "build", "--locked", "--manifest-path", str(ROOT / "tools/forge/Cargo.toml"), "--target-dir", str(FORGE_TARGET)], cwd=ROOT, check=True, timeout=120)
+    name = "tallow-forge.exe" if os.name == "nt" else "tallow-forge"
+    return [str(FORGE_TARGET / "debug" / name), "mock-server", "--port", "0"]
 
 # ── tallow binary resolution (R4-1: no silent coverage holes) ────────────────
 # Two cases, deliberately handled differently:
@@ -38,7 +46,7 @@ TALLOW_BIN = Path(_TALLOW_BIN_ENV_VALUE) if TALLOW_BIN_IS_EXPLICIT else (ROOT / 
 class LoopbackFixture:
     def __enter__(self) -> "LoopbackFixture":
         self.proc = subprocess.Popen(
-            [sys.executable, str(MOCK_SERVER), "--port", "0"],
+            fixture_command(),
             cwd=ROOT,
             text=True,
             stdout=subprocess.PIPE,

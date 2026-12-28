@@ -7,7 +7,7 @@ Release-quality request-plan example for local/mock POST GraphQL query execution
 Terminal 1:
 
 ```bash
-python3 examples/fixtures/mock_server.py --port 18080
+cargo forge mock-server --port 18080
 ```
 
 Terminal 2:
@@ -38,7 +38,7 @@ POST Products
 
 ## Fixtures
 
-- `examples/fixtures/mock_server.py` accepts `POST /graphql` and returns deterministic product data.
+- `cargo forge mock-server` accepts `POST /graphql` and returns deterministic product data.
 - The body uses `kind=json` with inline `body.value.query`; no `query_ref` resolver is used.
 
 ## Non-claims
