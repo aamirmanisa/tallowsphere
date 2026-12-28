@@ -10456,6 +10456,27 @@ fn main() {
         );
     }
 
+    /// Issue #101: `chars()` elements are strings. The loop variable must be
+    /// unboxed to a pointer, or it prints, compares and concatenates as the
+    /// address of the character. The IR-text test above passed throughout.
+    #[test]
+    fn codegen_chars_loop_variable_is_a_string() {
+        let ir = compile_to_ir(
+            r#"
+            fn main() {
+                for ch in "ab1".chars() { print(ch) }
+            }
+        "#,
+        );
+        let start = ir.find("forarr.body").expect("the loop is emitted");
+        let end = ir.rfind("forarr.inc").expect("the loop advances");
+        let body = &ir[start..end];
+        assert!(
+            body.contains("inttoptr i64"),
+            "the element must be converted back to a pointer:\n{body}"
+        );
+    }
+
     #[test]
     fn codegen_string_bytes() {
         let ir = compile_to_ir(

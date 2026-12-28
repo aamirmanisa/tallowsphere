@@ -647,6 +647,14 @@ fn kind_is_native_array(kind: &str) -> bool {
     )
 }
 
+/// String methods whose result is always an array of strings, whatever is known
+/// about the receiver. One list, because array tracking, element unboxing and
+/// print shape must agree: `chars` was in none of them, so its elements printed
+/// as addresses and `.len()` measured the count word with `strlen`.
+fn method_yields_string_array(method: &str) -> bool {
+    matches!(method, "split" | "chars")
+}
+
 /// Pointer-backed slots of a native array (strings/handles), vs integer slots
 /// (`I64Array` / `IntArray` / `FloatArray` / `BoolArray`).
 fn native_array_elem_is_ptr(kind: Option<&str>) -> bool {
@@ -6930,8 +6938,8 @@ void tallow_async_runtime_shutdown(void) {
                 // block used to name five methods by hand, so `let c = a.chunk(2)` did
                 // not track `c` as an array and `c.len()` strlen'd the count word.
                 if let ExprKind::MethodCall { method, object, .. } = &value.kind {
-                    if method == "split" {
-                        // `split(",")` yields strings whatever the receiver is.
+                    if method_yields_string_array(method) {
+                        // `split(",")` and `chars()` yield strings whatever the receiver is.
                         self.variable_is_array.insert(name.clone(), true);
                         self.variable_array_elem_is_ptr.insert(name.clone(), true);
                     } else if let Some(layout) = self.array_result_layout(method)
@@ -13596,7 +13604,7 @@ void tallow_async_runtime_shutdown(void) {
             // both array methods and string methods, and only the receiver can tell them
             // apart.
             ExprKind::MethodCall { method, object, .. } => {
-                if method == "split" {
+                if method_yields_string_array(method) {
                     return true;
                 }
                 if self.array_result_layout(method).is_some()
@@ -13763,10 +13771,10 @@ void tallow_async_runtime_shutdown(void) {
                 .first()
                 .map(|i| self.expr_is_string_like(i) || self.expr_composite_tag(i).is_some())
                 .unwrap_or(false),
-            // `split` always yields strings; every other array-returning method the
+            // `split` and `chars` always yield strings; every other array-returning method the
             // registry records (BP22) keeps the receiver's element layout, or — for
             // `zip`/`chunk`/`enumerate` — holds pointers to inner arrays.
-            ExprKind::MethodCall { method, object, .. } if method == "split" => true,
+            ExprKind::MethodCall { method, .. } if method_yields_string_array(method) => true,
             ExprKind::MethodCall { method, object, .. } => match self.array_result_layout(method) {
                 Some(ArrayResultLayout::ArrayOfArray) => true,
                 Some(ArrayResultLayout::SameAsReceiver) => self.array_expr_elem_is_ptr(object),
@@ -16654,8 +16662,8 @@ void tallow_async_runtime_shutdown(void) {
                 self.infer_kind(e).as_deref().and_then(array_shape_of_kind)
             }
             ExprKind::MethodCall { object, method, .. } => {
-                // `split(sep)` yields strings whatever the receiver is.
-                if method == "split" {
+                // `split(sep)` and `chars()` yield strings whatever the receiver is.
+                if method_yields_string_array(method) {
                     return Some(ArrayElemShape::Scalar(ELEM_STR));
                 }
                 // Any array-returning method the registry records (BP22): the shape
@@ -20272,22 +20280,32 @@ void tallow_async_runtime_shutdown(void) {
         Ok(LLValue::new(buf, LLType::I8Ptr))
     }
 
-    /// Emit string.chars() — return array of single-char strings
+    /// Emit string.chars() — return an array with one string per Unicode scalar.
+    ///
+    /// Strings are UTF-8, so the walk advances by the width the lead byte
+    /// declares, not by one byte: the interpreter's `chars()` yields `é` once.
+    /// The width is clamped to the bytes that remain, so a truncated sequence
+    /// cannot read past the terminator.
     fn emit_string_chars(&mut self, obj: &LLValue) -> Result<LLValue, String> {
         let len = self.fresh_reg();
         self.emit_line(&format!("{len} = call i64 @strlen(ptr {})", obj.reg));
 
+        // One slot per byte is an upper bound on the scalar count; the real count
+        // is written to slot 0 once the walk is done.
         let arr_slots = self.fresh_reg();
         self.emit_line(&format!("{arr_slots} = add i64 {len}, 1"));
         let arr_bytes = self.fresh_reg();
         self.emit_line(&format!("{arr_bytes} = mul i64 {arr_slots}, 8"));
         let arr = self.fresh_reg();
         self.emit_line(&format!("{arr} = call ptr @malloc(i64 {arr_bytes})"));
-        self.emit_line(&format!("store i64 {len}, ptr {arr}"));
 
+        // Byte offset into the source, and number of characters emitted so far.
         let i_ptr = self.fresh_reg();
         self.emit_line(&format!("{i_ptr} = alloca i64"));
         self.emit_line(&format!("store i64 0, ptr {i_ptr}"));
+        let count_ptr = self.fresh_reg();
+        self.emit_line(&format!("{count_ptr} = alloca i64"));
+        self.emit_line(&format!("store i64 0, ptr {count_ptr}"));
 
         let cond_label = self.fresh_label("chars.cond");
         let body_label = self.fresh_label("chars.body");
@@ -20309,31 +20327,66 @@ void tallow_async_runtime_shutdown(void) {
             "{src_ptr} = getelementptr i8, ptr {}, i64 {i}",
             obj.reg
         ));
-        let ch = self.fresh_reg();
-        self.emit_line(&format!("{ch} = load i8, ptr {src_ptr}"));
+        let lead = self.fresh_reg();
+        self.emit_line(&format!("{lead} = load i8, ptr {src_ptr}"));
+
+        // Lead byte below 0xC0 → 1, below 0xE0 → 2, below 0xF0 → 3, else 4.
+        let mut width = "4".to_string();
+        for (limit, bytes) in [(0xF0, 3), (0xE0, 2), (0xC0, 1)] {
+            let below = self.fresh_reg();
+            self.emit_line(&format!("{below} = icmp ult i8 {lead}, {limit}"));
+            let picked = self.fresh_reg();
+            self.emit_line(&format!(
+                "{picked} = select i1 {below}, i64 {bytes}, i64 {width}"
+            ));
+            width = picked;
+        }
+        let remaining = self.fresh_reg();
+        self.emit_line(&format!("{remaining} = sub i64 {len}, {i}"));
+        let overruns = self.fresh_reg();
+        self.emit_line(&format!("{overruns} = icmp sgt i64 {width}, {remaining}"));
+        let step = self.fresh_reg();
+        self.emit_line(&format!(
+            "{step} = select i1 {overruns}, i64 {remaining}, i64 {width}"
+        ));
+
+        let buf_size = self.fresh_reg();
+        self.emit_line(&format!("{buf_size} = add i64 {step}, 1"));
         let char_buf = self.fresh_reg();
-        self.emit_line(&format!("{char_buf} = call ptr @malloc(i64 2)"));
-        self.emit_line(&format!("store i8 {ch}, ptr {char_buf}"));
+        self.emit_line(&format!("{char_buf} = call ptr @malloc(i64 {buf_size})"));
+        let copied = self.fresh_reg();
+        self.emit_line(&format!(
+            "{copied} = call ptr @memcpy(ptr {char_buf}, ptr {src_ptr}, i64 {step})"
+        ));
         let null_pos = self.fresh_reg();
         self.emit_line(&format!(
-            "{null_pos} = getelementptr i8, ptr {char_buf}, i64 1"
+            "{null_pos} = getelementptr i8, ptr {char_buf}, i64 {step}"
         ));
         self.emit_line(&format!("store i8 0, ptr {null_pos}"));
+
         let as_i64 = self.fresh_reg();
         self.emit_line(&format!("{as_i64} = ptrtoint ptr {char_buf} to i64"));
-        let slot_idx = self.fresh_reg();
-        self.emit_line(&format!("{slot_idx} = add i64 {i}, 1"));
+        let count = self.fresh_reg();
+        self.emit_line(&format!("{count} = load i64, ptr {count_ptr}"));
+        // Characters are stored after the count word, so the slot index is also
+        // the new count.
+        let next_count = self.fresh_reg();
+        self.emit_line(&format!("{next_count} = add i64 {count}, 1"));
         let slot_ptr = self.fresh_reg();
         self.emit_line(&format!(
-            "{slot_ptr} = getelementptr i64, ptr {arr}, i64 {slot_idx}"
+            "{slot_ptr} = getelementptr i64, ptr {arr}, i64 {next_count}"
         ));
         self.emit_line(&format!("store i64 {as_i64}, ptr {slot_ptr}"));
+        self.emit_line(&format!("store i64 {next_count}, ptr {count_ptr}"));
         let next_i = self.fresh_reg();
-        self.emit_line(&format!("{next_i} = add i64 {i}, 1"));
+        self.emit_line(&format!("{next_i} = add i64 {i}, {step}"));
         self.emit_line(&format!("store i64 {next_i}, ptr {i_ptr}"));
         self.emit_line(&format!("br label %{cond_label}"));
 
         self.body.push_str(&format!("{end_label}:\n"));
+        let total = self.fresh_reg();
+        self.emit_line(&format!("{total} = load i64, ptr {count_ptr}"));
+        self.emit_line(&format!("store i64 {total}, ptr {arr}"));
         Ok(LLValue::new(arr, LLType::I8Ptr))
     }
 
