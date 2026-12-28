@@ -1,0 +1,4 @@
+{
+  "kind": "accept",
+  "stdout": "Bank | Bank of America\n1\n1\n0.861538\n1\n0.861538\nBank of America | Bank of Texas\n0.909091\n0.909091\n0.843531\n0.909091\n0.843531\nJane Smith | SMITH, Jane\n1\n1\n1\n1\n1\n0.861538\nnot a match\n"
+}
