@@ -719,6 +719,7 @@ fn method_result_kind(recv_kind: Option<&str>, method: &str) -> Option<String> {
         ("Extract" | "extract", "pattern") => Some("StringArray".to_string()),
         ("env", "args") => Some("StringArray".to_string()),
         ("fs", "read_lines") => Some("StringArray".to_string()),
+        ("io", "read_stdin_lines") => Some("StringArray".to_string()),
         ("fs", "list_dir") | ("fs", "readdir") => Some("StringArray".to_string()),
         // `fs.read_bytes(...)` → "Bytes" (t_70cad4f2). The native VALUE is the
         // base64 text the FFI returns, but a `Bytes` is not a `String`: the
@@ -2334,6 +2335,7 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i32 @tallow_fs_remove_dir_all(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_read_lines(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_list_dir(ptr)\n");
+        ir.push_str("declare ptr @tallow_io_read_stdin_lines()\n");
         ir.push_str("declare i32 @tallow_fs_stat(ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_filecopy_copy_metadata(ptr, ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_time_monotonic_ns()\n");
@@ -6545,6 +6547,16 @@ void tallow_async_runtime_shutdown(void) {
                                 self.variable_array_elem_is_ptr.insert(name.clone(), true);
                                 self.variable_is_array.insert(name.clone(), true);
                             }
+                            // io.read_stdin_lines() → "StringArray": same native
+                            // array layout as fs.read_lines (`tallow_io_read_stdin_lines`
+                            // in runtime/fs_ffi.rs). Without these flags `.len`
+                            // would strlen the count slot's bytes.
+                            if obj_name == "io" && method == "read_stdin_lines" {
+                                self.browser_variables
+                                    .insert(name.clone(), "StringArray".to_string());
+                                self.variable_array_elem_is_ptr.insert(name.clone(), true);
+                                self.variable_is_array.insert(name.clone(), true);
+                            }
 
                             // Transfer.chunk(...) → []ChunkInfo: a NATIVE array
                             // of heap `%struct.ChunkInfo` records built by
@@ -8068,8 +8080,6 @@ void tallow_async_runtime_shutdown(void) {
                     }
                 }
 
-                // 2. Fallback: try all struct layouts (for expressions like fn_call().field)
-                let obj = self.emit_expr(object)?;
                 // 2. Fallback: try all struct layouts (for expressions like fn_call().field)
                 let obj = self.emit_expr(object)?;
                 if let ExprKind::Ident(var_name) = &object.kind {
@@ -11522,7 +11532,7 @@ void tallow_async_runtime_shutdown(void) {
         // Stdlib module dispatch (math, env, time)
         if let ExprKind::Ident(module_name) = &object.kind {
             match module_name.as_str() {
-                "math" | "env" | "time" | "fs" | "json" | "crypto" | "http" | "net" | "db"
+                "math" | "env" | "time" | "fs" | "io" | "json" | "crypto" | "http" | "net" | "db"
                 | "compress" | "regex" | "rand" | "log" | "process" | "url" | "provenance"
                 | "ffi"
                 | "browser" | "Browser" | "llm" | "Llm" | "Mesh" | "mesh" | "FileCopy"
@@ -27450,6 +27460,7 @@ impl<'a> CodeGen<'a> {
             "env" => self.emit_stdlib_env(method, args),
             "time" => self.emit_stdlib_time(method, args),
             "fs" => self.emit_stdlib_fs(method, args),
+            "io" => self.emit_stdlib_io(method, args),
             "json" => self.emit_stdlib_json(method, args),
             "crypto" => self.emit_stdlib_crypto(method, args),
             "http" => self.emit_stdlib_http(method, args),
@@ -30066,6 +30077,43 @@ impl<'a> CodeGen<'a> {
             "stat" => Ok(Some(self.emit_fs_stat(args)?)),
             "read_bytes" => Ok(Some(self.emit_fs_read_bytes(args)?)),
             "write_bytes" => Ok(Some(self.emit_fs_write_bytes(args)?)),
+            _ => Ok(None),
+        }
+    }
+
+    // ── IO module codegen ──────────────────────────────────────────────────
+
+    fn emit_stdlib_io(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+    ) -> Result<Option<LLValue>, String> {
+        match method {
+            "read_stdin_lines" => {
+                // io.read_stdin_lines() -> native string array of the stdin
+                // lines (runtime::fs_ffi::tallow_io_read_stdin_lines), the same
+                // native array layout fs.read_lines returns, so `.len`, `[i]`
+                // and `for x in arr` work in compiled code. A null return is a
+                // read failure and fails closed, matching the interpreter.
+                if !args.is_empty() {
+                    return Err("io.read_stdin_lines takes no arguments".into());
+                }
+                let arr = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{arr} = call ptr @tallow_io_read_stdin_lines()"
+                ));
+                let is_null = self.fresh_reg();
+                self.emit_line(&format!("{is_null} = icmp eq ptr {arr}, null"));
+                let ok_b = self.fresh_label("stdinlinesok");
+                let fail_b = self.fresh_label("stdinlinesfail");
+                self.emit_line(&format!("br i1 {is_null}, label %{fail_b}, label %{ok_b}"));
+                self.body.push_str(&format!("{fail_b}:\n"));
+                let err_reg = self.fresh_reg();
+                self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
+                self.emit_fatal_exit1("io.read_stdin_lines: ", &err_reg);
+                self.body.push_str(&format!("{ok_b}:\n"));
+                Ok(Some(LLValue::new(arr, LLType::I8Ptr)))
+            }
             _ => Ok(None),
         }
     }

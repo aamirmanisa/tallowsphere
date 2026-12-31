@@ -245,6 +245,13 @@
     "status": "not_expressible"
   },
   {
+    "checked_at": "96857bcd572494b3c56c3975b7f94ef496631648",
+    "evidence": "",
+    "function": "io.read_stdin_lines()",
+    "module": "io",
+    "status": "lowers"
+  },
+  {
     "checked_at": "4a8db9aec1cf38feb084e540461ee4996069078d",
     "evidence": "",
     "function": "ip.load(nil)",
