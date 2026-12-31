@@ -40,6 +40,12 @@ Against the debug engine at tallowsphere main (ac27179 + the dom fix), the canon
 
 Also fixed separately in [#117](https://github.com/aamirmanisa/tallowsphere/pull/117): `dom_get_title` asked `DOM.getDocument` at depth 1 and always returned `""`; depth 3 is the measured minimum that reaches head → title.
 
+## DOM-domain native lowering · 2026-12-31
+
+The seven DOM-domain `Page` methods (`dom_query_selector`, `dom_set_attribute`, `dom_get_outer_html`, `dom_focus`, `dom_click`, `dom_type`, `dom_get_title`) now have native lowering: new FFI entry points in `src/runtime/browser.rs` calling the same `Page::dom_*` runtime methods the interpreter uses (no `Runtime.evaluate`), arms in `src/codegen.rs`, declarations in `stdlib/browser.tl` (declaration count 1254 → 1261), and `tests/browser_page_helpers.rs::dom_domain_methods_agree_across_engines`, which runs one DOM sequence on both engines, requires a real native build, and asserts byte-identical stdout.
+
+Reaching clang with a `Result` match whose `Err` arm `bail`s exposed a latent ordering bug in `emit_result_match`: the cross-type coercion for an arm that ended in `ret` was emitted at the merge label ahead of the phi, which LLVM rejects (`instruction expected to be numbered '%57' or greater`). The coercion is now emitted inside the arm's own block before its branch; the path had never reached clang before because such programs fell back to the interpreter.
+
 ## Next verification
 
 Resolve the Phase 00 combined workspace run on a runner with sufficient resources. Review the trust-store change separately. Then close out TS-02 against the recorded fixtures and failure cases.

@@ -2809,6 +2809,215 @@ pub unsafe extern "C" fn tallow_page_dom_get_title(page: *mut c_void) -> *mut c_
     }
 }
 
+/// `Page.dom_query_selector(selector)` — `Result<i64>`: the CDP node id (0 when
+/// nothing matches — the interpreter's `Ok(0)`) returned directly, or -1 with
+/// `tallow_last_error` set when the CDP call fails.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_dom_query_selector(
+    page: *mut c_void,
+    selector: *const c_char,
+) -> i64 {
+    if page.is_null() {
+        set_last_error("dom_query_selector: null page handle".to_string());
+        return -1;
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let sel_str = match unsafe { cstr_to_str(selector) } {
+        Some(s) => s,
+        None => {
+            set_last_error("dom_query_selector: null or invalid selector".to_string());
+            return -1;
+        }
+    };
+    let rt = get_runtime();
+    match rt.block_on(page_ref.dom_query_selector(sel_str)) {
+        Ok(id) => id,
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
+/// `Page.dom_set_attribute(node_id, name, value)` — 0 on success, -1 + last_error
+/// on failure (`Ok(nil)` / `Err(msg)` in the interpreter).
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_dom_set_attribute(
+    page: *mut c_void,
+    node_id: i64,
+    name: *const c_char,
+    value: *const c_char,
+) -> i32 {
+    if page.is_null() {
+        set_last_error("dom_set_attribute: null page handle".to_string());
+        return -1;
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let name_str = match unsafe { cstr_to_str(name) } {
+        Some(s) => s,
+        None => {
+            set_last_error("dom_set_attribute: null or invalid attribute name".to_string());
+            return -1;
+        }
+    };
+    let value_str = match unsafe { cstr_to_str(value) } {
+        Some(s) => s,
+        None => {
+            set_last_error("dom_set_attribute: null or invalid attribute value".to_string());
+            return -1;
+        }
+    };
+    let rt = get_runtime();
+    match rt.block_on(page_ref.dom_set_attribute(node_id, name_str, value_str)) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
+/// `Page.dom_get_outer_html(node_id)` — `Result<String>`: a C string on success,
+/// null + last_error on failure.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_dom_get_outer_html(
+    page: *mut c_void,
+    node_id: i64,
+) -> *mut c_char {
+    if page.is_null() {
+        set_last_error("dom_get_outer_html: null page handle".to_string());
+        return std::ptr::null_mut();
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let rt = get_runtime();
+    match rt.block_on(page_ref.dom_get_outer_html(node_id)) {
+        Ok(html) => string_to_cstr(&html),
+        Err(e) => {
+            set_last_error(e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `Page.dom_focus(node_id)` — 0 on success, -1 + last_error on failure.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_dom_focus(page: *mut c_void, node_id: i64) -> i32 {
+    if page.is_null() {
+        set_last_error("dom_focus: null page handle".to_string());
+        return -1;
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let rt = get_runtime();
+    match rt.block_on(page_ref.dom_focus(node_id)) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
+/// `Page.dom_click(selector)` — 0 on success, -1 + last_error on failure.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_dom_click(
+    page: *mut c_void,
+    selector: *const c_char,
+) -> i32 {
+    if page.is_null() {
+        set_last_error("dom_click: null page handle".to_string());
+        return -1;
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let sel_str = match unsafe { cstr_to_str(selector) } {
+        Some(s) => s,
+        None => {
+            set_last_error("dom_click: null or invalid selector".to_string());
+            return -1;
+        }
+    };
+    let rt = get_runtime();
+    match rt.block_on(page_ref.dom_click(sel_str)) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
+/// `Page.dom_type(text)` — 0 on success, -1 + last_error on failure.
+///
+/// # Safety
+///
+/// Each raw-pointer argument must be valid for the reads (and, for
+/// out-parameters, writes) this function performs, in the slot/string layout
+/// the native code generator emits (see the module docs); null is accepted
+/// only where the function checks for it. Pointees must stay alive, and must
+/// not be written by anyone else, for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_dom_type(page: *mut c_void, text: *const c_char) -> i32 {
+    if page.is_null() {
+        set_last_error("dom_type: null page handle".to_string());
+        return -1;
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let text_str = match unsafe { cstr_to_str(text) } {
+        Some(s) => s,
+        None => {
+            set_last_error("dom_type: null or invalid text".to_string());
+            return -1;
+        }
+    };
+    let rt = get_runtime();
+    match rt.block_on(page_ref.dom_type(text_str)) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
 /// `Page.max_privacy()` — builds the max-privacy plugin set and applies it through the
 /// shared helper, returning the interpreter's bare String. Errors inside the plugin
 /// application are ignored for parity, exactly as in the blocker FFIs.

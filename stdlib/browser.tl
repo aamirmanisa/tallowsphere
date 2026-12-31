@@ -94,6 +94,42 @@ impl Page {
     // Runtime: evaluates window.location.href via CDP
     native fn url(self) -> Result<String>
 
+    /// ── DOM domain (no Runtime.evaluate) ──────────────────────────────────
+    /// These drive CDP DOM.* / Input.* directly instead of evaluating JS, so a
+    /// WAF that watches Runtime.evaluate never sees them. Node ids are CDP
+    /// node ids from `dom_query_selector` and are only valid until the DOM
+    /// changes.
+
+    /// Find a node by CSS selector. Ok(0) when nothing matches.
+    // Runtime: DOM.getDocument + DOM.querySelector
+    native fn dom_query_selector(self, selector: String) -> Result<i64>
+
+    /// Set an attribute on a node id from `dom_query_selector`.
+    // Runtime: DOM.setAttributeValue
+    native fn dom_set_attribute(self, node_id: i64, name: String, value: String) -> Result<()>
+
+    /// Outer HTML of a node id from `dom_query_selector`.
+    // Runtime: DOM.getOuterHTML
+    native fn dom_get_outer_html(self, node_id: i64) -> Result<String>
+
+    /// Focus a node id from `dom_query_selector`.
+    // Runtime: DOM.focus
+    native fn dom_focus(self, node_id: i64) -> Result<()>
+
+    /// Click an element by CSS selector (dispatchMouseEvent at its box-model
+    /// centre; no DOM.click exists).
+    // Runtime: DOM.querySelector + DOM.getBoxModel + Input.dispatchMouseEvent
+    native fn dom_click(self, selector: String) -> Result<()>
+
+    /// Insert text into the currently focused element.
+    // Runtime: Input.insertText
+    native fn dom_type(self, text: String) -> Result<()>
+
+    /// Page title read from the DOM tree (layers deep enough to reach
+    /// head→title), never Runtime.evaluate.
+    // Runtime: DOM.getDocument
+    native fn dom_get_title(self) -> Result<String>
+
     /// Full HTML of the current document, serialized from the live DOM
     /// (post-JS), not the bytes the server sent.
     // Runtime: document.documentElement.outerHTML via CDP
