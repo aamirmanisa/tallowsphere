@@ -399,6 +399,7 @@ jobs:
             --test directorate_desks
             --test egress_census
             --test chained_native_array_len
+            --test io_stdin_lines
             --test egress_scope_gate
             --test process_contract
             --test request_plan_cli

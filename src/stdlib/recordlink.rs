@@ -66,6 +66,21 @@ pub fn name_key(s: &str) -> String {
     toks.join(" ")
 }
 
+/// ASCII-only canonical name: lowercase, and every character that is not an
+/// ASCII letter or digit — accented letters included — is a word separator,
+/// with whitespace collapsed. Same shape as [`normalize_name`], but the result
+/// is pure ASCII, so a pipeline whose keys must match an ASCII-only index
+/// (SQL collation, external ledger, C-string consumer) gets one without
+/// filtering characters itself.
+pub fn normalize_name_ascii(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let spaced: String = lower
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 // ── Similarity ─────────────────────────────────────────────────────────
 
 /// Jaro similarity in [0,1]. 1.0 for identical strings, 0.0 when no
@@ -241,6 +256,38 @@ fn name_similarity_impl(a: &str, b: &str, strict: bool) -> f64 {
         return 1.0;
     }
     jw_no_space(&na, &nb).max(token_set_impl(&na, &nb, strict))
+}
+
+// ── Integer basis-point scores (0..=10000) ─────────────────────────────
+//
+// Exact integer scores for ledgers and reconciliation: a float score can land
+// a hair either side of a threshold through rounding, and two callers need the
+// same bit-exact comparison. 0 = no similarity, 10000 = identical.
+
+/// Convert a similarity in [0,1] to integer basis points, `0..=10000`,
+/// rounding half away from zero; NaN (never produced by these scorers) is 0.
+pub fn to_bp(x: f64) -> i128 {
+    if x.is_nan() {
+        return 0;
+    }
+    (x * 10000.0).round().clamp(0.0, 10000.0) as i128
+}
+
+/// [`jaro_winkler`] as integer basis points, `0..=10000`.
+pub fn jaro_winkler_bp(a: &str, b: &str) -> i128 {
+    to_bp(jaro_winkler(a, b))
+}
+
+/// [`token_set`] — or [`token_set_strict`] when `strict` — as integer basis
+/// points, `0..=10000`.
+pub fn token_set_bp(a: &str, b: &str, strict: bool) -> i128 {
+    to_bp(token_set_impl(a, b, strict))
+}
+
+/// [`name_similarity`] — or [`name_similarity_strict`] when `strict` — as
+/// integer basis points, `0..=10000`.
+pub fn name_similarity_bp(a: &str, b: &str, strict: bool) -> i128 {
+    to_bp(name_similarity_impl(a, b, strict))
 }
 
 // ── Address view (record-linkage strength only) ────────────────────────
@@ -507,10 +554,22 @@ fn score_pair_impl(
 pub fn dispatch(function: &str, args: Vec<Value>) -> Option<StdlibResult> {
     match function {
         "normalize_name" => Some(unary_str(args, "normalize_name", normalize_name)),
+        "normalize_name_ascii" => Some(unary_str(
+            args,
+            "normalize_name_ascii",
+            normalize_name_ascii,
+        )),
         "name_key" => Some(unary_str(args, "name_key", name_key)),
         "soundex" => Some(unary_str(args, "soundex", soundex)),
         "jaro" => Some(binary_str(args, "jaro", jaro)),
         "jaro_winkler" => Some(binary_str(args, "jaro_winkler", jaro_winkler)),
+        "jaro_winkler_bp" => Some(bp_binary(args, "jaro_winkler_bp", jaro_winkler_bp)),
+        "token_set_bp" => Some(bp_name_pair(args, "token_set_bp", token_set_bp)),
+        "name_similarity_bp" => Some(bp_name_pair(
+            args,
+            "name_similarity_bp",
+            name_similarity_bp,
+        )),
         "token_set" => Some(name_pair(args, "token_set", token_set, token_set_strict)),
         "jaccard" => Some(binary_str(args, "jaccard", jaccard)),
         "name_similarity" => Some(name_pair(
@@ -531,6 +590,7 @@ pub fn is_known_function(function: &str) -> bool {
     matches!(
         function,
         "normalize_name"
+            | "normalize_name_ascii"
             | "name_key"
             | "soundex"
             | "jaro"
@@ -595,6 +655,21 @@ fn name_pair(
         default
     };
     binary_str(args, fname, scorer)
+}
+
+/// Two strings → an integer basis-point score (`Value::Int`, 0..=10000).
+fn bp_binary(args: Vec<Value>, fname: &str, f: fn(&str, &str) -> i128) -> StdlibResult {
+    let a = str_arg(&args, 0, fname)?;
+    let b = str_arg(&args, 1, fname)?;
+    Ok(Value::Int(f(a, b)))
+}
+
+/// Two names plus the optional `strict` flag → an integer basis-point score.
+fn bp_name_pair(args: Vec<Value>, fname: &str, f: fn(&str, &str, bool) -> i128) -> StdlibResult {
+    let strict = strict_arg(&args, 2, fname)?;
+    let a = str_arg(&args, 0, fname)?;
+    let b = str_arg(&args, 1, fname)?;
+    Ok(Value::Int(f(a, b, strict)))
 }
 
 fn exact_dispatch(args: Vec<Value>) -> StdlibResult {
@@ -1011,5 +1086,85 @@ mod tests {
         let mut interp = crate::interp::Interpreter::new();
         interp.run(&program).expect("interp run failed");
         assert_eq!(interp.output, ["match", "match", "probable", "probable"]);
+    }
+
+    #[test]
+    fn ascii_normalization_is_ascii_only() {
+        // normalize_name stays Unicode-aware (that is what issue #100 called out):
+        // it is not safe to treat as an ASCII key.
+        assert_eq!(normalize_name("José Müller"), "josé müller");
+        assert!(!normalize_name("José Müller").is_ascii());
+        // normalize_name_ascii keeps ASCII letters and digits only: every
+        // non-ASCII alphanumeric is a separator, like punctuation.
+        assert_eq!(normalize_name_ascii("José Müller"), "jos m ller");
+        assert!(normalize_name_ascii("José Müller").is_ascii());
+        assert_eq!(normalize_name_ascii("ACME CORP."), "acme corp");
+        assert_eq!(normalize_name_ascii("  O'Reilly  & Sons  "), "o reilly sons");
+        assert_eq!(normalize_name_ascii(""), "");
+        assert_eq!(normalize_name_ascii("123 Main St"), "123 main st");
+    }
+
+    #[test]
+    fn basis_point_scores() {
+        // 0..=10000: 10000 identical, 0 no similarity.
+        assert_eq!(name_similarity_bp("Acme Corp", "Acme Corp", false), 10000);
+        assert_eq!(name_similarity_bp("Acme Corp", "Acme Corp", true), 10000);
+        assert_eq!(jaro_winkler_bp("Acme Corp", "Acme Corp"), 10000);
+        assert_eq!(jaro_winkler_bp("abc", "xyz"), 0);
+        // martha/marhta jw = 0.9611111…, dwayne/duane = 0.84.
+        assert_eq!(jaro_winkler_bp("martha", "marhta"), 9611);
+        assert_eq!(jaro_winkler_bp("dwayne", "duane"), 8400);
+        // Each bp score is exactly round(10000 * the float score).
+        for (a, b) in [
+            ("martha", "marhta"),
+            ("dixon", "dickson"),
+            ("Bank", "Bank of America"),
+            ("Acme Corporation Inc", "Corporation Acme"),
+        ] {
+            assert_eq!(name_similarity_bp(a, b, false), to_bp(name_similarity(a, b)));
+            assert_eq!(
+                name_similarity_bp(a, b, true),
+                to_bp(name_similarity_strict(a, b))
+            );
+            assert_eq!(token_set_bp(a, b, false), to_bp(token_set(a, b)));
+            assert_eq!(token_set_bp(a, b, true), to_bp(token_set_strict(a, b)));
+        }
+        // strict can only lower: "Bank" is contained in "Bank of America".
+        assert_eq!(name_similarity_bp("Bank", "Bank of America", false), 10000);
+        assert!(name_similarity_bp("Bank", "Bank of America", true) < 10000);
+        assert!(
+            token_set_bp("Bank", "Bank of America", true)
+                < token_set_bp("Bank", "Bank of America", false)
+        );
+        assert_eq!(to_bp(f64::NAN), 0);
+        assert_eq!(to_bp(1.5), 10000);
+        assert_eq!(to_bp(-1.0), 0);
+    }
+
+    #[test]
+    fn basis_point_end_to_end() {
+        // Interp routing + Int typing for the new surface (issue #100).
+        let src = r#"
+        fn main() {
+            print(recordlink.normalize_name_ascii("José Müller"))
+            print(recordlink.name_similarity_bp("Acme Corp", "Acme Corp"))
+            print(recordlink.name_similarity_bp("Bank", "Bank of America"))
+            print(recordlink.name_similarity_bp("Bank", "Bank of America", strict: true))
+            print(recordlink.jaro_winkler_bp("martha", "marhta"))
+            print(recordlink.token_set_bp("Acme Corporation", "Corporation Acme"))
+        }
+        "#;
+        let (tokens, lex_errs) = crate::lexer::tokenize(src);
+        assert!(lex_errs.is_empty(), "lex errors: {lex_errs:?}");
+        let program = crate::parser::Parser::parse(tokens).expect("parse error");
+        let mut interp = crate::interp::Interpreter::new();
+        interp.run(&program).expect("interp run failed");
+        assert_eq!(interp.output[0], "jos m ller");
+        assert_eq!(interp.output[1], "10000");
+        assert_eq!(interp.output[2], "10000");
+        let strict_bp: i128 = interp.output[3].parse().unwrap();
+        assert!(strict_bp < 10000);
+        assert_eq!(interp.output[4], "9611");
+        assert_eq!(interp.output[5], "10000");
     }
 }
