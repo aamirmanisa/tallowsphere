@@ -347,10 +347,13 @@ impl AntiBotOrchestrator {
     /// the same steps `Browser.new_page` performs for first-party pages:
     ///   1. register Tallow browser-plugin init scripts
     ///      (`Page.addScriptToEvaluateOnNewDocument`, persisted across goto)
-    ///   2. `page.apply_stealth(&profile)` — V1/V2 JS evasions +
+    ///   2. `page.apply_stealth(&profile)` — V1/V2/V3 JS evasions +
     ///      `Network.setUserAgentOverride` + `userAgentMetadata` so the
     ///      `Sec-CH-UA` client-hint headers match the spoofed JS values
-    ///   3. V3 extras (`apply_stealth_evasions`: plugins/webdriver/chrome.*)
+    ///
+    /// No separate `apply_stealth_evasions()` call is made: it injected a
+    /// static Intel/8-core/en-US script that overwrote the profile's coherent
+    /// values after `apply_stealth` had set them.
     ///
     /// Best-effort and non-fatal (a page without stealth is still navigable;
     /// failures are logged to stderr rather than failing the navigation).
@@ -380,11 +383,7 @@ impl AntiBotOrchestrator {
         }
         if let Err(e) = page.apply_stealth(profile).await {
             eprintln!("[tallow] warn: relaunch stealth bootstrap failed (non-fatal): {e}");
-            return;
         }
-        // V3 evasions (webdriver/plugins/chrome.* overrides) are applied on
-        // top of the profile's V1/V2 scripts. Non-fatal like the rest.
-        let _ = page.apply_stealth_evasions().await;
     }
 
     /// Register known retailer configurations.
