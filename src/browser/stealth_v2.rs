@@ -397,21 +397,29 @@ pub fn timezone_consistency_script(profile: &StealthProfile) -> String {
     Intl.DateTimeFormat.prototype = origDTF.prototype;
     Intl.DateTimeFormat.supportedLocalesOf = origDTF.supportedLocalesOf;
 
-    // Also patch Date.prototype.getTimezoneOffset for consistency
-    // This is the offset in minutes from UTC
-    const tzOffsets = {{
-        'America/New_York': 300,    // UTC-5 (EST) / 240 (EDT)
-        'America/Chicago': 360,      // UTC-6 (CST)
-        'America/Los_Angeles': 480,  // UTC-8 (PST)
-        'UTC': 0,
-        'Europe/London': 0,
-        'Europe/Berlin': -60,
-        'Asia/Tokyo': -540,
+    // DST-aware getTimezoneOffset. The offset is DERIVED from the IANA zone
+    // (Intl carries the full tzdata rules for every date) instead of a
+    // hardcoded winter-only table, so summer dates report 240 for
+    // America/New_York and 300 in winter — a mismatch between the Intl zone
+    // and the Date offset is an instant DataDome/Cloudflare flag.
+    // getTimezoneOffset() = minutes behind UTC: (instant - local-wall-as-UTC).
+    const tzParts = new origDTF('en-US', {{
+        timeZone: '{tz}', hourCycle: 'h23',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit'
+    }});
+    const tzOffsetFor = function(d) {{
+        const p = {{}};
+        for (const part of tzParts.formatToParts(d)) {{
+            if (part.type !== 'literal') p[part.type] = parseInt(part.value, 10);
+        }}
+        const wall = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+        return Math.round((d.getTime() - wall) / 60000);
     }};
-    const expectedOffset = tzOffsets['{tz}'];
-    if (expectedOffset !== undefined) {{
-        Date.prototype.getTimezoneOffset = function() {{ return expectedOffset; }};
-    }}
+    Date.prototype.getTimezoneOffset = function() {{
+        const d = isNaN(this.getTime()) ? new Date() : this;
+        return tzOffsetFor(d);
+    }};
 }})();
 "#
     )
@@ -523,6 +531,56 @@ pub fn audio_context_evasion_script(profile: &StealthProfile) -> String {
             array[i] = Math.max(0, Math.min(255, array[i] + jitter));
         }}
     }};
+
+    // --- 14d. AudioBuffer.getChannelData (pre-rendered / decoded buffers) ---
+    // decodeAudioData() and buffers handed back by worklets never pass through
+    // startRendering; perturb each buffer in place ONCE, keyed on
+    // (seed, channel, index) so repeated reads return identical samples.
+    const origGetChannelData = AudioBuffer.prototype.getChannelData;
+    AudioBuffer.prototype.getChannelData = function(channel) {{
+        const data = origGetChannelData.call(this, channel);
+        if (!data.__tallowNoised) {{
+            for (let i = 0; i < data.length; i++) {{
+                data[i] += __tallowNoiseFor(__tallowAudioSeed, 4 + channel, i);
+            }}
+            Object.defineProperty(data, '__tallowNoised', {{ value: true }});
+        }}
+        return data;
+    }};
+
+    // --- 14e. AudioWorkletNode message payloads ---
+    // A worklet can compute a fingerprint in the audio thread and post the
+    // Float32Array samples back over its port (never touching startRendering).
+    // Attach a capture listener at node construction — it runs before any
+    // user onmessage handler — and perturb Float32Array payloads in place.
+    if (typeof AudioWorkletNode !== 'undefined') {{
+        const __TallowAWN = AudioWorkletNode;
+        const __tallowWalk = function(v, depth, seen) {{
+            if (!v || typeof v !== 'object' || depth > 4 || seen.has(v)) return;
+            seen.add(v);
+            if (v instanceof Float32Array) {{
+                if (!v.__tallowNoised) {{
+                    for (let i = 0; i < v.length; i++) v[i] += __tallowNoiseFor(__tallowAudioSeed, 6, i);
+                    Object.defineProperty(v, '__tallowNoised', {{ value: true }});
+                }}
+                return;
+            }}
+            if (Array.isArray(v)) {{ for (let i = 0; i < v.length; i++) __tallowWalk(v[i], depth + 1, seen); return; }}
+            for (const k in v) {{ try {{ __tallowWalk(v[k], depth + 1, seen); }} catch (e) {{}} }}
+        }};
+        const TallowAudioWorkletNode = function(...args) {{
+            const node = new __TallowAWN(...args);
+            try {{
+                node.port.addEventListener('message', function(ev) {{
+                    try {{ __tallowWalk(ev.data, 0, new Set()); }} catch (e) {{}}
+                }}, true);
+            }} catch (e) {{}}
+            return node;
+        }};
+        TallowAudioWorkletNode.prototype = __TallowAWN.prototype;
+        Object.setPrototypeOf(TallowAudioWorkletNode, __TallowAWN);
+        window.AudioWorkletNode = TallowAudioWorkletNode;
+    }}
 }})();
 "#
     )
@@ -964,6 +1022,51 @@ mod tests {
         let script = timezone_consistency_script(&p);
         assert!(script.contains("America/New_York"));
         assert!(script.contains("getTimezoneOffset"));
+        // Offset must be derived from the IANA zone (DST-aware), not a
+        // hardcoded winter-only table.
+        assert!(script.contains("formatToParts"));
+        assert!(script.contains("Date.UTC"), "offset math must use Date.UTC");
+        assert!(
+            !script.contains("'America/New_York': 300"),
+            "must not ship a hardcoded offset table"
+        );
+    }
+
+    #[test]
+    fn audio_context_evasion_covers_buffers_and_worklets() {
+        let p = StealthProfile::chrome_windows();
+        let script = audio_context_evasion_script(&p);
+        assert!(script.contains("AudioBuffer.prototype.getChannelData"));
+        assert!(script.contains("AudioWorkletNode"));
+        assert!(script.contains("__tallowNoised"));
+        assert!(script.contains("addEventListener('message'"));
+    }
+
+    #[test]
+    fn generated_v2_script_parses_as_javascript() {
+        // Guards against malformed template escaping in the generated JS.
+        // Skips silently when node is not installed.
+        let Ok(v) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !v.status.success() {
+            return;
+        }
+        let p = StealthProfile::chrome_windows();
+        let script = stealth_v2_script(&p, None);
+        let path = std::env::temp_dir().join(format!("tallow_stealth_v2_{}.js", std::process::id()));
+        std::fs::write(&path, &script).unwrap();
+        let out = std::process::Command::new("node")
+            .arg("--check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            out.status.success(),
+            "stealth_v2 script fails JS parse: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
