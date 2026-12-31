@@ -105,19 +105,61 @@ fn result_to_value(r: &EscalationResult) -> Value {
     }
 }
 
+/// Challenge-page markers (lowercase) that identify an anti-bot interstitial
+/// served with an HTTP 200 — the "fake 200" block.
+///
+/// Each token is specific to a challenge/block page. Generic words like
+/// `cloudflare` (appears on every page that loads cdnjs), `challenge-platform`
+/// alone or `blocked` (ordinary prose) are deliberately NOT here: they made
+/// the old check flag normal pages, so the ladder burned its budget
+/// escalating — or refused a good response — on legitimate content. Vendor
+/// sensor scripts that load on healthy pages (`js.datadome.co/tags.js`,
+/// `x-kpsdk`, `_abck`) are excluded for the same reason; the challenge
+/// iframe/endpoint tokens are used instead.
+const CHALLENGE_MARKERS: &[&str] = &[
+    // Cloudflare managed challenge / JS challenge interstitial
+    "cf_chl_opt",
+    "_cf_chl_",
+    "cf-challenge",
+    "/cdn-cgi/challenge-platform/",
+    "just a moment...",
+    "checking your browser before accessing",
+    "enable javascript and cookies to continue",
+    // Akamai Bot Manager verification page
+    "/_sec/cp_challenge/",
+    "bm-verify",
+    // PerimeterX / HUMAN block + captcha iframe
+    "/px/block",
+    "px-captcha",
+    "captcha.px-cdn.net",
+    // DataDome challenge iframe
+    "captcha-delivery.com",
+    // AWS WAF challenge page globals
+    "gokuprops",
+    // Imperva incident / block page
+    "incapsula incident",
+    "request unsuccessful. incapsula",
+    // Generic human-verification interstitials
+    "verify you are human",
+    "are you a robot",
+    "checking your browser",
+    "human verification",
+    "please enable cookies",
+];
+
+/// True when a response is an anti-bot block or challenge page.
+///
+/// Covers both HTTP-level blocks (403/429/503) and challenge pages served
+/// with a 200 whose body carries one of [`CHALLENGE_MARKERS`].
 fn is_blocked(body: &str, status: u16) -> bool {
     if status == 403 || status == 429 || status == 503 {
         return true;
     }
+    if body.trim().is_empty() {
+        return true;
+    }
     let lower = body.to_lowercase();
-    lower.contains("captcha") || lower.contains("cloudflare")
-        || lower.contains("attention required") || lower.contains("verify you are human")
-        || lower.contains("access denied") || lower.contains("blocked")
-        || lower.contains("security check") || lower.len() < 100
-}
-
-fn is_empty_or_error(body: &str, status: u16) -> bool {
-    status >= 400 || body.trim().is_empty() || body.len() < 50
+    CHALLENGE_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 // ── Dispatch ──
@@ -451,4 +493,66 @@ fn field_str(fields: &[(String, Value)], name: &str) -> String {
 
 fn expect_str<'a>(val: &'a Value, name: &str) -> Result<&'a String, String> {
     match val { Value::String(s) => Ok(s), _ => Err(format!("Expected String for {name}, got {}", type_name(val))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_error_statuses_are_blocked() {
+        for status in [403, 429, 503] {
+            assert!(is_blocked("<html>ok</html>", status), "{status} must block");
+        }
+    }
+
+    #[test]
+    fn fake_200_challenge_pages_are_blocked() {
+        let cf = "<!DOCTYPE html><html><head><title>Just a moment...</title></head>\
+                  <body><script>window._cf_chl_opt = {cType: 'managed'};</script>\
+                  <div id=\"challenge-stage\"></div></body></html>";
+        assert!(is_blocked(cf, 200), "Cloudflare 200 challenge must block");
+
+        let cf_js = "<html><body><noscript>Enable JavaScript and cookies to continue</noscript></body></html>";
+        assert!(is_blocked(cf_js, 200));
+
+        let aws = "<html><body><script>window.gokuProps = {\"key\":\"x\"};</script></body></html>";
+        assert!(is_blocked(aws, 200), "AWS WAF 200 challenge must block");
+
+        let dd = "<html><body><iframe src=\"https://geo.captcha-delivery.com/captcha/?x=1\"></iframe></body></html>";
+        assert!(is_blocked(dd, 200), "DataDome 200 challenge must block");
+
+        let px = "<html><body><div id=\"px-captcha\"></div></body></html>";
+        assert!(is_blocked(px, 200), "PerimeterX 200 block must block");
+
+        let lower = cf.to_lowercase();
+        assert!(is_blocked(&lower, 200), "marker match is case-insensitive");
+    }
+
+    #[test]
+    fn ordinary_pages_are_not_blocked() {
+        // A healthy page that merely loads cdnjs and mentions "blocked"/"captcha"
+        // in prose used to be flagged by the old bare-word heuristics.
+        let healthy = "<!DOCTYPE html><html><head><title>Docs</title>\
+            <script src=\"https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js\"></script>\
+            </head><body><h1>Cloudflare caching guide</h1>\
+            <p>Your IP may be blocked if you spam; solve the captcha only when asked.</p>\
+            <p>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor.</p>\
+            </body></html>";
+        assert!(!is_blocked(healthy, 200), "normal page must pass");
+
+        // A short JSON API response is a legitimate 200 body, not a challenge.
+        assert!(!is_blocked("{\"ok\":true}", 200));
+        // DataDome-protected sites load the sensor tag on healthy pages.
+        assert!(!is_blocked(
+            "<html><body><script src=\"https://js.datadome.co/tags.js\"></script></body></html>",
+            200
+        ));
+    }
+
+    #[test]
+    fn empty_body_is_blocked_but_whitespace_page_is_not_short_circuited() {
+        assert!(is_blocked("", 200));
+        assert!(is_blocked("   \n\t ", 200));
+    }
 }

@@ -595,6 +595,40 @@ impl VendorDetector {
                 ));
             }
         }
+
+        // ── Mitigation headers (challenge / captcha responses) ──────────
+        // Challenge interstitials are frequently served with HTTP 200 plus a
+        // mitigation header naming the action. The header is stronger
+        // evidence than any body string, so it is read here (header-first)
+        // and not left to body scraping:
+        //   cf-mitigated: challenge        → Cloudflare challenge page
+        //   x-amzn-waf-action: challenge   → AWS WAF managed challenge
+        //                                    (also `captcha` / `block`)
+        if let Some(v) = header_get(headers, "cf-mitigated") {
+            if v.to_lowercase().contains("challenge") {
+                signals.push((
+                    AntiBotVendor::Cloudflare,
+                    DetectionSignal {
+                        signal_type: SignalType::ResponseHeader,
+                        value: format!("cf-mitigated: {v}"),
+                        weight: 0.95,
+                    },
+                ));
+            }
+        }
+        if let Some(v) = header_get(headers, "x-amzn-waf-action") {
+            let vl = v.to_lowercase();
+            if vl.contains("challenge") || vl.contains("captcha") || vl.contains("block") {
+                signals.push((
+                    AntiBotVendor::AwsWaf,
+                    DetectionSignal {
+                        signal_type: SignalType::ResponseHeader,
+                        value: format!("x-amzn-waf-action: {v}"),
+                        weight: 0.95,
+                    },
+                ));
+            }
+        }
     }
 
     // ── Cookie-based detection ──────────────────────────────────────────
@@ -948,15 +982,20 @@ impl VendorDetector {
         }
 
         // ── AWS WAF challenge page ──────────────────────────────────────
-        if (status == 403 || status == 405)
-            && (body_lower.contains("aws-waf") || body_lower.contains("awswaf"))
+        // A WAF challenge is served with `window.gokuProps` + the awswaf
+        // challenge JS (typically HTTP 202, sometimes 200); a hard block reads
+        // 403/405 with the awswaf block page. Do not pin the status for
+        // gokuProps: the 202/200 challenge interstitial is the common case.
+        if body_lower.contains("gokuprops")
+            || ((status == 403 || status == 405)
+                && (body_lower.contains("aws-waf") || body_lower.contains("awswaf")))
         {
             signals.push((
                 AntiBotVendor::AwsWaf,
                 DetectionSignal {
                     signal_type: SignalType::ChallengeType,
                     value: "AWS WAF challenge page".into(),
-                    weight: 0.85,
+                    weight: 0.9,
                 },
             ));
         }
@@ -1183,6 +1222,41 @@ mod tests {
         // Real WAF evidence: the managed-challenge token cookie.
         let h = headers(&[("cookie-names", "aws-waf-token")]);
         let results = detector.detect_from_headers(&h);
+        assert!(!results.is_empty());
+        assert_eq!(results[0].vendor, AntiBotVendor::AwsWaf);
+    }
+
+    #[test]
+    fn cf_mitigated_header_marks_challenge() {
+        let detector = VendorDetector::new();
+        // Cloudflare answers a managed challenge with HTTP 200 plus
+        // `cf-mitigated: challenge`; the body alone may look ordinary, so the
+        // header must be enough on the header-only fast path.
+        let h = headers(&[("cf-mitigated", "challenge")]);
+        let results = detector.detect_from_headers(&h);
+        assert!(!results.is_empty());
+        assert_eq!(results[0].vendor, AntiBotVendor::Cloudflare);
+        assert!(results[0].confidence > 0.9);
+    }
+
+    #[test]
+    fn x_amzn_waf_action_marks_aws_waf_challenge() {
+        let detector = VendorDetector::new();
+        let h = headers(&[("x-amzn-waf-action", "challenge")]);
+        let results = detector.detect_from_headers(&h);
+        assert!(!results.is_empty());
+        assert_eq!(results[0].vendor, AntiBotVendor::AwsWaf);
+        assert!(results[0].confidence > 0.9);
+    }
+
+    #[test]
+    fn aws_waf_202_challenge_with_gokuprops() {
+        let detector = VendorDetector::new();
+        let h = headers(&[]);
+        // The WAF challenge interstitial is a 202 (not 403) whose script
+        // defines `window.gokuProps`; it must still be attributed to AWS WAF.
+        let body = r#"<html><body><script>window.gokuProps = {"key":"abc"};</script></body></html>"#;
+        let results = detector.detect_from_response(202, &h, body);
         assert!(!results.is_empty());
         assert_eq!(results[0].vendor, AntiBotVendor::AwsWaf);
     }
