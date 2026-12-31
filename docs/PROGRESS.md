@@ -32,6 +32,14 @@ On the proposed branch at 3ac39b5, [package CI](https://github.com/aamirmanisa/t
 
 The Rust runner from 42a86ed was built as an isolated test target on Rust 1.98.1. It and the Python runner from Tallow-Language 4f0eed7 each ran the same 44 cases across 88 executions on published engine 1.8.0 (e8f0cca5e4). Both skipped ZK and FHE cases 25 and 26. Both normal runs and explicit refreshes passed. All 46 JSON objects matched each other and the original values after refresh on disposable copies, including the two unchanged skips.
 
+## Corpus sync · 2026-12-31
+
+The engine copy and the canonical corpus had drifted: 62 cases here, 46 in Tallow-Language (17 here-only cases, and `50-ffi-no-manifest` upstream colliding with `50-reject-arg-type`). [Tallow-Language #18](https://github.com/aamirmanisa/Tallow-Language/pull/18) copied the 17 upstream and moved the ffi case to the free number 79 ([8a4b0df](https://github.com/aamirmanisa/Tallow-Language/commit/8a4b0dffa518e86bb6f4b092ad66ecf272cdd896)); [#118](https://github.com/aamirmanisa/tallowsphere/pull/118) vendored the 79 pair here. Both `conformance/cases` trees are byte-identical: 63 cases, 126 files, tree sha256 `bbf47e51…`.
+
+Against the debug engine at tallowsphere main (ac27179 + the dom fix), the canonical runner (Tallow-Language 8a4b0df) ran 122 executions: 0 failures, 61 run, 2 skipped (`TALLOW_SCOPE_REGISTER` set, so case 54 ran). The engine runner (`cargo test --test conformance_runner`, `TALLOW_BIN` pointing at the same binary) passed: 7 passed, 1 ignored (the refresh-only test), 0 failed. `counts` 0 stale; `drift --engine` clean.
+
+Also fixed separately in [#117](https://github.com/aamirmanisa/tallowsphere/pull/117): `dom_get_title` asked `DOM.getDocument` at depth 1 and always returned `""`; depth 3 is the measured minimum that reaches head → title.
+
 ## Next verification
 
 Resolve the Phase 00 combined workspace run on a runner with sufficient resources. Review the trust-store change separately. Then close out TS-02 against the recorded fixtures and failure cases.

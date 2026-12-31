@@ -4,7 +4,7 @@
 
 ## Open
 
-- TS-02 · P0 · Preserve metadata during Rust refresh and compare against Python fixtures.
+- TS-02 · P0 · Preserve metadata during Rust refresh and compare against the canonical runner's fixtures. The corpora are now byte-identical (63 cases, digest `bbf47e51…`, Tallow-Language #18 + #118) and both runners pass on them. The Python runner named in the original wording is gone; the canonical runner is `conformance/run.rs` in Tallow-Language. Closure stays tied to the Phase 00 combined workspace run.
 
 ## Resolved
 
