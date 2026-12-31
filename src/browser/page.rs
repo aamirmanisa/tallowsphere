@@ -3297,12 +3297,18 @@ impl Page {
     }
 
     /// Get page title via DOM.getDocument (no Runtime.evaluate).
+    ///
+    /// Depth 3, not 1: the walk below needs document → html → head → title →
+    /// text node. Measured on https://example.com (Chromium 151,
+    /// chrome-headless-shell): depth 1 (592 B) and depth 2 (894 B) return no
+    /// <title> node so this returned "" while `title()` said "Example Domain";
+    /// depth 3 (6,233 B) carries the text node, depth 4 costs more for nothing.
     pub async fn dom_get_title(&self) -> Result<String, BrowserError> {
         let result = self
             .client
             .send_command_with_session(
                 "DOM.getDocument",
-                Some(serde_json::json!({"depth": 1})),
+                Some(serde_json::json!({"depth": 3})),
                 &self.session_id,
             )
             .await?;
