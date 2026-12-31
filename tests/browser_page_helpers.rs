@@ -217,6 +217,25 @@ fn evaluate_preserves_javascript_types() {
     assert!(!out.contains("\"\"string\"\""), "double-quoted string: {out}");
 }
 
+/// `dom_get_title` reads the title through DOM.getDocument, never
+/// Runtime.evaluate (`p.title()`). It returned "" as long as the tree ask
+/// was depth 1, which stops at document → html and never reaches
+/// head → title → text; depth 3 carries the text node.
+#[test]
+fn dom_get_title_reads_the_document_title_via_dom_domain() {
+    if !chrome_available() {
+        eprintln!("skipping: no Chrome on this machine");
+        return;
+    }
+    let url = serve_fixture();
+    let program = live_program(
+        &url,
+        "let t = p.dom_get_title() match { Ok(t) -> t, Err(e) -> { bail \"dom_get_title failed: {e}\" } }\n    print(t)",
+    );
+    let out = run_program(&program, "dom_title");
+    assert!(out.contains("Fixture"), "dom_get_title: {out}");
+}
+
 /// The module-level `browser.page_*` helpers act on the current page in both
 /// engines: the interpreter through its thread-local registry, compiled code
 /// through `tallow_current_page()`. Same program, both engines, same bytes out.
