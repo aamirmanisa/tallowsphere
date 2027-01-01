@@ -292,11 +292,21 @@ fn bench_blake3_1mb() {
     r.report();
     let throughput_mbps = 1.0 / (r.total_secs / r.iterations as f64);
     println!("    throughput: {:.0} MB/s", throughput_mbps);
-    // BLAKE3 should exceed 500 MB/s even without SIMD on CI
+    // Regression guard, not a headline number. This test runs in the debug
+    // profile, where blake3's SIMD paths are largely unoptimized, so absolute
+    // throughput is host-dependent: measured 1264 MB/s on x86_64 debug, but
+    // 55-58 MB/s on aarch64 debug (8-core Hetzner, issue #123). Gate per-arch
+    // with enough headroom for either host without removing the signal.
+    #[cfg(target_arch = "aarch64")]
+    const MIN_THROUGHPUT_MBPS: f64 = 30.0;
+    #[cfg(not(target_arch = "aarch64"))]
+    const MIN_THROUGHPUT_MBPS: f64 = 100.0;
     assert!(
-        throughput_mbps > 100.0,
-        "BLAKE3 too slow: {:.0} MB/s",
-        throughput_mbps
+        throughput_mbps > MIN_THROUGHPUT_MBPS,
+        "BLAKE3 too slow: {:.0} MB/s (minimum {:.0} MB/s on {})",
+        throughput_mbps,
+        MIN_THROUGHPUT_MBPS,
+        std::env::consts::ARCH
     );
 }
 
