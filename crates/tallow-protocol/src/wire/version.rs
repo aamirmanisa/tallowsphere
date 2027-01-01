@@ -51,6 +51,10 @@ pub const MIN_PROTOCOL_VERSION: u32 = 4;
 ///
 /// Selects the highest version both sides support, clamped to what this
 /// build implements, or returns an error if no compatible version exists.
+///
+/// Both arguments are maxima, so this is only correct when each side supports
+/// every version from the floor up to its maximum, as this build does. For a
+/// peer that sent a list, use [`process_version_request`].
 pub fn negotiate_version(local: u32, remote: u32) -> Result<u32> {
     // Never claim to speak a version this build does not implement.
     let local = local.min(PROTOCOL_VERSION);
@@ -62,10 +66,28 @@ pub fn negotiate_version(local: u32, remote: u32) -> Result<u32> {
     Ok(local.min(remote))
 }
 
+/// Every version a build with maximum `max` supports, ascending.
+fn supported_versions(max: u32) -> Vec<u32> {
+    (MIN_PROTOCOL_VERSION..=max).collect()
+}
+
+/// Highest offered version that a build with maximum `local_max` supports.
+fn select_version(offered: &[u32], local_max: u32) -> Option<u32> {
+    offered
+        .iter()
+        .copied()
+        .filter(|v| (MIN_PROTOCOL_VERSION..=local_max).contains(v))
+        .max()
+}
+
 /// Create a version request message for the current protocol
+///
+/// The list names every supported version, not the two ends of the range: a
+/// responder reads it as discrete offers, so a version left out is a version
+/// it cannot select.
 pub fn version_request() -> Message {
     Message::VersionRequest {
-        supported_versions: vec![MIN_PROTOCOL_VERSION, PROTOCOL_VERSION],
+        supported_versions: supported_versions(PROTOCOL_VERSION),
     }
 }
 
@@ -74,15 +96,7 @@ pub fn version_request() -> Message {
 /// Returns `Ok(VersionResponse)` with the selected version,
 /// or `Ok(VersionReject)` if no compatible version exists.
 pub fn process_version_request(their_versions: &[u32]) -> Result<Message> {
-    // Find the highest version we both support
-    let mut best = None;
-    for &v in their_versions {
-        if (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&v) {
-            best = Some(best.map_or(v, |b: u32| b.max(v)));
-        }
-    }
-
-    match best {
+    match select_version(their_versions, PROTOCOL_VERSION) {
         Some(version) => Ok(Message::VersionResponse {
             selected_version: version,
         }),
@@ -92,6 +106,41 @@ pub fn process_version_request(their_versions: &[u32]) -> Result<Message> {
                 MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, their_versions
             ),
         }),
+    }
+}
+
+/// Process the peer's answer to a version request
+///
+/// `offered` is the list this side sent. Returns the selected version, or an
+/// error if the peer rejected the offer, answered with another message, or
+/// selected a version that was not offered or that this build does not
+/// implement. The initiator must stop on an error: there is no fallback.
+///
+/// Neither message is authenticated. Declare the result with
+/// `SenderHandshake::init_with_version`, whose transcript binds the declared
+/// version from v7 on.
+pub fn process_version_response(offered: &[u32], response: &Message) -> Result<u32> {
+    match response {
+        Message::VersionResponse { selected_version } => {
+            let selected = *selected_version;
+            if offered.contains(&selected)
+                && select_version(&[selected], PROTOCOL_VERSION).is_some()
+            {
+                Ok(selected)
+            } else {
+                Err(ProtocolError::VersionMismatch {
+                    local: PROTOCOL_VERSION,
+                    remote: selected,
+                })
+            }
+        }
+        // The reason is the peer's own text, so it is not repeated here.
+        Message::VersionReject { .. } => Err(ProtocolError::HandshakeFailed(
+            "peer rejected every offered protocol version".to_string(),
+        )),
+        _ => Err(ProtocolError::InvalidMessage(
+            "expected a version response".to_string(),
+        )),
     }
 }
 
@@ -155,14 +204,10 @@ mod tests {
         let msg = version_request();
         match msg {
             Message::VersionRequest { supported_versions } => {
-                assert!(supported_versions.contains(&PROTOCOL_VERSION));
-                assert!(supported_versions.contains(&MIN_PROTOCOL_VERSION));
-                // The dead v1 must no longer be advertised.
-                assert!(!supported_versions.contains(&1));
-                // And neither may v2/v3 — advertising them was exactly the
+                // Every supported version and nothing else. In particular not
+                // the dead v1, nor v2/v3 — advertising those was exactly the
                 // V2-U10 lie: we would negotiate and then refuse the handshake.
-                assert!(!supported_versions.contains(&2));
-                assert!(!supported_versions.contains(&3));
+                assert_eq!(supported_versions, vec![4, 5, 6, 7, 8, 9]);
             }
             _ => panic!("expected VersionRequest"),
         }
@@ -216,5 +261,89 @@ mod tests {
             Message::VersionReject { .. } => {}
             _ => panic!("expected VersionReject"),
         }
+    }
+
+    /// Every pair of peer maxima, each side as initiator, settles on the lower
+    /// maximum: the highest version both implement.
+    #[test]
+    fn test_every_pair_of_maxima_settles_on_the_highest_common_version() {
+        let mut cases = 0;
+        for initiator_max in MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION {
+            for responder_max in MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION {
+                let offered = supported_versions(initiator_max);
+                let selected_version = select_version(&offered, responder_max)
+                    .unwrap_or_else(|| panic!("v{initiator_max} -> v{responder_max} rejected"));
+                let agreed = process_version_response(
+                    &offered,
+                    &Message::VersionResponse { selected_version },
+                )
+                .unwrap();
+                assert_eq!(
+                    agreed,
+                    initiator_max.min(responder_max),
+                    "initiator v{initiator_max}, responder v{responder_max}"
+                );
+                assert_eq!(
+                    agreed,
+                    negotiate_version(initiator_max, responder_max).unwrap()
+                );
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 36);
+    }
+
+    #[test]
+    fn test_response_accepts_each_offered_version() {
+        let offered = supported_versions(PROTOCOL_VERSION);
+        for &selected_version in &offered {
+            let response = Message::VersionResponse { selected_version };
+            assert_eq!(
+                process_version_response(&offered, &response).unwrap(),
+                selected_version
+            );
+        }
+    }
+
+    #[test]
+    fn test_response_refuses_a_version_that_was_not_offered() {
+        // A subset, so that supported versions can be missing from the offer.
+        for selected_version in [0, 3, 5, 7, 9, 10, u32::MAX] {
+            let response = Message::VersionResponse { selected_version };
+            match process_version_response(&[4, 6, 8], &response) {
+                Err(ProtocolError::VersionMismatch { remote, .. }) => {
+                    assert_eq!(remote, selected_version);
+                }
+                other => panic!("v{selected_version}: expected VersionMismatch, got {other:?}"),
+            }
+        }
+        let response = Message::VersionResponse {
+            selected_version: PROTOCOL_VERSION,
+        };
+        assert!(process_version_response(&[], &response).is_err());
+    }
+
+    #[test]
+    fn test_response_refuses_an_unsupported_version_even_if_offered() {
+        for selected_version in [MIN_PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+            let response = Message::VersionResponse { selected_version };
+            assert!(process_version_response(&[selected_version], &response).is_err());
+        }
+    }
+
+    #[test]
+    fn test_response_refuses_reject_and_other_messages() {
+        let offered = supported_versions(PROTOCOL_VERSION);
+        let reject = Message::VersionReject {
+            reason: "peer text".to_string(),
+        };
+        match process_version_response(&offered, &reject) {
+            Err(ProtocolError::HandshakeFailed(msg)) => assert!(!msg.contains("peer text")),
+            other => panic!("expected HandshakeFailed, got {other:?}"),
+        }
+        assert!(matches!(
+            process_version_response(&offered, &version_request()),
+            Err(ProtocolError::InvalidMessage(_))
+        ));
     }
 }

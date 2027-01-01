@@ -2,7 +2,7 @@
 
 # tallow-reader
 
-**One HTTP call, one clean article, behind a token — with a warm browser pool and a per-launch Tor identity.**
+**One HTTP call, one clean article, behind a token — with a fresh browser and Tor identity per job.**
 
 ![api](https://img.shields.io/badge/api-HTTP%20%C2%B7%20bearer%20token-1f6feb?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-black?style=flat-square)
@@ -11,7 +11,7 @@
 
 ---
 
-Extracting an article from a modern site means executing JavaScript, waiting for the content to settle, and not being thrown out by the first bot check. Doing it per request means paying that cost every time. This daemon keeps a warm browser pool, hands out one identity per launch, and returns a structured result instead of a HTML blob.
+Extracting an article from a modern site means executing JavaScript, waiting for the content to settle, and not being thrown out by the first bot check. This daemon starts a browser for each job, up to a fixed number at once, gives each launch its own identity, and returns a structured result instead of a HTML blob.
 
 ## What it is
 
@@ -19,8 +19,9 @@ Extracting an article from a modern site means executing JavaScript, waiting for
 |---|---|
 | **HTTP API** | `POST /extract` with `{"url": …, "anon": bool}`; `GET /health`; `GET /pool`; `POST /shutdown` |
 | **Auth** | Bearer token. Generated on first run, written `0600`, never logged |
-| **Warm pool** | Direct pool and a Tor pool, each up to `pool_max_size` instances |
-| **Identity** | Every browser launch mints fresh `IsolateSOCKSAuth` credentials, so each slot gets its own Tor circuit rather than inheriting its predecessor's |
+| **Pools** | Direct pool and a Tor pool, each up to `--pool-size` browsers at once |
+| **Isolation** | A browser serves one job. It is then killed and its profile deleted, so no cookies, storage, service workers or headers reach the next job |
+| **Identity** | Every browser launch mints fresh `IsolateSOCKSAuth` credentials, so each job gets its own Tor circuit rather than inheriting its predecessor's |
 | **Extraction** | Readability-style article extraction, title, length, member/error flags |
 | **Cookies** | Harvested after navigation and returned, so a caller can replay a session server-side |
 | **CAPTCHA** | Optional provider backend (DataDome-class pages), off unless a key is configured |
@@ -44,8 +45,8 @@ $ ./target/debug/tallow-reader --pool-size 4
 On first run the daemon creates its token and writes the port file into its data directory:
 
 ```console
-$ TOKEN=$(cat ~/.local/share/tallow-reader/token)
-$ PORT=$(cat ~/.local/share/tallow-reader/port)
+$ TOKEN=$(cat ~/.local/share/tallow/reader/token)
+$ PORT=$(cat ~/.local/share/tallow/reader/port)
 
 $ curl -s http://127.0.0.1:$PORT/health
 $ curl -s -X POST http://127.0.0.1:$PORT/extract \
@@ -54,22 +55,34 @@ $ curl -s -X POST http://127.0.0.1:$PORT/extract \
     -d '{"url":"https://example.com/article","anon":true}' | jq '{title, length, exit_ip}'
 ```
 
-A response carries `url`, `title`, `content`, `length`, `source`, `member`, optional `exit_ip`, optional `error`, and any harvested `cookies`.
+A response carries `url`, `title`, `content`, `length`, `source`, `member`, optional `exit_ip`, optional `error`, and any harvested `cookies`. `code` is null unless the job was stopped:
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 200 | null | Extracted |
+| 403 | `scope:…` | The authorization register refused the URL, for example `scope:not-listed`. Nothing was requested, and the daemon and its other jobs carry on |
+| 422 | null | The page was tried and gave no usable article; `error` says why |
+| 504 | `extract:timeout` | The job exceeded `extract_timeout_secs` and was stopped |
+| 500 | `extract:ended` | The job ended without a result |
+
+A job that is stopped, fails or loses its client gives its pool slot back.
 
 ## Configuration
 
 | Flag / variable | Meaning | Default |
 |---|---|---|
 | `--pool-size N` | Browser instances per pool | 4 |
-| `pool_tor_instances` | Warm Tor instances | 1 |
-| `extract_timeout_secs` | Hard limit per extraction | 60 s |
+| `pool_tor_instances` | Reserved, not used: `--pool-size` applies to both pools | 1 |
+| `extract_timeout_secs` | Hard limit per extraction, counted from the request and including the wait for a pool slot. Not settable at run time | 60 s |
 | Tor SOCKS endpoint | Where the Tor pool points | `127.0.0.1:9050` |
 | `TALLOW_CAPTCHA_API_KEY` | CAPTCHA provider key (optional) | unset |
 | `TALLOW_2CAPTCHA_API_KEY` | Provider-specific alias | unset |
 | `TALLOW_CAPTCHA_BACKEND` | Which backend to use | unset |
 | `RUST_LOG` | Log filter | `tallow_reader=info` |
 
-The token is written with `O_EXCL` and mode `0600`. A failed write leaves no partial secret behind — the config path refuses rather than clobbering.
+The token is written with `O_EXCL` and mode `0600` and never replaces an existing file, so concurrent first starts end up with one token. A failed write leaves no partial secret behind. This needs a filesystem with hard links.
+
+On load the token file must be a regular file (no symlink) that holds 64 hex characters. Group or other access is tightened to `0600`. Anything else stops the start with a typed error; remove the file to have a new token generated.
 
 ## Deploying it
 
@@ -104,7 +117,7 @@ Operational rules that matter more than the unit file:
 
 ## Design notes
 
-**Why the pool is warm.** Cold-starting a browser per request dominates latency and makes rate limiting look like failure. Warm instances keep the cost where it belongs — at startup, once.
+**Why a browser serves one job.** A new process with a new profile is the simplest boundary between two jobs: there is no list of browser state to keep up to date. `/pool` therefore reports no idle or recycled browsers. It costs a browser start per job, and starts within one pool run one after the other.
 
 **Why per-launch credentials.** A relaunched slot that inherits its predecessor's circuit silently links two unrelated tasks to the same exit. Minting credentials per launch is the difference between "uses Tor" and "uses a distinct circuit".
 
@@ -116,7 +129,7 @@ Operational rules that matter more than the unit file:
 $ cargo test -p tallow-reader
 ```
 
-7 test functions in the crate source [measured 2026-10-21], covering config/token handling, the secret-write refusals, request validation, and extractor behaviour on saved HTML.
+25 test functions in the crate source [counted 2026-12-28], covering token creation, loading and concurrent first starts, the job limit and slot release, and typed refusals. That one job cannot see what another left in the browser is tested in the engine: `cargo test --test browser_pool_job_isolation`.
 
 The API surface itself is small enough to test by hand in a minute — `health`, `pool`, `extract` — which is why the quickstart above is also the smoke test.
 
@@ -125,7 +138,6 @@ The API surface itself is small enough to test by hand in a minute — `health`,
 | Limit | Detail |
 |---|---|
 | Requires a browser toolchain | Chromium must be installed; the daemon does not ship one |
-| Tor pool is small by default | One warm instance; raise it deliberately |
 | Article extraction, not structured data | For schema-first extraction use `tallow extract` with a contract |
 | No queue | Concurrent requests beyond the pool wait or fail; there is no backlog service |
 

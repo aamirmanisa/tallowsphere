@@ -93,8 +93,8 @@ Three language-surface quirks shaped the source:
 |---|---|
 | Destination exists, identical | skipped, counted |
 | Destination exists, differs | overwritten (last writer wins), counted as copied |
-| Source is a dangling symlink | reported, skipped, run continues |
-| Source vanished between walk and copy | reported, skipped, run continues |
+| Source is a dangling symlink | reported, skipped, run continues, exit 1; nothing is pruned |
+| Source vanished between walk and copy | counted failed, run continues, exit 1 |
 | Copy I/O error | run aborts with exit 1 — the primitive returns a value, not a `Result`, so it cannot be caught (README, "not guaranteed") |
 | Hash mismatch | file counted failed, run exits 1 |
 | `move` and unlink fails | counted failed, run exits 1, source remains |

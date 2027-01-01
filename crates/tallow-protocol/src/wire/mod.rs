@@ -23,6 +23,6 @@ pub use capabilities::{
 pub use codec::TallowCodec;
 pub use messages::{Message, PeerPresence, MODE_FULL, MODE_SIMPLE};
 pub use version::{
-    negotiate_version, process_version_request, version_request, MIN_PROTOCOL_VERSION,
-    PROTOCOL_VERSION,
+    negotiate_version, process_version_request, process_version_response, version_request,
+    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
 };

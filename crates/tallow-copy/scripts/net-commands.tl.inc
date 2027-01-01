@@ -156,6 +156,32 @@ fn resolve_peer(name: String) -> []String {
     ["", ""]
 }
 
+/// A transfer that leaves something out must not report success, because the
+/// source may be deleted afterwards. Checked before the peer is contacted.
+fn refuse_partial(plan: Plan) -> Result<()> {
+    let missing = plan.cut + plan.unread
+    if missing > 0 {
+        bail missing.to_string() + " source entries cannot be sent (see the warnings above)"
+    }
+    Ok(())
+}
+
+/// Did every name survive the trip through the manifest's line format?
+fn same_names(want: []String, got: []String) -> bool {
+    if want.len() != got.len() {
+        return false
+    }
+    var same = true
+    var i = 0
+    while i < want.len() {
+        if want[i] != got[i] {
+            same = false
+        }
+        i = i + 1
+    }
+    same
+}
+
 // ── v2 sender ───────────────────────────────────────────────────────────
 //
 // Workers are spawned threads pulling chunk indices from an atomic
@@ -197,9 +223,13 @@ fn send_one_chunk(conn_id: i64, src_path: String, hash: String, file_idx: i64, o
         fs.delete(tmp)
     }
     if size > 0 {
-        fs.copy_range(src_path, tmp, offset, size)
-        if !fs.exists(tmp) {
-            return false
+        let staged: Result<()> = fs.copy_range(src_path, tmp, offset, size)
+        match staged {
+            Err(e) -> {
+                return false
+            }
+            Ok(v) -> {
+            }
         }
     } else {
         let r = fs.write_file(tmp, "")
@@ -288,6 +318,7 @@ fn send_worker(slot: i64, want: []i64, table: ChunkTable, rels: []String, root: 
 @legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
 fn send_v2(opts: Options) -> Result<i64> {
     let plan: Plan = enumerate(opts.src)?
+    refuse_partial(plan)?
     // Manifest v2 (CDC) is the negotiation artifact; root is its hash.
     let tmp_manifest = opts.src + ".tallowx-send.manifest"
     if fs.exists(tmp_manifest) {
@@ -296,6 +327,10 @@ fn send_v2(opts: Options) -> Result<i64> {
     let m_opts = Options { command: "manifest", src: opts.src, dst: tmp_manifest, verify: true, json: false, resume: false, checksum: false, mirror: false, allow_empty: false, excludes: [], fast_small: false, delta: false, chmod_ok: opts.chmod_ok, link_ok: opts.link_ok, cdc_ok: true, quic_ok: opts.quic_ok, pin: "", name: "", yes: false, wan: false, relay: false, tcp: false, verbose: false }
     let file_count: i64 = write_manifest(m_opts)?
     let manifest: Manifest = read_manifest(tmp_manifest)?
+    if !same_names(plan.files, manifest.rels) {
+        fs.delete(tmp_manifest)
+        bail "the source changed, or a file name holds a line break; nothing was sent: " + opts.src
+    }
     let manifest_text = fs.read_file(tmp_manifest)
     let root_hash = Transfer.hash(tmp_manifest)
     let table: ChunkTable = chunk_table(manifest)
@@ -610,7 +645,14 @@ fn recv_one_chunk(stream_id: i64, parts_dir: String, tmp_prefix: String, table: 
             Ok(v) -> {
             }
         }
-        fs.copy_range(piece_tmp, part_tmp, 0, piece.len())
+        let kept: Result<()> = fs.copy_range(piece_tmp, part_tmp, 0, piece.len())
+        match kept {
+            Err(e) -> {
+                return false
+            }
+            Ok(v) -> {
+            }
+        }
         remaining = remaining - piece.len()
     }
     // Read the end of the stream too. Until then QUIC counts the stream as
@@ -625,10 +667,20 @@ fn recv_one_chunk(stream_id: i64, parts_dir: String, tmp_prefix: String, table: 
         fs.delete(part_tmp)
         return false
     }
-    let part_path = parts_dir + "/" + frame.cf_hash + ".part"
-    if fs.exists(part_path) {
-        fs.delete(part_path)
+    // A chunk that occurs twice is sent twice. The first copy may already be
+    // in use by the assembly, so the second one must leave it alone.
+    var wanted = false
+    for at in same_hash {
+        let flag = have[at]
+        if flag.load() == 0 {
+            wanted = true
+        }
     }
+    if !wanted {
+        fs.delete(part_tmp)
+        return true
+    }
+    let part_path = parts_dir + "/" + frame.cf_hash + ".part"
     let rn = fs.rename(part_tmp, part_path)
     match rn {
         Err(e) -> {
@@ -657,15 +709,23 @@ fn recv_session_data(session_id: i64, parts_dir: String, tmp_prefix: String, tab
 }
 
 /// Accept extra sessions the sender's controller probes open. Data
-/// only: the control stream lives on the first session. No timeout, because
-/// one is an error that would end this thread, and the first probe comes only
-/// after 5 s; closing the listener ends the wait.
+/// only: the control stream lives on the first session. Each one must
+/// come from the device behind the first session (`peer_fp`); any other
+/// is closed before a stream is read. No timeout, because one is an error
+/// that would end this thread, and the first probe comes only after 5 s;
+/// closing the listener ends the wait.
 @legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
-fn recv_acceptor(listener_id: i64, sender: String, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, slot_counter: i64) {
+fn recv_acceptor(listener_id: i64, peer_fp: String, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, slot_counter: i64) {
+    var warned = false
     while stop.load() == 0 {
         let session: QuicSession = QuicSession.accept(listener_id, 0)
-        if session.peer_fingerprint != sender {
+        if !same_peer(peer_fp, session.peer_fingerprint) {
             QuicSession.close(session.id)
+            // Once per transfer: a stranger must not be able to flood the log.
+            if !warned {
+                print("warn  refused a data session from a different or unidentified device")
+                warned = true
+            }
         } else {
             let slot = slot_counter.add(1)
             spawn recv_session_data(session.id, parts_dir, tmp_prefix + slot.to_string() + "-", table, have, received, stop)
@@ -691,6 +751,63 @@ fn have_bitmap(have: []i64) -> String {
     out
 }
 
+/// Why the names in a peer's manifest cannot be written below `dst`, or ""
+/// when they all can. Called before a chunk is asked for, so a refused
+/// manifest leaves every file in `dst` as it was.
+fn names_problem(dst: String, rels: []String, folds: bool) -> String {
+    var keys: []String = []
+    for rel in rels {
+        if !rel_is_contained(rel) {
+            return "refused path escapes destination: " + rel
+        }
+        let low = rel.to_lowercase()
+        if low == ".tallowx-resume" || low.starts_with(".tallowx-incoming.manifest") || low.starts_with(".tallowx-existing.manifest") || low.starts_with(".tallowx-parts/") {
+            return "refused a name the receiver uses itself: " + rel
+        }
+        let blocked = link_on_the_way(dst, rel)
+        if blocked != "" {
+            return "refused to write through a link in the destination: " + blocked
+        }
+        if fs.is_dir(dst + "/" + rel) {
+            return "refused to replace a directory with a file: " + rel
+        }
+        let key = if folds { low } else { rel }
+        keys = keys.push(key + "/")
+    }
+    // With the slash, everything below a name sorts right after it. So one look
+    // at each neighbour finds a repeated name and a file used as a folder.
+    let sorted = keys.sort()
+    var i = 1
+    while i < sorted.len() {
+        let before = sorted[i - 1]
+        let name = sorted[i]
+        if name.starts_with(before) {
+            return "refused two entries that share one output: " + name
+        }
+        i = i + 1
+    }
+    ""
+}
+
+/// Build one received file in the new file `tmp`, from `count` chunks starting
+/// at manifest position `first`.
+fn assemble_one(dst: String, parts_dir: String, table: ChunkTable, reuse_rel: []String, reuse_off: []i64, first: i64, count: i64, tmp: String) -> Result<()> {
+    fs.write_file(tmp, "")?
+    var idx = first
+    while idx < first + count {
+        let size = table.ct_sizes[idx]
+        if size > 0 {
+            if reuse_rel[idx] != "" {
+                fs.copy_range(dst + "/" + reuse_rel[idx], tmp, reuse_off[idx], size)?
+            } else {
+                fs.copy_range(parts_dir + "/" + table.ct_hashes[idx] + ".part", tmp, 0, size)?
+            }
+        }
+        idx = idx + 1
+    }
+    Ok(())
+}
+
 @legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
 fn receive_v2(opts: Options) -> Result<i64> {
     let port = opts.dst.to_int()
@@ -708,8 +825,10 @@ fn receive_v2(opts: Options) -> Result<i64> {
         bail "invalid peer name (letters, digits, - and _ only): " + name
     }
     // --pin on the receiver is mutual pinning at the handshake: only
-    // that device fingerprint may connect at all. Without it any
-    // device cert is accepted and consent is decided after hello.
+    // that device fingerprint may connect at all. Without it the
+    // handshake also completes for unknown devices, so a session with
+    // no verified device cert is refused below and consent is decided
+    // after hello.
     let listener: QuicListener = QuicSession.listen("0.0.0.0:" + port.to_string(), opts.pin, "bbr")
     print("listening on port " + port.to_string() + " as " + name)
     print("fingerprint " + my_fp + "  pairing code " + pairing_code(my_fp))
@@ -723,6 +842,10 @@ fn receive_v2(opts: Options) -> Result<i64> {
     }
 
     let session: QuicSession = QuicSession.accept(listener.id, 0)
+    if !session_verified(session.peer_fingerprint) {
+        QuicSession.close(session.id)
+        bail "refusing a connection that presented no device certificate (the sender must be a tallowx v2 sender)"
+    }
     let control: QuicSessionStream = QuicSession.accept_bi(session.id, 60)
     var buf = ""
     var line: LineRead = ctrl_read_line(control.id, buf)
@@ -733,14 +856,19 @@ fn receive_v2(opts: Options) -> Result<i64> {
     let hello: Hello = parse_hello(line.lr_line)
     if !hello.h_ok || hello.h_version != 2 {
         ctrl_write(control.id, "refuse bad-hello")
-        bail "unexpected hello from sender: " + line.lr_line
+        bail "unexpected hello from sender"
     }
-    if session.peer_fingerprint != "" && session.peer_fingerprint != hello.h_fingerprint {
+    // The name becomes a key in the peers file and is printed below.
+    if !valid_peer_name(hello.h_name) {
+        ctrl_write(control.id, "refuse bad-name")
+        bail "sender announced an unusable name -- refusing"
+    }
+    if session.peer_fingerprint != hello.h_fingerprint {
         ctrl_write(control.id, "refuse fingerprint-mismatch")
         bail "sender hello fingerprint does not match its device cert -- refusing"
     }
     let known = peers_lookup(peers_read(), hello.h_name)
-    let consent = consent_decision(known, hello.h_fingerprint, opts.pin, opts.yes)
+    let consent = consent_decision(known, session.peer_fingerprint, opts.pin, opts.yes)
     if consent == "refuse" {
         ctrl_write(control.id, "refuse consent")
         bail "refusing sender " + hello.h_name + " fingerprint " + hello.h_fingerprint + " (pairing " + pairing_code(hello.h_fingerprint) + "): unknown or mismatched pin; re-run with --yes to accept and record, or --pin " + hello.h_fingerprint
@@ -783,6 +911,20 @@ fn receive_v2(opts: Options) -> Result<i64> {
     if manifest.version != 2 {
         ctrl_write(control.id, "refuse manifest-version")
         bail "protocol v2 needs a CDC manifest v2, got v" + manifest.version.to_string()
+    }
+    let folds = ignores_case(opts.src)?
+    var problem = names_problem(opts.src, manifest.rels, folds)
+    if problem == "" && rewrites_names(opts.src)? {
+        for rel in manifest.rels {
+            if is_rewritten(rel) {
+                problem = "refused a name that this folder would store as another: " + rel
+            }
+        }
+    }
+    if problem != "" {
+        fs.delete(tmp_manifest)
+        ctrl_write(control.id, "refuse manifest-names")
+        bail problem
     }
     let table: ChunkTable = chunk_table(manifest)
     let total = table.ct_hashes.len()
@@ -857,8 +999,8 @@ fn receive_v2(opts: Options) -> Result<i64> {
     print("already have " + received.load().to_string() + " of " + total.to_string() + " chunk(s)")
     fs.write_file(resume_path, resume_encode(root_hash, have_bitmap(have)))?
 
-    spawn recv_session_data(session.id, parts_dir, opts.src + "/.tallowx-recv-0-", table, have, received, stop)
-    spawn recv_acceptor(listener.id, hello.h_fingerprint, parts_dir, opts.src + "/.tallowx-recv-", table, have, received, stop, slot_counter)
+    spawn recv_session_data(session.id, parts_dir, parts_dir + "/recv-0-", table, have, received, stop)
+    spawn recv_acceptor(listener.id, session.peer_fingerprint, parts_dir, parts_dir + "/recv-", table, have, received, stop, slot_counter)
 
     // Rounds: want -> chunks -> round-done -> want/complete. The
     // want-list is the ack: it states exactly what is still missing.
@@ -901,49 +1043,53 @@ fn receive_v2(opts: Options) -> Result<i64> {
         bail "transfer incomplete after " + round.to_string() + " rounds; resume state kept in " + resume_path
     }
 
-    // Assemble in manifest order, verify whole-file hashes, rename.
-    var n: i64 = 0
+    // Assemble every file beside its destination and verify its whole-file
+    // hash. Nothing is renamed into place before all of them match: an old
+    // file here may still supply chunks for a later one.
+    var staged: []String = []
     var chunk_at: i64 = 0
     var fi = 0
     while fi < manifest.rels.len() {
+        // names_problem has checked this name.
         let rel = manifest.rels[fi]
-        if !rel_is_contained(rel) {
-            bail "refused path escapes destination: " + rel
-        }
         let to = opts.src + "/" + rel
         mkdir_p(dirname(to))?
-        let tmp = to + ".tallowx-part"
-        if fs.exists(tmp) {
-            fs.delete(tmp)
-        }
-        fs.write_file(tmp, "")?
-        var j: i64 = 0
-        while j < manifest.chunk_counts[fi] {
-            let idx = chunk_at + j
-            let size = table.ct_sizes[idx]
-            if size > 0 {
-                if reuse_rel[idx] != "" {
-                    fs.copy_range(opts.src + "/" + reuse_rel[idx], tmp, reuse_off[idx], size)
-                } else {
-                    fs.copy_range(parts_dir + "/" + table.ct_hashes[idx] + ".part", tmp, 0, size)
+        let tmp = free_part(to)
+        staged = staged.push(tmp)
+        let built = assemble_one(opts.src, parts_dir, table, reuse_rel, reuse_off, chunk_at, manifest.chunk_counts[fi], tmp)
+        var why = ""
+        match built {
+            Ok(done) -> {
+                if Transfer.hash(tmp) != manifest.roots[fi] {
+                    why = "blake3 mismatch after assembly: " + rel
                 }
             }
-            j = j + 1
+            Err(e) -> {
+                why = "cannot assemble " + rel + ": " + e
+            }
         }
-        if Transfer.hash(tmp) != manifest.roots[fi] {
-            bail "blake3 mismatch after assembly: " + rel
+        if why != "" {
+            for part in staged {
+                if fs.exists(part) {
+                    fs.delete(part)
+                }
+            }
+            bail why + " (no file was replaced; re-run to continue)"
         }
-        if fs.exists(to) {
-            fs.delete(to)
-        }
-        fs.rename(tmp, to)?
-        fs.set_mtime(to, manifest.mtimes[fi])?
-        if opts.chmod_ok {
-            // Mode is not carried by manifest v2; nothing to restore.
-        }
-        n = n + 1
+        fs.set_mtime(tmp, manifest.mtimes[fi])?
         chunk_at = chunk_at + manifest.chunk_counts[fi]
         fi = fi + 1
+    }
+    // File mode is not carried by manifest v2, so there is none to restore.
+    var n: i64 = 0
+    while n < staged.len() {
+        let to = opts.src + "/" + manifest.rels[n]
+        // names_problem looked before the transfer, which may be long ago.
+        if fs.is_dir(to) {
+            bail "refused to replace a directory with a file: " + manifest.rels[n]
+        }
+        fs.rename(staged[n], to)?
+        n = n + 1
     }
 
     ctrl_write(control.id, "complete")
@@ -970,15 +1116,22 @@ fn receive_v2(opts: Options) -> Result<i64> {
     }
     // Parts are content-addressed and verified; removing them is
     // housekeeping, not correctness. Leave only the received files, or a
-    // later verify reports the leftovers as extra.
-    for part in fs.list_dir(parts_dir)? {
-        fs.delete(parts_dir + "/" + part)
-    }
-    fs.delete(parts_dir)
-    for entry in fs.list_dir(opts.src)? {
-        if entry.starts_with(".tallowx-recv-") && (entry.ends_with("-part") || entry.ends_with("-piece")) {
-            fs.delete(opts.src + "/" + entry)
+    // later verify reports the leftovers as extra. A reader may still be
+    // finishing the second copy of a chunk, hence the retries.
+    var tries = 0
+    while fs.exists(parts_dir) && tries < 50 {
+        let removed: Result<()> = fs.delete(parts_dir)
+        match removed {
+            Ok(v) -> {
+            }
+            Err(e) -> {
+                time.sleep(20)
+            }
         }
+        tries = tries + 1
+    }
+    if fs.exists(parts_dir) {
+        print("warn  could not remove " + parts_dir)
     }
     print("received and verified " + n.to_string() + " file(s)")
     Ok(n)
@@ -991,6 +1144,7 @@ fn send_tree_v1(opts: Options) -> Result<i64> {
     let helper = net_helper()?
     let hp = split_host_port(opts.dst)?
     let plan: Plan = enumerate(opts.src)?
+    refuse_partial(plan)?
     let tmp_manifest = opts.src + ".tallowx-peer-manifest"
     let tmp_pack = opts.src + ".tallowx-send.pack"
     for f in [tmp_manifest, tmp_pack, tmp_pack + ".ready"] {
@@ -1041,7 +1195,19 @@ fn send_tree_v1(opts: Options) -> Result<i64> {
         }
     }
     print("sending " + want.len().to_string() + " of " + plan.files.len().to_string() + " file(s) to " + opts.dst)
-    let n: i64 = pack_files(plan, want, tmp_pack)?
+    var n: i64 = 0
+    let packed = pack_files(plan, want, tmp_pack)
+    match packed {
+        Ok(count) -> {
+            n = count
+        }
+        Err(e) -> {
+            child.kill()
+            fs.delete(tmp_manifest)
+            fs.delete(tmp_pack)
+            bail e
+        }
+    }
     fs.write_file(tmp_pack + ".ready", "ready")?
     let out = child.wait()
     fs.delete(tmp_manifest)

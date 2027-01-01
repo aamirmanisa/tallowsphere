@@ -155,18 +155,18 @@ fn bench_handshake(c: &mut Criterion) {
                     &sender_nonce,
                 )
                 .expect("process_init");
-            let (selected_kem, resp_cpace, resp_kem_pk, resp_nonce) = match response {
-                Message::HandshakeResponse {
-                    selected_kem,
-                    cpace_public,
-                    kem_public_key,
-                    nonce,
-                } => (selected_kem, cpace_public, kem_public_key, nonce),
-                other => panic!("expected HandshakeResponse, got {other:?}"),
-            };
+            let (selected_kem, resp_cpace, resp_kem_pk, resp_nonce, capability_bits) = response
+                .handshake_response_parts()
+                .expect("expected a handshake response");
 
             let (kem_msg, _sender_key) = sender
-                .process_response(selected_kem, &resp_cpace, &resp_kem_pk, &resp_nonce)
+                .process_response_with_capabilities(
+                    selected_kem,
+                    &resp_cpace,
+                    &resp_kem_pk,
+                    &resp_nonce,
+                    capability_bits,
+                )
                 .expect("process_response");
             let (kem_ciphertext, confirmation) = match kem_msg {
                 Message::HandshakeKem {

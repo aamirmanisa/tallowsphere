@@ -590,11 +590,11 @@ const CFG_EGRESS: &[CfgSite] = &[
     // ── only on Windows (the counterparts, so the pair is auditable) ───────
     CfgSite {
         file: "src/browser/process.rs",
-        line: 1668,
+        line: 1679,
         guard: "windows",
         class: "proc",
         view: PlatformView::OnlyOnWindows,
-        other_platform: "only-on-windows: tasklist liveness probe; Unix uses libc::kill at :1656",
+        other_platform: "only-on-windows: tasklist liveness probe; Unix uses libc::kill at :1667",
         note: "local process liveness; not network egress",
     },
     CfgSite {

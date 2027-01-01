@@ -47,6 +47,10 @@ pub enum BrowserError {
     #[error("robots.txt disallowed: {0}")]
     RobotsTxtDisallowed(String),
 
+    /// The authorization register refused the URL. Nothing was requested.
+    #[error("{} — {}", .0.code(), .0.explain())]
+    ScopeRefused(crate::scope::Refusal),
+
     /// Rate limit for a domain was exceeded.
     #[error("rate limit exceeded for domain: {0}")]
     RateLimitExceeded(String),
@@ -259,6 +263,18 @@ mod tests {
     fn test_browser_error_display_robots_txt() {
         let err = BrowserError::RobotsTxtDisallowed("/private".to_string());
         assert_eq!(err.to_string(), "robots.txt disallowed: /private");
+    }
+
+    #[test]
+    fn test_browser_error_display_scope_refused() {
+        let refusal = crate::scope::Refusal::NotListed {
+            host: "unlisted.test".to_string(),
+        };
+        let err = BrowserError::ScopeRefused(refusal.clone());
+        assert_eq!(
+            err.to_string(),
+            format!("scope:not-listed — {}", refusal.explain())
+        );
     }
 
     #[test]

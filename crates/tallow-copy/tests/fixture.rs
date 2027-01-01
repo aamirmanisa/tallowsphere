@@ -34,6 +34,19 @@ fn main() -> std::io::Result<()> {
             fs::create_dir_all(&dir)?;
             fs::write(dir.join("deep.txt"), "deep")?;
         }
+        // pack-edit IN OUT FROM TO: replace text in a pack's header and write
+        // the header length to match, so only the edit itself is wrong.
+        "pack-edit" => {
+            let pack = fs::read(path)?;
+            let len: usize = std::str::from_utf8(&pack[15..31]).unwrap().parse().unwrap();
+            let header = std::str::from_utf8(&pack[32..32 + len]).unwrap();
+            let from = format!("{}\n", a[4]);
+            assert!(header.contains(&from), "pack-edit: {:?} not in header", a[4]);
+            let header = header.replace(&from, &format!("{}\n", a[5]));
+            let mut out = format!("tallowx-pack 1 {:016}\n{header}", header.len()).into_bytes();
+            out.extend_from_slice(&pack[32 + len..]);
+            fs::write(&a[3], out)?;
+        }
         // `stat` takes different flags on GNU and BSD, and prints nothing for
         // the wrong ones: two empty answers would compare equal.
         "meta" => {

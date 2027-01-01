@@ -77,9 +77,29 @@ pub const TRANSCRIPT_SUITE_BINDING_VERSION: u32 = 8;
 /// negotiated successfully and then died mid-handshake.
 pub const MIN_ACCEPTED_INIT_VERSION: u32 = crate::wire::MIN_PROTOCOL_VERSION;
 
-/// Fail-closed version gate for incoming `HandshakeInit`s (R1).
+/// Fail-closed version gate for `HandshakeInit`s (R1).
+///
+/// The upper limit is [`KEX_PROTOCOL_VERSION`]: a peer that speaks a later
+/// version must declare one this build implements, because this build cannot
+/// know what a later version changes.
 pub fn is_init_version_accepted(protocol_version: u32) -> bool {
-    protocol_version >= MIN_ACCEPTED_INIT_VERSION
+    (MIN_ACCEPTED_INIT_VERSION..=KEX_PROTOCOL_VERSION).contains(&protocol_version)
+}
+
+/// Refuse a declared version outside the accepted range, naming the limit it
+/// missed. Both handshake roles call this before they touch any state.
+fn check_init_version(protocol_version: u32) -> Result<()> {
+    if is_init_version_accepted(protocol_version) {
+        return Ok(());
+    }
+    Err(ProtocolError::VersionMismatch {
+        local: if protocol_version < MIN_ACCEPTED_INIT_VERSION {
+            MIN_ACCEPTED_INIT_VERSION
+        } else {
+            KEX_PROTOCOL_VERSION
+        },
+        remote: protocol_version,
+    })
 }
 
 /// Mode byte appended to the transcript under [`TRANSCRIPT_BINDING_VERSION`].
@@ -707,7 +727,17 @@ impl SenderHandshake {
     /// declares 6 when the rollout flag is on, while the CLI keeps calling
     /// [`Self::init`] (declares 5) until it speaks credits. Mixed sessions
     /// negotiate down and stay on the legacy per-chunk-ack path.
+    ///
+    /// Refuses a version outside `MIN_ACCEPTED_INIT_VERSION..=KEX_PROTOCOL_VERSION`
+    /// and leaves the handshake unused, so the caller can declare another one.
     pub fn init_with_version(&mut self, protocol_version: u32) -> Result<Message> {
+        check_init_version(protocol_version)?;
+        self.init_unchecked(protocol_version)
+    }
+
+    /// [`Self::init_with_version`] after the version gate. Separate so that the
+    /// tests can drive [`CAPABILITY_BINDING_VERSION`] before a build declares it.
+    fn init_unchecked(&mut self, protocol_version: u32) -> Result<Message> {
         if self.cpace_state.is_some() {
             return Err(ProtocolError::InvalidStateTransition {
                 from: "initialized".to_string(),
@@ -1256,7 +1286,8 @@ impl ReceiverHandshake {
     ///
     /// # Arguments
     ///
-    /// * `protocol_version` - The handshake protocol version (must be >= 2)
+    /// * `protocol_version` - The handshake protocol version; refused outside
+    ///   `MIN_ACCEPTED_INIT_VERSION..=KEX_PROTOCOL_VERSION`
     /// * `suite_code` - The suite code the initiator declared (v8+; an unknown
     ///   code is refused, never defaulted)
     /// * `kem_capabilities` - Serialized KEM capabilities from sender
@@ -1270,13 +1301,26 @@ impl ReceiverHandshake {
         cpace_public: &[u8; 32],
         sender_nonce: &[u8; 16],
     ) -> Result<Message> {
-        if protocol_version < 2 {
-            return Err(ProtocolError::VersionMismatch {
-                local: 2,
-                remote: protocol_version,
-            });
-        }
+        check_init_version(protocol_version)?;
+        self.process_init_unchecked(
+            protocol_version,
+            suite_code,
+            kem_capabilities,
+            cpace_public,
+            sender_nonce,
+        )
+    }
 
+    /// [`Self::process_init`] after the version gate. Separate so that the
+    /// tests can drive [`CAPABILITY_BINDING_VERSION`] before a build declares it.
+    fn process_init_unchecked(
+        &mut self,
+        protocol_version: u32,
+        suite_code: u8,
+        kem_capabilities: &[u8],
+        cpace_public: &[u8; 32],
+        sender_nonce: &[u8; 16],
+    ) -> Result<Message> {
         // v8+ (checklist 5.2): the initiator declared which suite it is running.
         // An unknown code is refused outright — never defaulted onto ours —
         // because two sides running different constructions would derive
@@ -1858,48 +1902,13 @@ mod tests {
         assert!(!sender.peer_needs_plain_chunks());
     }
 
-    /// A v3 initiator (scoped transfers, pre-canonical-kex) gets the scoped
-    /// flag but NO canonical ACK — a v4 initiator uses the missing ACK to fall
-    /// back to its legacy path.
-    #[test]
-    fn test_scoped_transfer_keys_v3_no_canonical_ack() {
-        let code = "v3-legacy-flight-code";
-        let room_id = crate::room::code::derive_room_id(code);
-
-        let mut sender = SenderHandshake::new(code, &room_id);
-        let mut receiver = ReceiverHandshake::new(code, &room_id);
-
-        let (caps, cpace_pub, init_nonce) = match sender.init().unwrap() {
-            Message::HandshakeInit {
-                kem_capabilities,
-                cpace_public,
-                nonce,
-                ..
-            } => (kem_capabilities, cpace_public, nonce),
-            _ => panic!("expected HandshakeInit"),
-        };
-
-        let resp = receiver
-            .process_init(3, tallow_crypto::suite_code(), &caps, &cpace_pub, &init_nonce)
-            .unwrap();
-        let selected_kem = match resp {
-            Message::HandshakeResponse { selected_kem, .. }
-            | Message::HandshakeResponseV9 { selected_kem, .. } => selected_kem,
-            _ => panic!("expected HandshakeResponse"),
-        };
-        assert_eq!(selected_kem & SCOPED_TRANSFER_FLAG, SCOPED_TRANSFER_FLAG);
-        assert_eq!(selected_kem & CANONICAL_KEX_FLAG, 0);
-        assert!(receiver.scoped_transfer_keys());
-    }
-
     /// 04-P1 negative case: a peer that does NOT ACK the canonical / PQ flags is
     /// never treated as an equal hybrid session.
     ///
     /// What is actually enforced on disk: [`SenderHandshake::process_response`]
     /// *records* these ACK bits (`self.pq_auth = selected_kem & PQ_AUTH_FLAG != 0`)
     /// and does NOT reject on them — a downgraded response still completes the
-    /// flight, which is why [`test_scoped_transfer_keys_v3_no_canonical_ack`]
-    /// can assert an unflagged response is accepted. The refusal is caller-side.
+    /// flight. The refusal is caller-side.
     ///
     /// So the load-bearing invariant this pins is that the downgrade is never
     /// *masked*: `pq_auth()` / `scoped_transfer_keys()` read false on exactly
@@ -1968,70 +1977,6 @@ mod tests {
             !sender.scoped_transfer_keys(),
             "a peer that never ACKed SCOPED_TRANSFER_FLAG (0x80) must not read as scoped"
         );
-    }
-
-    /// v2 compat: a v2 initiator negotiation never opts in; both sides stay
-    /// on legacy chunk-crypto semantics and the flight still completes.
-    #[test]
-    fn test_scoped_transfer_keys_v2_compat_flight() {
-        let code = "legacy-flight-code";
-        let room_id = crate::room::code::derive_room_id(code);
-
-        let mut sender = SenderHandshake::new(code, &room_id);
-        let mut receiver = ReceiverHandshake::new(code, &room_id);
-
-        // Security review 2026-09-23: declare v2 via `init_with_version` —
-        // a real v2 initiator declares its version on the wire (the old
-        // rewrite-after-init trick is itself a downgrade attack now).
-        let init = sender.init_with_version(2).unwrap();
-        let (caps, cpace_pub, init_nonce) = match &init {
-            Message::HandshakeInit {
-                kem_capabilities,
-                cpace_public,
-                nonce,
-                ..
-            } => (kem_capabilities.clone(), *cpace_public, *nonce),
-            _ => panic!("expected HandshakeInit"),
-        };
-
-        let resp = receiver
-            .process_init(2, tallow_crypto::suite_code(), &caps, &cpace_pub, &init_nonce)
-            .unwrap();
-        let (selected_kem, resp_cpace, resp_pk, resp_nonce) = match &resp {
-            Message::HandshakeResponse {
-                selected_kem,
-                cpace_public,
-                kem_public_key,
-                nonce,
-            }
-            | Message::HandshakeResponseV9 {
-                selected_kem,
-                cpace_public,
-                kem_public_key,
-                nonce,
-                ..
-            } => (*selected_kem, *cpace_public, kem_public_key.clone(), *nonce),
-            _ => panic!("expected HandshakeResponse"),
-        };
-        assert_eq!(selected_kem & SCOPED_TRANSFER_FLAG, 0);
-        assert_eq!(selected_kem & CANONICAL_KEX_FLAG, 0);
-        assert!(!receiver.scoped_transfer_keys());
-
-        let (kem_msg, sender_key) = sender
-            .process_response(selected_kem, &resp_cpace, &resp_pk, &resp_nonce)
-            .unwrap();
-        assert!(!sender.scoped_transfer_keys());
-
-        let (ct, confirmation) = match &kem_msg {
-            Message::HandshakeKem {
-                kem_ciphertext,
-                confirmation,
-            } => (kem_ciphertext.clone(), *confirmation),
-            _ => panic!("expected HandshakeKem"),
-        };
-
-        let (_complete, receiver_key) = receiver.process_kem(&ct, &confirmation).unwrap();
-        assert_eq!(sender_key.as_bytes(), receiver_key.as_bytes());
     }
 
     #[test]
@@ -2870,7 +2815,7 @@ mod tests {
         assert!(result.is_err(), "Version 1 should be rejected");
         match result {
             Err(ProtocolError::VersionMismatch {
-                local: 2,
+                local: MIN_ACCEPTED_INIT_VERSION,
                 remote: 1,
             }) => {}
             Err(e) => panic!("Expected VersionMismatch, got: {}", e),
@@ -3114,10 +3059,12 @@ mod tests {
 
     /// R1 (security review 2026-09-23): the receiver-side version gate is
     /// fail-closed below the canonical handshake (v4) — a wire rewrite of
-    /// `protocol_version` down to the legacy band can no longer be accepted.
+    /// `protocol_version` down to the legacy band can no longer be accepted —
+    /// and above the newest version this build implements.
     #[test]
-    fn init_version_gate_fails_closed_below_canonical() {
+    fn init_version_gate_fails_closed_outside_the_range() {
         assert_eq!(MIN_ACCEPTED_INIT_VERSION, 4);
+        assert_eq!(KEX_PROTOCOL_VERSION, crate::wire::PROTOCOL_VERSION);
         for v in [0u32, 1, 2, 3] {
             assert!(
                 !is_init_version_accepted(v),
@@ -3125,13 +3072,78 @@ mod tests {
                 v
             );
         }
-        for v in [4u32, 5, 6, 7, 8] {
+        for v in [4u32, 5, 6, 7, 8, 9] {
             assert!(
                 is_init_version_accepted(v),
                 "version {} must be accepted",
                 v
             );
         }
+        for v in [KEX_PROTOCOL_VERSION + 1, u32::MAX] {
+            assert!(!is_init_version_accepted(v), "version {} must be refused", v);
+        }
+    }
+
+    /// Both roles refuse a declared version outside the range, name the limit
+    /// it missed, and keep no state: the same two handshakes then complete at
+    /// a supported version.
+    #[test]
+    fn test_handshake_refuses_versions_outside_the_range() {
+        let code = "version-range";
+        let room_id = crate::room::code::derive_room_id(code);
+        let mut sender = SenderHandshake::new(code, &room_id);
+        let mut receiver = ReceiverHandshake::new(code, &room_id);
+        let suite = tallow_crypto::suite_code();
+        let caps = postcard::to_stdvec(&tallow_crypto::kem::KemCapabilities::all()).unwrap();
+
+        for (version, limit) in [
+            (0, MIN_ACCEPTED_INIT_VERSION),
+            (1, MIN_ACCEPTED_INIT_VERSION),
+            (2, MIN_ACCEPTED_INIT_VERSION),
+            (3, MIN_ACCEPTED_INIT_VERSION),
+            (KEX_PROTOCOL_VERSION + 1, KEX_PROTOCOL_VERSION),
+            (u32::MAX, KEX_PROTOCOL_VERSION),
+        ] {
+            for result in [
+                sender.init_with_version(version),
+                receiver.process_init(version, suite, &caps, &[0u8; 32], &[0u8; 16]),
+            ] {
+                match result {
+                    Err(ProtocolError::VersionMismatch { local, remote }) => {
+                        assert_eq!((local, remote), (limit, version));
+                    }
+                    Err(e) => panic!("v{version}: expected VersionMismatch, got: {e}"),
+                    Ok(_) => panic!("v{version} must be refused"),
+                }
+            }
+        }
+
+        let (caps, cpace_pub, init_nonce) = match sender.init().unwrap() {
+            Message::HandshakeInit {
+                kem_capabilities,
+                cpace_public,
+                nonce,
+                ..
+            } => (kem_capabilities, cpace_public, nonce),
+            _ => panic!("expected HandshakeInit"),
+        };
+        let (selected_kem, resp_cpace, resp_pk, resp_nonce, _) = receiver
+            .process_init(KEX_PROTOCOL_VERSION, suite, &caps, &cpace_pub, &init_nonce)
+            .unwrap()
+            .handshake_response_parts()
+            .expect("a handshake response");
+        let (kem_msg, sender_key) = sender
+            .process_response(selected_kem, &resp_cpace, &resp_pk, &resp_nonce)
+            .unwrap();
+        let (ct, confirmation) = match kem_msg {
+            Message::HandshakeKem {
+                kem_ciphertext,
+                confirmation,
+            } => (kem_ciphertext, confirmation),
+            _ => panic!("expected HandshakeKem"),
+        };
+        let (_complete, receiver_key) = receiver.process_kem(&ct, &confirmation).unwrap();
+        assert_eq!(sender_key.as_bytes(), receiver_key.as_bytes());
     }
 
     #[test]
@@ -3253,7 +3265,8 @@ mod tests {
         let mut sender = SenderHandshake::new(code, &room_id);
         let mut receiver = ReceiverHandshake::new(code, &room_id);
 
-        let init = sender.init_with_version(version).unwrap();
+        // Past the version gate: `version` may be one no build declares yet.
+        let init = sender.init_unchecked(version).unwrap();
         let (caps, cpace_pub, init_nonce) = match &init {
             Message::HandshakeInit {
                 kem_capabilities,
@@ -3264,7 +3277,7 @@ mod tests {
             _ => panic!("expected HandshakeInit"),
         };
         let resp = receiver
-            .process_init(
+            .process_init_unchecked(
                 version,
                 tallow_crypto::suite_code(),
                 &caps,
@@ -3403,7 +3416,7 @@ mod tests {
         let mut receiver = ReceiverHandshake::new(code, &room_id);
 
         let init = sender
-            .init_with_version(CAPABILITY_BINDING_VERSION)
+            .init_unchecked(CAPABILITY_BINDING_VERSION)
             .unwrap();
         let (caps, cpace_pub, init_nonce) = match &init {
             Message::HandshakeInit {
@@ -3415,7 +3428,7 @@ mod tests {
             _ => panic!("expected HandshakeInit"),
         };
         let resp = receiver
-            .process_init(
+            .process_init_unchecked(
                 CAPABILITY_BINDING_VERSION,
                 tallow_crypto::suite_code(),
                 &caps,

@@ -234,7 +234,7 @@ Three reusable building blocks are published directly on crates.io:
 | `tallow-registry` | Device registry + hash-chained receipt ledger ([README](crates/tallow-registry/README.md)) |
 | `tallow-admission` | Mesh-door admission with probe-indistinguishable cover ([README](crates/tallow-admission/README.md)) |
 | `tallow-svid` | SPIFFE-style workload identity ([README](crates/tallow-svid/README.md)) |
-| `tallow-reader` | Protected extraction daemon with warm browser pool ([README](crates/tallow-reader/README.md)) |
+| `tallow-reader` | Protected extraction daemon with one browser per job ([README](crates/tallow-reader/README.md)) |
 | `tallow-locator` | Lawful egress broker: score, select, fail closed ([README](crates/tallow-locator/README.md)) |
 | `tallow-advisory` | Read-only anomaly findings ([README](crates/tallow-advisory/README.md)) |
 

@@ -127,7 +127,7 @@ impl RetryConfig {
 ///
 /// Non-retryable errors are permanent failures:
 /// - CdpError, ElementNotFound, ContextClosed
-/// - RobotsTxtDisallowed, DownloadFailed, CaptchaNotFound
+/// - RobotsTxtDisallowed, ScopeRefused, DownloadFailed, CaptchaNotFound
 /// - NavigationFailed with DnsFailure, SslError, ConnectionRefused
 pub fn is_retryable(err: &BrowserError) -> bool {
     match err {
@@ -139,6 +139,8 @@ pub fn is_retryable(err: &BrowserError) -> bool {
         BrowserError::ElementNotFound { .. } => false,
         BrowserError::ContextClosed => false,
         BrowserError::RobotsTxtDisallowed(_) => false,
+        // The register's answer does not change by asking again.
+        BrowserError::ScopeRefused(_) => false,
         // 429 → domain-level backoff, retryable.
         BrowserError::RateLimitExceeded(_) => true,
         BrowserError::DownloadFailed(_) => false,

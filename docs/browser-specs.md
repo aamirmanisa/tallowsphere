@@ -1243,7 +1243,7 @@ Fast string-based HTML extraction (~100x faster than browser DOM).
 | Field | Default | Description |
 |-------|---------|-------------|
 | `max_size` | 4 | Max concurrent browser instances |
-| `max_tasks_per_instance` | 100 | Recycle after N tasks |
+| `max_tasks_per_instance` | 100 | Replace the browser after N tasks. `1` never reuses a browser between tasks |
 | `recycle_on_release` | true | Clear cookies/storage between tasks |
 | `proxies` | `[]` | Round-robin proxy list |
 | `tor_enabled` | false | Route through Tor |

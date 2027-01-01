@@ -655,6 +655,25 @@ impl JobExecutor {
 mod tests {
     use super::*;
 
+    /// Write an executable script through a child process. If this process held
+    /// it open for writing, a child that another test forks at that moment
+    /// would inherit the handle, and running the script would fail with
+    /// "Text file busy".
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, script: &str) {
+        use std::io::Write;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("start sh");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(script.as_bytes()).expect("write script");
+        drop(stdin);
+        assert!(child.wait().expect("sh").success(), "script not written");
+    }
+
     fn test_config() -> config::Config {
         config::Config {
             bind_addr: String::new(),
@@ -935,14 +954,10 @@ mod tests {
         let fake_bin = tmp.path().join("tallow");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            write_script(
                 &fake_bin,
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TALLOW_DAEMON_JOB_WORKSPACE/marker.txt\"\nexit 0\n",
-            )
-            .expect("write fake tallow");
-            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod fake tallow");
+            );
         }
         cfg.tallow_bin = Some(fake_bin.clone());
 
@@ -986,14 +1001,10 @@ mod tests {
         let fake_bin = tmp.path().join("tallow");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            write_script(
                 &fake_bin,
                 "#!/bin/sh\necho 'boom from script' >&2\nexit 3\n",
-            )
-            .expect("write fake tallow");
-            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod fake tallow");
+            );
         }
         cfg.tallow_bin = Some(fake_bin);
 
@@ -1048,10 +1059,9 @@ mod tests {
 
         let fake_bin = tmp.path().join("tallow");
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            write_script(
                 &fake_bin,
-                format!(
+                &format!(
                     "#!/bin/sh\n\
                      ws=\"$TALLOW_DAEMON_JOB_WORKSPACE\"\n\
                      [ -n \"$ws\" ] || exit 10\n\
@@ -1070,10 +1080,7 @@ mod tests {
                     declared = declared.display(),
                     undeclared = undeclared.display(),
                 ),
-            )
-            .expect("write fake tallow");
-            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod fake tallow");
+            );
         }
 
         let mut cfg = test_config();

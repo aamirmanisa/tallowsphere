@@ -618,7 +618,9 @@ mod protocol_boundaries {
     use serde_json::json;
     use tallow_net::signaling::SignalingMessage;
     use tallow_protocol::wire::Message;
-    use tallow_protocol::wire::version::process_version_request;
+    use tallow_protocol::wire::version::{
+        process_version_request, process_version_response, version_request,
+    };
     use tallow_svid::wire::Envelope;
 
     #[test]
@@ -649,6 +651,35 @@ mod protocol_boundaries {
             process_version_request(&[]).unwrap(),
             Message::VersionReject { .. }
         ));
+    }
+
+    #[test]
+    fn mixed_peer_maxima_settle_on_the_highest_common_version() {
+        let Message::VersionRequest {
+            supported_versions: offer,
+        } = version_request()
+        else {
+            panic!("expected a version request");
+        };
+        assert_eq!(offer, [4, 5, 6, 7, 8, 9]);
+
+        for peer_max in 4..=9 {
+            // This build initiates: the peer selects from the offer it is sent.
+            let selected_version = offer.iter().copied().filter(|v| *v <= peer_max).max().unwrap();
+            let reply = Message::VersionResponse { selected_version };
+            assert_eq!(process_version_response(&offer, &reply).unwrap(), peer_max);
+
+            // The peer initiates with every version it supports.
+            let peer_offer: Vec<u32> = (4..=peer_max).collect();
+            let reply = process_version_request(&peer_offer).unwrap();
+            assert_eq!(process_version_response(&peer_offer, &reply).unwrap(), peer_max);
+
+            // A selection outside what was sent ends the negotiation.
+            for selected_version in [0, 3, peer_max + 1, u32::MAX] {
+                let reply = Message::VersionResponse { selected_version };
+                assert!(process_version_response(&peer_offer, &reply).is_err());
+            }
+        }
     }
 
     #[test]

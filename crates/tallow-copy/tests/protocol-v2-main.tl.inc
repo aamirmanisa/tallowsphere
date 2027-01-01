@@ -59,6 +59,18 @@ fn main() {
     fails = check("consent: known sender accepted", consent_decision(hash, hash, "", false) == "ok", fails)
     fails = check("consent: --yes does not override mismatch", consent_decision(hash, "f" + hash.slice(1, 64), "", true) == "refuse", fails)
 
+    // Session identity: only the cert proved in the handshake counts.
+    let other = "f" + hash.slice(1, 64)
+    fails = check("session: verified fingerprint accepted", session_verified(hash), fails)
+    fails = check("session: missing or short fingerprint refused", !session_verified("") && !session_verified("abc"), fails)
+    fails = check("consent: no session identity refuses a recorded peer", consent_decision(hash, "", "", false) == "refuse", fails)
+    fails = check("consent: no session identity refuses with --yes", consent_decision("", "", "", true) == "refuse" && consent_decision(hash, "", "", true) == "refuse", fails)
+    fails = check("consent: no session identity refuses with --pin", consent_decision("", "", hash, false) == "refuse" && consent_decision(hash, "", hash, true) == "refuse", fails)
+    fails = check("consent: --pin match accepted", consent_decision("", hash, hash, false) == "record" && consent_decision(hash, hash, hash, false) == "ok", fails)
+    fails = check("consent: --pin mismatch refuses", consent_decision("", other, hash, true) == "refuse", fails)
+    fails = check("data session: same device accepted", same_peer(hash, hash), fails)
+    fails = check("data session: other or missing device refused", !same_peer(hash, other) && !same_peer(hash, "") && !same_peer("", ""), fails)
+
     // Known-peers file.
     var peers = peers_upsert("", "laptop", hash)
     peers = peers_upsert(peers, "nas", "f" + hash.slice(1, 64))

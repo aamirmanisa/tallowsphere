@@ -162,7 +162,9 @@ tallowx discover                            # List tallowx peers on the local ne
 
 **Overwriting:** replacing a file needs free space for the new copy while the old one is still there. If the destination name is a symlink, the link is replaced and its target is left alone.
 
-**Moving:** `move` deletes each source file only after its copy is verified, then removes the folders that are left empty. If something could not be moved, such as a dangling link, its folder stays and the run exits `1`. A folder cannot be copied or moved onto itself, or into or out of itself, even under another name.
+**Moving:** `move` deletes each source file only after its copy is verified, then removes the folders that are left empty. If something could not be moved, such as a dangling link, its folder stays and the run exits `1`. Files behind a link to a folder are copied but not deleted; only the link goes. A folder cannot be copied or moved onto itself, or into or out of itself, even under another name or through a link inside the destination.
+
+**Packing:** `pack` builds the archive beside its final name, reads every file back from it and compares the hashes before it reports success, so it needs free space for the pack plus its largest file. A tree it cannot store completely is refused. `unpack` refuses names that leave the destination, repeat, or lead through a link inside it.
 
 **Exit codes:** `0` ok &nbsp;·&nbsp; `1` failure or verification mismatch &nbsp;·&nbsp; `2` usage / unknown flag.
 
@@ -300,7 +302,7 @@ Linux x86_64 also runs the Arch recipe and checks that the wire helper streams a
 > [!WARNING]
 > Know what `tallowx` intentionally does **not** guarantee before relying on it for system-level backups.
 
-- **Symlinks are dereferenced, not preserved** — Links are copied as regular target files; dangling links are reported and skipped.
+- **Symlinks are dereferenced, not preserved** — Links are copied as regular target files. Dangling links, names that are not valid UTF-8, devices and pipes are reported and skipped; the rest is copied and the run exits `1`, which also blocks `--delete`.
 - **No uid/gid ownership or xattrs/ACLs** — Files are created as the invoking user (`--preserve=all` is out of scope).
 - **Skips trust size + `mtime` by default** — Fast for repeat runs, but won't detect silent in-place corruption that kept size and `mtime` identical. Pass `--checksum` to hash-check skips, or run `verify`. *(Exception: `move` always hash-proves before deleting a source.)*
 - **Encrypted transfers are not fast** — 300 MB took 12 s and 700 MB took 53 s between two processes on one machine, because each chunk is handled on the interpreter. For large trees on a trusted LAN, `--tcp` is much faster (0.5 s for the same 300 MB) and unencrypted.
