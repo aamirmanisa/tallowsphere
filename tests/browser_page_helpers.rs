@@ -298,6 +298,120 @@ fn main() {
     );
 }
 
+/// The Page DOM-domain methods drive CDP DOM.* / Input.* instead of
+/// Runtime.evaluate, and every one of them is now declared in
+/// `stdlib/browser.tl` and lowered to the shared runtime FFI — so the native
+/// and interpreted engines must agree byte-for-byte on this program.
+///
+/// One sequence on the fixture page: query (hit + miss), outer HTML before
+/// and after `dom_set_attribute`, a `dom_click` on a paragraph, focus +
+/// `dom_type` into an input (both must return Ok; the typed text is not
+/// printed because native renders a Result payload string quoted and the
+/// interpreter does not — a pre-existing evaluate difference), and
+/// `dom_get_title`.
+#[test]
+fn dom_domain_methods_agree_across_engines() {
+    if !chrome_available() {
+        eprintln!("skipping: no Chrome on this machine");
+        return;
+    }
+    let program = r##"
+@cra_class(.default)
+@legal(basis: .public_data, purpose: "Page DOM-domain method parity across engines", personal_data: false)
+@persona(id: "dom-parity", cover_class: .researcher, compartment: "parity", fingerprint_seed: "dom-parity-1231")
+@burn_plan(persona: "dom-parity", after: .run, method: .revoke_and_quarantine, artifacts: .quarantine)
+@fingerprint_policy(policy: .normalize, bot_identity: "TallowParity/1.0 (+https://tallow.invalid/bot)", network: .monitored)
+@stealth(profile: .chrome_windows, evasions: .all)
+fn main() {
+    run() match { Ok(_) -> (), Err(e) -> { print("ERR {e}") } }
+}
+@legal(basis: .public_data, purpose: "Page DOM-domain method parity across engines", personal_data: false)
+@stealth(profile: .chrome_windows, evasions: .all)
+fn run() -> Result<i64> {
+    let b = Browser.launch(true)
+    let p = b.new_page()
+    p.set_content("<html><head><title>DomFixture</title></head><body><p class='x'>A</p><input id='f'></body></html>")
+    let qs: Result<i64> = p.dom_query_selector("p.x")
+    let id = qs match { Ok(v) -> v, Err(e) -> { bail "query_selector: {e}" } }
+    print(id > 0)
+    let oh: Result<String> = p.dom_get_outer_html(id)
+    print(oh match { Ok(v) -> v, Err(e) -> { bail "outer_html: {e}" } })
+    let sa: Result<()> = p.dom_set_attribute(id, "data-k", "v")
+    sa match { Ok(_) -> (), Err(e) -> { bail "set_attribute: {e}" } }
+    let oh2: Result<String> = p.dom_get_outer_html(id)
+    print(oh2 match { Ok(v) -> v, Err(e) -> { bail "outer_html after set: {e}" } })
+    let ck: Result<()> = p.dom_click("p.x")
+    ck match { Ok(_) -> (), Err(e) -> { bail "click: {e}" } }
+    let qf: Result<i64> = p.dom_query_selector("#f")
+    let fid = qf match { Ok(v) -> v, Err(e) -> { bail "query input: {e}" } }
+    let fo: Result<()> = p.dom_focus(fid)
+    fo match { Ok(_) -> (), Err(e) -> { bail "focus: {e}" } }
+    let ty: Result<()> = p.dom_type("hello dom")
+    ty match { Ok(_) -> (), Err(e) -> { bail "type: {e}" } }
+    let ti: Result<String> = p.dom_get_title()
+    print(ti match { Ok(v) -> v, Err(e) -> { bail "get_title: {e}" } })
+    let qm: Result<i64> = p.dom_query_selector("table.nope")
+    let miss = qm match { Ok(v) -> v, Err(e) -> { bail "query_selector miss: {e}" } }
+    print(miss == 0)
+    b.close()
+    Ok(0)
+}
+"##;
+    let dir = fixture_dir();
+    let file = dir.join("dom_parity.tl");
+    std::fs::write(&file, program).expect("write program");
+
+    let run = |extra: &[&str]| -> (String, String) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tallow"));
+        cmd.arg("run");
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.arg(&file)
+            .current_dir(workspace_root())
+            .env("TALLOW_ALLOW_DIRECT", "1");
+        let out = cmd.output().expect("run tallow");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "run failed\n{stdout}\n{stderr}");
+        (stdout, stderr)
+    };
+
+    let (native, native_err) = run(&[]);
+    let (interpreted, _) = run(&["--interpret"]);
+    // The native engine must actually have compiled this program, not fallen
+    // back to the interpreter — otherwise the parity assertion is vacuous.
+    assert!(
+        !native_err.contains("native build unavailable")
+            && !native_err.contains("running in the interpreter"),
+        "native engine fell back instead of compiling:\n{native_err}"
+    );
+    let values = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('*'))
+            .map(str::to_string)
+            .collect()
+    };
+    let nv = values(&native);
+    assert_eq!(
+        nv,
+        values(&interpreted),
+        "native and interpreter disagree\nnative: {native}\ninterp: {interpreted}"
+    );
+    assert_eq!(
+        nv,
+        vec![
+            "true".to_string(),
+            "<p class=\"x\">A</p>".to_string(),
+            "<p class=\"x\" data-k=\"v\">A</p>".to_string(),
+            "DomFixture".to_string(),
+            "true".to_string(),
+        ],
+        "dom domain method results:\n{native}\nstderr:\n{native_err}"
+    );
+}
+
 /// The six struct-returning module-level helpers now return what
 /// `stdlib/browser.tl` declares, instead of echoing a primitive — measured
 /// because the interpreter used to answer `Ok(Float)` for `page_throttle_cpu`

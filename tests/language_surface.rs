@@ -540,7 +540,10 @@ fn stdlib_counts_and_routing() {
     // 1254: + recordlink.normalize_name_ascii and the basis-point scorers
     // jaro_winkler_bp / token_set_bp / name_similarity_bp (tallowsphere #100),
     // + io.read_stdin_lines (tallowsphere #102).
-    assert_eq!(fns, 1254, "stdlib function declarations");
+    // 1261: + the Page DOM-domain methods declared for the first time
+    // (dom_query_selector, dom_set_attribute, dom_get_outer_html, dom_focus,
+    // dom_click, dom_type, dom_get_title) — interp + native lowering both wired.
+    assert_eq!(fns, 1261, "stdlib function declarations");
 
     // Routing: every module answers the dispatcher. A bogus function name is
     // used so nothing executes — `None` for the unknown name and `Some` are both
