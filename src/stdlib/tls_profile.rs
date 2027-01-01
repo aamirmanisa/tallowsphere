@@ -11,10 +11,12 @@
 //! - `profile.to_headers()` — matching HTTP headers
 //!
 //! # Profiles
-//! - chrome_131, chrome_130, chrome_120
-//! - firefox_132, firefox_128
-//! - safari_18, safari_17
-//! - edge_131
+//! - chrome_131, firefox_132, safari_18, edge_131
+//!
+//! `firefox_132` is a legacy name: the wreq emulation resolver aliases it to
+//! Firefox 133 (the nearest Firefox emulation wreq ships); name a wreq profile
+//! (e.g. `firefox_139`, `chrome_136`, `chrome_149`) when an exact major
+//! version matters.
 //!
 //! # Version coherence
 //! The `TLSProfile.user_agent` is the single source of truth for the browser

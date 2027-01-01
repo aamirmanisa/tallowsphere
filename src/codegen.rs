@@ -719,6 +719,7 @@ fn method_result_kind(recv_kind: Option<&str>, method: &str) -> Option<String> {
         ("Extract" | "extract", "pattern") => Some("StringArray".to_string()),
         ("env", "args") => Some("StringArray".to_string()),
         ("fs", "read_lines") => Some("StringArray".to_string()),
+        ("io", "read_stdin_lines") => Some("StringArray".to_string()),
         ("fs", "list_dir") | ("fs", "readdir") => Some("StringArray".to_string()),
         // `fs.read_bytes(...)` → "Bytes" (t_70cad4f2). The native VALUE is the
         // base64 text the FFI returns, but a `Bytes` is not a `String`: the
@@ -2334,6 +2335,7 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i32 @tallow_fs_remove_dir_all(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_read_lines(ptr)\n");
         ir.push_str("declare ptr @tallow_fs_list_dir(ptr)\n");
+        ir.push_str("declare ptr @tallow_io_read_stdin_lines()\n");
         ir.push_str("declare i32 @tallow_fs_stat(ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_filecopy_copy_metadata(ptr, ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_time_monotonic_ns()\n");
@@ -2659,6 +2661,12 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare i32 @tallow_page_simulate_human_session(ptr)\n");
         ir.push_str("declare ptr @tallow_page_max_privacy(ptr)\n");
         ir.push_str("declare ptr @tallow_page_dom_get_title(ptr)\n");
+        ir.push_str("declare i64 @tallow_page_dom_query_selector(ptr, ptr)\n");
+        ir.push_str("declare i32 @tallow_page_dom_set_attribute(ptr, i64, ptr, ptr)\n");
+        ir.push_str("declare ptr @tallow_page_dom_get_outer_html(ptr, i64)\n");
+        ir.push_str("declare i32 @tallow_page_dom_focus(ptr, i64)\n");
+        ir.push_str("declare i32 @tallow_page_dom_click(ptr, ptr)\n");
+        ir.push_str("declare i32 @tallow_page_dom_type(ptr, ptr)\n");
         ir.push_str("declare ptr @tallow_page_block_ads(ptr)\n");
         ir.push_str("declare ptr @tallow_page_block_trackers(ptr)\n");
         ir.push_str("declare ptr @tallow_page_disable_adblock(ptr)\n");
@@ -6545,6 +6553,16 @@ void tallow_async_runtime_shutdown(void) {
                                 self.variable_array_elem_is_ptr.insert(name.clone(), true);
                                 self.variable_is_array.insert(name.clone(), true);
                             }
+                            // io.read_stdin_lines() → "StringArray": same native
+                            // array layout as fs.read_lines (`tallow_io_read_stdin_lines`
+                            // in runtime/fs_ffi.rs). Without these flags `.len`
+                            // would strlen the count slot's bytes.
+                            if obj_name == "io" && method == "read_stdin_lines" {
+                                self.browser_variables
+                                    .insert(name.clone(), "StringArray".to_string());
+                                self.variable_array_elem_is_ptr.insert(name.clone(), true);
+                                self.variable_is_array.insert(name.clone(), true);
+                            }
 
                             // Transfer.chunk(...) → []ChunkInfo: a NATIVE array
                             // of heap `%struct.ChunkInfo` records built by
@@ -6654,6 +6672,21 @@ void tallow_async_runtime_shutdown(void) {
                                     | ("Page", "evaluate")
                                     | ("Page", "evaluate_expression") => {
                                         self.variable_result_payload_kind.insert(name.clone(), 2);
+                                    }
+                                    // DOM-domain methods: Result<i64> node id (0
+                                    // when nothing matched), Result<String> HTML /
+                                    // title, or Result<()> unit on success.
+                                    ("Page", "dom_query_selector") => {
+                                        self.variable_result_payload_kind.insert(name.clone(), 0);
+                                    }
+                                    ("Page", "dom_get_outer_html") | ("Page", "dom_get_title") => {
+                                        self.variable_result_payload_kind.insert(name.clone(), 2);
+                                    }
+                                    ("Page", "dom_set_attribute")
+                                    | ("Page", "dom_focus")
+                                    | ("Page", "dom_click")
+                                    | ("Page", "dom_type") => {
+                                        self.variable_result_payload_kind.insert(name.clone(), 5);
                                     }
                                     ("Element", "text")
                                     | ("Element", "inner_html")
@@ -8068,8 +8101,6 @@ void tallow_async_runtime_shutdown(void) {
                     }
                 }
 
-                // 2. Fallback: try all struct layouts (for expressions like fn_call().field)
-                let obj = self.emit_expr(object)?;
                 // 2. Fallback: try all struct layouts (for expressions like fn_call().field)
                 let obj = self.emit_expr(object)?;
                 if let ExprKind::Ident(var_name) = &object.kind {
@@ -11522,7 +11553,7 @@ void tallow_async_runtime_shutdown(void) {
         // Stdlib module dispatch (math, env, time)
         if let ExprKind::Ident(module_name) = &object.kind {
             match module_name.as_str() {
-                "math" | "env" | "time" | "fs" | "json" | "crypto" | "http" | "net" | "db"
+                "math" | "env" | "time" | "fs" | "io" | "json" | "crypto" | "http" | "net" | "db"
                 | "compress" | "regex" | "rand" | "log" | "process" | "url" | "provenance"
                 | "ffi"
                 | "browser" | "Browser" | "llm" | "Llm" | "Mesh" | "mesh" | "FileCopy"
@@ -13951,6 +13982,45 @@ void tallow_async_runtime_shutdown(void) {
         LLValue::new(result_ptr, LLType::ResultPtr)
     }
 
+    /// Wrap an i64 FFI return in a `Result<i64>`: `-1` is the failure sentinel
+    /// (message from `tallow_last_error`, value_type 2); anything else —
+    /// including the `0` that means "no match" — is `Ok(value)` with
+    /// value_type 0 so `match`/print render it as the integer.
+    fn wrap_i64_rc_in_result(&mut self, val_reg: &str) -> LLValue {
+        let result_ptr = self.fresh_reg();
+        self.emit_line(&format!("{result_ptr} = call ptr @malloc(i64 24)"));
+        let is_err = self.fresh_reg();
+        self.emit_line(&format!("{is_err} = icmp eq i64 {val_reg}, -1"));
+        let tag_gep = self.fresh_reg();
+        self.emit_line(&format!(
+            "{tag_gep} = getelementptr %struct.TallowResult, ptr {result_ptr}, i64 0, i32 0"
+        ));
+        let tag = self.fresh_reg();
+        self.emit_line(&format!("{tag} = select i1 {is_err}, i64 1, i64 0"));
+        self.emit_line(&format!("store i64 {tag}, ptr {tag_gep}"));
+        let err_ptr = self.fresh_reg();
+        self.emit_line(&format!("{err_ptr} = call ptr @tallow_last_error()"));
+        let err_i = self.fresh_reg();
+        self.emit_line(&format!("{err_i} = ptrtoint ptr {err_ptr} to i64"));
+        let value = self.fresh_reg();
+        self.emit_line(&format!(
+            "{value} = select i1 {is_err}, i64 {err_i}, i64 {val_reg}"
+        ));
+        let val_gep = self.fresh_reg();
+        self.emit_line(&format!(
+            "{val_gep} = getelementptr %struct.TallowResult, ptr {result_ptr}, i64 0, i32 1"
+        ));
+        self.emit_line(&format!("store i64 {value}, ptr {val_gep}"));
+        let vtype_gep = self.fresh_reg();
+        self.emit_line(&format!(
+            "{vtype_gep} = getelementptr %struct.TallowResult, ptr {result_ptr}, i64 0, i32 2"
+        ));
+        let vtype = self.fresh_reg();
+        self.emit_line(&format!("{vtype} = select i1 {is_err}, i64 2, i64 0"));
+        self.emit_line(&format!("store i64 {vtype}, ptr {vtype_gep}"));
+        LLValue::new(result_ptr, LLType::ResultPtr)
+    }
+
     /// Box a bool-or-Err result as a Tagged value.
     ///
     /// `is_enabled` / `is_visible` yield a bare `true`/`false` on success and
@@ -14178,6 +14248,11 @@ void tallow_async_runtime_shutdown(void) {
             return match (recv.as_deref(), method.as_str()) {
                 (Some("Page"), "title" | "url" | "evaluate" | "evaluate_expression") => Some(2),
                 (Some("Page"), "query_selector") => Some(4),
+                (Some("Page"), "dom_query_selector") => Some(0),
+                (Some("Page"), "dom_get_outer_html" | "dom_get_title") => Some(2),
+                (Some("Page"), "dom_set_attribute" | "dom_focus" | "dom_click" | "dom_type") => {
+                    Some(5)
+                }
                 (Some("Element"), "text" | "inner_html" | "attribute") => Some(2),
                 _ => None,
             };
@@ -15671,6 +15746,114 @@ void tallow_async_runtime_shutdown(void) {
                     obj.reg
                 ));
                 Ok(self.wrap_ptr_in_result(&reg))
+            }
+            // DOM-domain accessors. Every one lowers to the shared runtime FFI so
+            // both planes drive the same CDP DOM/Input commands — never
+            // Runtime.evaluate. Omitted arguments take the interpreter's defaults
+            // (0 for node ids, "" for strings).
+            ("Page", "dom_query_selector") => {
+                let sel_str = match args.first() {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_string(&v)?
+                    }
+                    None => self.intern_string(""),
+                };
+                let node = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{node} = call i64 @tallow_page_dom_query_selector(ptr {}, ptr {sel_str})",
+                    obj.reg
+                ));
+                Ok(self.wrap_i64_rc_in_result(&node))
+            }
+            ("Page", "dom_set_attribute") => {
+                let node_id = match args.first() {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_i64(&v)?
+                    }
+                    None => "0".to_string(),
+                };
+                let name_str = match args.get(1) {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_string(&v)?
+                    }
+                    None => self.intern_string(""),
+                };
+                let value_str = match args.get(2) {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_string(&v)?
+                    }
+                    None => self.intern_string(""),
+                };
+                let rc = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{rc} = call i32 @tallow_page_dom_set_attribute(ptr {}, i64 {node_id}, ptr {name_str}, ptr {value_str})",
+                    obj.reg
+                ));
+                Ok(self.wrap_rc_in_result(&rc))
+            }
+            ("Page", "dom_get_outer_html") => {
+                let node_id = match args.first() {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_i64(&v)?
+                    }
+                    None => "0".to_string(),
+                };
+                let reg = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{reg} = call ptr @tallow_page_dom_get_outer_html(ptr {}, i64 {node_id})",
+                    obj.reg
+                ));
+                Ok(self.wrap_ptr_in_result(&reg))
+            }
+            ("Page", "dom_focus") => {
+                let node_id = match args.first() {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_i64(&v)?
+                    }
+                    None => "0".to_string(),
+                };
+                let rc = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{rc} = call i32 @tallow_page_dom_focus(ptr {}, i64 {node_id})",
+                    obj.reg
+                ));
+                Ok(self.wrap_rc_in_result(&rc))
+            }
+            ("Page", "dom_click") => {
+                let sel_str = match args.first() {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_string(&v)?
+                    }
+                    None => self.intern_string(""),
+                };
+                let rc = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{rc} = call i32 @tallow_page_dom_click(ptr {}, ptr {sel_str})",
+                    obj.reg
+                ));
+                Ok(self.wrap_rc_in_result(&rc))
+            }
+            ("Page", "dom_type") => {
+                let text_str = match args.first() {
+                    Some(arg) => {
+                        let v = self.emit_expr(&arg.value)?;
+                        self.coerce_to_string(&v)?
+                    }
+                    None => self.intern_string(""),
+                };
+                let rc = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{rc} = call i32 @tallow_page_dom_type(ptr {}, ptr {text_str})",
+                    obj.reg
+                ));
+                Ok(self.wrap_rc_in_result(&rc))
             }
             // `wait_for_actionable(timeout_ms)` — the default (30000 ms) is stated
             // in BOTH callers, here and the interpreter arm, so an omitted argument
@@ -18115,6 +18298,13 @@ void tallow_async_runtime_shutdown(void) {
 
         // Emit each arm body
         let mut results = Vec::new();
+        // Merge type from the FIRST arm's result; every later arm is coerced to
+        // it inside its own block. Coercing at the merge label would place the
+        // conversion ahead of the phi (an arm that ended in `ret` reaches the
+        // merge from an after.ret block), which LLVM rejects: "instruction
+        // expected to be numbered '%57' or greater" — measured on a bail arm in
+        // a Result match that had never reached clang before.
+        let mut merge_ty: Option<LLType> = None;
         for (i, arm) in arms.iter().enumerate() {
             self.body.push_str(&format!("{}:\n", case_labels[i]));
 
@@ -18238,8 +18428,17 @@ void tallow_async_runtime_shutdown(void) {
                 _ => {}
             }
 
-            let val = self.emit_expr(&arm.body)?;
+            let mut val = self.emit_expr(&arm.body)?;
             let exit_label = self.current_label();
+            match &merge_ty {
+                Some(ty) => {
+                    if val.ty != *ty {
+                        let coerced = self.coerce(&val, ty)?;
+                        val = LLValue::new(coerced, ty.clone());
+                    }
+                }
+                None => merge_ty = Some(val.ty.clone()),
+            }
             self.emit_line(&format!("br label %{merge_label}"));
             results.push((val, exit_label));
         }
@@ -18254,12 +18453,7 @@ void tallow_async_runtime_shutdown(void) {
             // Add entry for the default fallthrough block (if no wildcard arm)
             // No PHI entry for the no-match path: it never reaches this merge.
             for (val, label) in &results {
-                let coerced = if val.ty != *ty {
-                    self.coerce(val, ty)?
-                } else {
-                    val.reg.clone()
-                };
-                phi_args.push(format!("[ {coerced}, %{label} ]"));
+                phi_args.push(format!("[ {}, %{label} ]", val.reg));
             }
             self.emit_line(&format!(
                 "{phi} = phi {} {}",
@@ -27450,6 +27644,7 @@ impl<'a> CodeGen<'a> {
             "env" => self.emit_stdlib_env(method, args),
             "time" => self.emit_stdlib_time(method, args),
             "fs" => self.emit_stdlib_fs(method, args),
+            "io" => self.emit_stdlib_io(method, args),
             "json" => self.emit_stdlib_json(method, args),
             "crypto" => self.emit_stdlib_crypto(method, args),
             "http" => self.emit_stdlib_http(method, args),
@@ -30066,6 +30261,43 @@ impl<'a> CodeGen<'a> {
             "stat" => Ok(Some(self.emit_fs_stat(args)?)),
             "read_bytes" => Ok(Some(self.emit_fs_read_bytes(args)?)),
             "write_bytes" => Ok(Some(self.emit_fs_write_bytes(args)?)),
+            _ => Ok(None),
+        }
+    }
+
+    // ── IO module codegen ──────────────────────────────────────────────────
+
+    fn emit_stdlib_io(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+    ) -> Result<Option<LLValue>, String> {
+        match method {
+            "read_stdin_lines" => {
+                // io.read_stdin_lines() -> native string array of the stdin
+                // lines (runtime::fs_ffi::tallow_io_read_stdin_lines), the same
+                // native array layout fs.read_lines returns, so `.len`, `[i]`
+                // and `for x in arr` work in compiled code. A null return is a
+                // read failure and fails closed, matching the interpreter.
+                if !args.is_empty() {
+                    return Err("io.read_stdin_lines takes no arguments".into());
+                }
+                let arr = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{arr} = call ptr @tallow_io_read_stdin_lines()"
+                ));
+                let is_null = self.fresh_reg();
+                self.emit_line(&format!("{is_null} = icmp eq ptr {arr}, null"));
+                let ok_b = self.fresh_label("stdinlinesok");
+                let fail_b = self.fresh_label("stdinlinesfail");
+                self.emit_line(&format!("br i1 {is_null}, label %{fail_b}, label %{ok_b}"));
+                self.body.push_str(&format!("{fail_b}:\n"));
+                let err_reg = self.fresh_reg();
+                self.emit_line(&format!("{err_reg} = call ptr @tallow_last_error()"));
+                self.emit_fatal_exit1("io.read_stdin_lines: ", &err_reg);
+                self.body.push_str(&format!("{ok_b}:\n"));
+                Ok(Some(LLValue::new(arr, LLType::I8Ptr)))
+            }
             _ => Ok(None),
         }
     }

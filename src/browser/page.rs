@@ -3335,12 +3335,18 @@ impl Page {
     }
 
     /// Get page title via DOM.getDocument (no Runtime.evaluate).
+    ///
+    /// Depth 3, not 1: the walk below needs document → html → head → title →
+    /// text node. Measured on https://example.com (Chromium 151,
+    /// chrome-headless-shell): depth 1 (592 B) and depth 2 (894 B) return no
+    /// <title> node so this returned "" while `title()` said "Example Domain";
+    /// depth 3 (6,233 B) carries the text node, depth 4 costs more for nothing.
     pub async fn dom_get_title(&self) -> Result<String, BrowserError> {
         let result = self
             .client
             .send_command_with_session(
                 "DOM.getDocument",
-                Some(serde_json::json!({"depth": 1})),
+                Some(serde_json::json!({"depth": 3})),
                 &self.session_id,
             )
             .await?;
@@ -3556,73 +3562,25 @@ impl Page {
             .to_string())
     }
 
-    /// Apply standard anti-detection evasions to bypass bot detection.
-    /// Injects scripts that:
-    /// - Hide navigator.webdriver flag
-    /// - Fake navigator.plugins length
-    /// - Override chrome.runtime (headless detection vector)
-    /// - Patch permissions API
-    /// - Fix WebGL vendor renderer strings
+    /// Apply the profile-based stealth evasion scripts (default desktop
+    /// profile: [`StealthProfile::chrome_windows`]).
+    ///
+    /// This used to hand-write its own evasions with fixed values (Intel Iris
+    /// OpenGL Engine, 8 cores, en-US, an Edge/NaCl plugin mix) and the
+    /// anti-bot bootstrap called it *after* `apply_stealth(profile)`, so those
+    /// constants overwrote the profile's coherent WebGL renderer, languages,
+    /// hardwareConcurrency and deviceMemory — a macOS profile reporting an
+    /// Apple M2 GPU was relabelled Intel Iris. The `stealth` module's
+    /// profile-driven scripts are now the single source of truth, so this
+    /// standalone entry point (kept for the `.tl` FFI) injects the same stack
+    /// a real profile produces. Prefer `apply_stealth(profile)` in Rust.
     pub async fn apply_stealth_evasions(&self) -> Result<(), BrowserError> {
-        let evasions = r#"
-// Hide webdriver flag — this is the #1 detection vector
-Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-
-// Fake plugins — headless Chrome has 0 plugins, real Chrome has 5+
-Object.defineProperty(navigator, 'plugins', {
-    get: () => {
-        const plugins = [
-            {name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format'},
-            {name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: ''},
-            {name: 'Native Client', filename: 'internal-nacl-plugin', description: ''},
-            {name: 'Widevine Content Decryption Module', filename: 'widevinecdmadapter.dll', description: 'Widevine Content Decryption Module'},
-            {name: 'Microsoft Edge PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: ''},
-        ];
-        plugins.item = (i) => plugins[i] || null;
-        plugins.namedItem = (name) => plugins.find(p => p.name === name) || null;
-        plugins.refresh = () => {};
-        Object.setPrototypeOf(plugins, PluginArray.prototype);
-        return plugins;
-    }
-});
-
-// Fix languages — headless often returns empty
-function __tallowSet(target, prop, value) {
-    try {
-        Object.defineProperty(target, prop, {get: () => value, configurable: true});
-    } catch (e) {
-        // Non-configurable in this build: the real value stays, and a throw
-        // here would abort the rest of the init script.
-    }
-}
-__tallowSet(navigator, 'languages', ['en-US', 'en']);
-__tallowSet(navigator, 'hardwareConcurrency', 8);
-__tallowSet(navigator, 'deviceMemory', 8);
-
-// Override permissions API
-const originalQuery = window.navigator.permissions?.query;
-if (originalQuery) {
-    window.navigator.permissions.query = (parameters) => (
-        parameters.name === 'notifications' ?
-        Promise.resolve({state: Notification.permission}) :
-        originalQuery(parameters)
-    );
-}
-
-// Hide Chrome automation extension
-Object.defineProperty(document, 'hidden', {get: () => false});
-Object.defineProperty(document, 'visibilityState', {get: () => 'visible'});
-
-// Fix WebGL vendor strings (headless shows different values)
-const getParameter = WebGLRenderingContext.prototype.getParameter;
-WebGLRenderingContext.prototype.getParameter = function(parameter) {
-    if (parameter === 37445) return 'Intel Inc.';
-    if (parameter === 37446) return 'Intel Iris OpenGL Engine';
-    return getParameter.call(this, parameter);
-};
-"#;
-        self.add_init_script(evasions).await?;
-        Ok(())
+        stealth::inject_stealth_scripts(
+            &self.client,
+            &self.session_id,
+            &StealthProfile::chrome_windows(),
+        )
+        .await
     }
 
     /// Remove a previously injected initialization script by identifier.

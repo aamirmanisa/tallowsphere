@@ -167,6 +167,18 @@ const STEALTH_LAUNCH_FLAGS: [&str; 23] = [
     "--mute-audio",
 ];
 
+/// Engine-level egress hardening. Applied whenever stealth mode is on or the
+/// launch is proxied: keeps WebRTC from sending UDP outside the proxy (the JS
+/// `RTCPeerConnection` wrapper cannot reach dedicated workers, so this flag is
+/// the actual enforcement), disables QUIC (no HTTP/3 fingerprint stack), and
+/// turns off DNS prefetch / ping probes.
+const EGRESS_HARDENING_FLAGS: [&str; 4] = [
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-quic",
+    "--dns-prefetch-disable",
+    "--no-pings",
+];
+
 /// **Explicit opt-out only — not used by any preset.** Disables Chrome site
 /// isolation (`IsolateOrigins` + `site-per-process`).
 ///
@@ -715,7 +727,11 @@ impl BrowserProcess {
         // `Some` once the proxy branch below starts a credential-injection
         // relay; moved into whichever `BrowserProcess` construction runs.
         let mut socks_shim_guard: Option<super::socks_shim::SocksShimGuard> = None;
+        // True once a proxy route (PAC or `--proxy-server`) is handed to
+        // Chrome; drives the engine-level egress hardening below.
+        let mut proxy_in_use = false;
         if let Some(ref pac) = config.proxy_pac {
+            proxy_in_use = true;
             cmd.arg(format!("--proxy-pac-url={pac}"));
             cmd.arg(CHROME_PROXY_BYPASS_LIST);
         } else {
@@ -762,9 +778,18 @@ impl BrowserProcess {
                 } else {
                     strip_proxy_credentials(&proxy)
                 };
+                proxy_in_use = true;
                 cmd.arg(format!("--proxy-server={proxy_arg}"));
                 cmd.arg(CHROME_PROXY_BYPASS_LIST);
             }
+        }
+
+        // Engine-level egress hardening (WebRTC UDP / QUIC / prefetch): applies
+        // whenever stealth is on (a headed stealth launch leaks WebRTC the same
+        // way) or the launch is proxied. The JS RTCPeerConnection wrapper cannot
+        // reach dedicated workers, so these flags are the actual enforcement.
+        if config.stealth || proxy_in_use {
+            cmd.args(EGRESS_HARDENING_FLAGS);
         }
 
         // User data directory — a per-run, owner-only (0700) directory keyed on
@@ -2645,6 +2670,12 @@ mod tests {
             argv.contains("--disable-blink-features=AutomationControlled"),
             "expected the stealth preset in argv: {argv}"
         );
+        for f in EGRESS_HARDENING_FLAGS {
+            assert!(
+                argv.contains(f),
+                "stealth launch argv missing egress hardening flag {f}: {argv}"
+            );
+        }
         for f in argv.split_whitespace() {
             assert!(!disables_site_isolation(f), "stealth launch argv disables site isolation: {f}");
         }
@@ -2753,6 +2784,18 @@ mod tests {
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--disable-blink-features=AutomationControlled"));
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--use-gl=swiftshader"));
         assert!(STEALTH_LAUNCH_FLAGS.contains(&"--enable-features=NetworkService,NetworkServiceInProcess"));
+    }
+
+    #[test]
+    fn egress_hardening_flags_cover_webrtc_quic_and_prefetch() {
+        // Engine-level egress lock (stealth or proxied launches): WebRTC must
+        // not send UDP around the proxy, QUIC stays off (no HTTP/3 fingerprint
+        // stack), prefetch and ping probes are disabled.
+        assert!(EGRESS_HARDENING_FLAGS
+            .contains(&"--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(EGRESS_HARDENING_FLAGS.contains(&"--disable-quic"));
+        assert!(EGRESS_HARDENING_FLAGS.contains(&"--dns-prefetch-disable"));
+        assert!(EGRESS_HARDENING_FLAGS.contains(&"--no-pings"));
     }
 }
 

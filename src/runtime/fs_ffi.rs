@@ -124,6 +124,38 @@ pub unsafe extern "C" fn tallow_fs_read_lines(path: *const c_char) -> *mut c_voi
     }
 }
 
+/// `io.read_stdin_lines()` -> native array of standard input's lines, or null
+/// (with `tallow_last_error` set) when stdin cannot be read.
+///
+/// Reads the process's own standard input to EOF instead of opening
+/// `/dev/stdin`, so it works on Windows too (issue #102). Splits on newlines
+/// exactly as the interpreter does (`src/stdlib/io.rs`): `str::lines()` drops
+/// the trailing empty element a final newline would produce and handles CRLF.
+///
+/// # Safety
+///
+/// Takes no pointers; callable from any generated code. The returned array uses
+/// the native array layout (`native_array`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_io_read_stdin_lines() -> *mut c_void {
+    use std::io::Read;
+
+    let mut text = String::new();
+    match std::io::stdin().read_to_string(&mut text) {
+        Ok(_) => {
+            let slots: Vec<i64> = text
+                .lines()
+                .map(|line| string_to_cstr(line) as i64)
+                .collect();
+            native_array(slots)
+        }
+        Err(e) => {
+            set_last_error(e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// `FileCopy.copy_metadata(src, dst)` -> bytes copied (or -1 with
 /// `tallow_last_error`), `out[0] = metadata_preserved`, `out[1] = mtime_preserved`.
 ///

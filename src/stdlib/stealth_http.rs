@@ -17,22 +17,39 @@
 
 use std::time::Duration;
 
-/// Map a `tls_profile` name (see `stdlib/tls_profile.rs`) to a wreq emulation.
-fn emulation_for(profile: &str) -> wreq_util::Profile {
+/// Canonical comparison key for a profile name: lowercase, alphanumerics only.
+///
+/// `wreq_util::Profile`'s debug names (`Chrome136`, `SafariIos17_2`) and the
+/// wire-style strings callers use (`chrome_136`, `safari_ios_17.2`) collapse
+/// to the same key, so one lookup covers every profile wreq ships (up to
+/// `chrome_149` / `firefox_151` at this dependency) without a hand-kept table.
+fn profile_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Resolve a `tls_profile` name (see `stdlib/tls_profile.rs`) to a wreq
+/// emulation, or `None` when wreq has no such profile.
+///
+/// No silent default: the previous version fell back to Chrome 136 for every
+/// unknown name (including `tls_profile`'s own `firefox_132`), so a caller that
+/// asked for Firefox silently got a Chrome ClientHello that contradicts its
+/// Firefox User-Agent — a fingerprint mismatch worse than no impersonation.
+/// `firefox_132` (which wreq never shipped) aliases to the nearest Firefox
+/// emulation, Firefox 133; callers that need an exact version should name one
+/// wreq actually has.
+pub fn emulation_for(profile: &str) -> Option<wreq_util::Profile> {
     use wreq_util::Profile;
-    match profile {
-        "chrome_137" => Profile::Chrome137,
-        "chrome_136" => Profile::Chrome136,
-        "chrome_135" => Profile::Chrome135,
-        "chrome_131" => Profile::Chrome131,
-        "firefox_139" => Profile::Firefox139,
-        "firefox_136" => Profile::Firefox136,
-        "firefox_128" => Profile::Firefox128,
-        "safari_18" => Profile::Safari18,
-        "edge_134" => Profile::Edge134,
-        "edge_131" => Profile::Edge131,
-        _ => Profile::Chrome136,
+    let mut key = profile_key(profile);
+    if key == "firefox132" {
+        key = profile_key("firefox_133");
     }
+    Profile::VARIANTS
+        .iter()
+        .copied()
+        .find(|p| profile_key(&format!("{p:?}")) == key)
 }
 
 /// Build a browser-impersonated `wreq` client for the given TLS profile,
@@ -41,8 +58,19 @@ fn emulation_for(profile: &str) -> wreq_util::Profile {
 ///
 /// Timeout defaults to 30s; override per-request if needed.
 pub fn client(profile: &str, proxy: Option<&str>) -> wreq::Client {
+    let emulation = match emulation_for(profile) {
+        Some(p) => p,
+        None => {
+            eprintln!(
+                "stealth-http: unknown TLS profile '{profile}' — falling back to chrome_136 \
+                 (use a wreq profile name such as chrome_136, chrome_149, firefox_136, \
+                 firefox_133, safari_18, edge_131)"
+            );
+            wreq_util::Profile::Chrome136
+        }
+    };
     let mut builder = wreq::Client::builder()
-        .emulation(emulation_for(profile))
+        .emulation(emulation)
         // No implicit follow — docs/spec/EGRESS-REDIRECTS.md req. 1, and req. 7
         // for this plane specifically. A 3xx is a status to report, never a
         // request this client makes on its own: the register authorised the URL
@@ -399,7 +427,7 @@ mod redirect_measurement {
     /// `.emulation(...).timeout(...)` chain with no `.redirect(...)` call.
     fn unconfigured_builder_client() -> wreq::Client {
         wreq::Client::builder()
-            .emulation(super::emulation_for(PROFILE))
+            .emulation(super::emulation_for(PROFILE).expect("PROFILE must resolve"))
             .timeout(Duration::from_secs(5))
             .build()
             .expect("build unconfigured wreq client")
@@ -456,5 +484,49 @@ mod redirect_measurement {
             h.listed.hits(),
             h.unlisted.hits()
         );
+    }
+}
+
+#[cfg(test)]
+mod profile_resolution {
+    use super::*;
+
+    /// Every profile `stdlib/tls_profile.rs` advertises must resolve to an
+    /// emulation in the same browser family — a Firefox name must never
+    /// silently resolve to Chrome.
+    #[test]
+    fn tls_profile_names_resolve_to_matching_family() {
+        for (name, family) in [
+            ("chrome_131", "Chrome"),
+            ("firefox_132", "Firefox"),
+            ("safari_18", "Safari"),
+            ("edge_131", "Edge"),
+        ] {
+            let p = emulation_for(name).unwrap_or_else(|| panic!("{name} must resolve"));
+            let dbg = format!("{p:?}");
+            assert!(dbg.starts_with(family), "{name} resolved to {dbg}");
+        }
+    }
+
+    #[test]
+    fn unknown_profile_is_none_not_chrome() {
+        for name in ["", "netscape_4", "chrome_999", "not_a_browser"] {
+            assert!(emulation_for(name).is_none(), "{name} must not resolve");
+        }
+    }
+
+    /// The lookup reads `wreq_util::Profile::VARIANTS`, so newer wreq profiles
+    /// are reachable by their wire name without editing a table here.
+    #[test]
+    fn wreq_wire_names_are_reachable() {
+        for name in ["chrome_137", "chrome_149", "firefox_139", "safari_18", "edge_134"] {
+            assert!(emulation_for(name).is_some(), "{name} should resolve");
+        }
+    }
+
+    #[test]
+    fn firefox_132_alias_is_firefox_not_chrome() {
+        let p = emulation_for("firefox_132").expect("alias resolves");
+        assert!(format!("{p:?}").starts_with("Firefox"));
     }
 }

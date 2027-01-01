@@ -501,6 +501,17 @@ pub fn canvas_evasion_script(profile: &StealthProfile) -> String {
         return origToDataURL.call(this, type, quality);
     }};
 
+    // Close the toBlob() analogue: a fingerprint can read blob pixels without
+    // ever calling toDataURL. Running the same content-keyed noise pass first
+    // makes the blob identical to the noised canvas.
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function(cb, type, quality) {{
+        if (this.width > 0 && this.height > 0) {{
+            try {{ this.toDataURL(type, quality); }} catch (e) {{}}
+        }}
+        return origToBlob.call(this, cb, type, quality);
+    }};
+
     // Override WebGL VENDOR/RENDERER
     const getParam = WebGLRenderingContext.prototype.getParameter;
     WebGLRenderingContext.prototype.getParameter = function(param) {{
@@ -520,6 +531,41 @@ pub fn canvas_evasion_script(profile: &StealthProfile) -> String {
             if (param === 0x9246) return '{webgl_renderer}';
             return getParam2.call(this, param);
         }};
+    }}
+
+    // WEBGL_debug_renderer_info: getParameter() above answers the UNMASKED_*
+    // enums, but the live extension object is a second path to the real GPU.
+    // Return a frozen compatibility shim carrying the standard enum constants
+    // (so getParameter(ext.UNMASKED_RENDERER_WEBGL) still resolves to the
+    // spoofed value) instead of the browser's extension object, and keep the
+    // name visible in getSupportedExtensions() so feature-detection matches
+    // stock Chrome.
+    const __tallowDebugExt = Object.freeze({{
+        UNMASKED_VENDOR_WEBGL: 0x9245,
+        UNMASKED_RENDERER_WEBGL: 0x9246
+    }});
+    function __tallowExtShim(proto) {{
+        if (!proto) return;
+        if (proto.getExtension) {{
+            const origGetExt = proto.getExtension;
+            proto.getExtension = function(name) {{
+                if (name === 'WEBGL_debug_renderer_info') return __tallowDebugExt;
+                return origGetExt.call(this, name);
+            }};
+        }}
+        if (proto.getSupportedExtensions) {{
+            const origSupported = proto.getSupportedExtensions;
+            proto.getSupportedExtensions = function() {{
+                const list = origSupported.call(this) || [];
+                return list.indexOf('WEBGL_debug_renderer_info') >= 0
+                    ? list
+                    : list.concat(['WEBGL_debug_renderer_info']);
+            }};
+        }}
+    }}
+    __tallowExtShim(WebGLRenderingContext.prototype);
+    if (typeof WebGL2RenderingContext !== 'undefined') {{
+        __tallowExtShim(WebGL2RenderingContext.prototype);
     }}
 }})();
 "#,
@@ -1008,6 +1054,47 @@ mod tests {
         assert!(script.contains("NVIDIA"), "should contain WebGL renderer");
         assert!(script.contains("0x1F00"), "should check WebGL VENDOR param");
         assert!(script.contains("0x9246"), "should check UNMASKED_RENDERER param");
+    }
+
+    #[test]
+    fn canvas_evasion_shims_debug_renderer_info_and_toblob() {
+        let p = StealthProfile::chrome_windows();
+        let script = canvas_evasion_script(&p);
+        // The live extension object must not be handed out — a frozen shim
+        // with the standard enum constants is returned instead.
+        assert!(script.contains("WEBGL_debug_renderer_info"));
+        assert!(script.contains("__tallowDebugExt"));
+        assert!(script.contains("getSupportedExtensions"));
+        assert!(script.contains("__tallowExtShim(WebGL2RenderingContext.prototype)"));
+        // toBlob must go through the same noise pass as toDataURL.
+        assert!(script.contains("HTMLCanvasElement.prototype.toBlob"));
+    }
+
+    #[test]
+    fn generated_canvas_script_parses_as_javascript() {
+        // Guards against malformed template escaping in the generated JS.
+        // Skips silently when node is not installed.
+        let Ok(v) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !v.status.success() {
+            return;
+        }
+        let p = StealthProfile::chrome_windows();
+        let script = canvas_evasion_script(&p);
+        let path = std::env::temp_dir().join(format!("tallow_canvas_evasion_{}.js", std::process::id()));
+        std::fs::write(&path, &script).unwrap();
+        let out = std::process::Command::new("node")
+            .arg("--check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            out.status.success(),
+            "canvas evasion script fails JS parse: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]

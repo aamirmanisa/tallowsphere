@@ -276,7 +276,11 @@ tls_codec = { version = "0.4", optional = true }
 # ureq/rustls path (whose rustls ClientHello is flagged by Akamai/Cloudflare).
 # To force the pure-rustls fallback, build with --no-default-features.
 # NOTE: enabling this requires `cmake` (BoringSSL via boring-sys2).
-default = ["stealth-http", "circumvention"]
+# `http2-fingerprint` is ON by default too: it only gates the h2 client in
+# `src/browser/http2_fingerprint.rs` (the ureq/HTTP-1.1 interpreter path is
+# untouched), and off-by-default left raw HTTP/2 with h2's default SETTINGS
+# fingerprint.
+default = ["stealth-http", "circumvention", "http2-fingerprint"]
 # MLS (RFC 9420) via openmls — opt-in. It pulls ml-kem 0.3, which conflicts
 # with the tree's pinned ml-kem 0.2 / kem 0.3.0-pre.0 stack; enabling this
 # requires migrating the ML-KEM arms first. See docs/security/crypto-*.md.
@@ -338,8 +342,9 @@ stealth-http = ["dep:wreq", "dep:wreq-util"]
 circumvention = []
 # Enables the real `h2` HTTP/2 client in `src/browser/http2_fingerprint.rs`
 # that emits browser-accurate SETTINGS frames, pseudo-header ordering, and
-# the connection WINDOW_UPDATE delta. OFF by default so the ureq HTTP/1.1
-# path used by the interpreter/runtime stays byte-for-byte unchanged.
+# the connection WINDOW_UPDATE delta. ON by default (it gates only the h2
+# client; the ureq HTTP/1.1 path used by the interpreter/runtime is
+# byte-for-byte unchanged). `--no-default-features` still builds minimal.
 http2-fingerprint = ["dep:h2"]
 # Real columnar (Arrow/Parquet) storage backend in `src/browser/storage.rs`.
 # When OFF (default), `ParquetBackend` remains the zero-dep JSON-lines stand-in.

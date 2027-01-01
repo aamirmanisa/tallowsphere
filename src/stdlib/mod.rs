@@ -30,6 +30,7 @@ pub mod forensics;
 pub mod fs;
 pub mod html;
 pub mod http;
+pub mod io;
 pub mod io_backend;
 pub mod json;
 pub mod log;
@@ -224,6 +225,7 @@ pub fn dispatch(module: &str, function: &str, args: Vec<Value>) -> Option<Stdlib
         "fs" => fs::dispatch(function, args),
         "html" => html::dispatch(function, args),
         "http" => http::dispatch(function, args),
+        "io" => io::dispatch(function, args),
         "json" => json::dispatch(function, args),
         "log" => log::dispatch(function, args),
         "market" => market::dispatch(function, args),
@@ -418,7 +420,7 @@ const REGISTERED_MODULES: &[&str] = &[
     "algos", "browser", "compress", "copy", "ffi",
     "crypto", "deals", "docs", "edgar",
     "env", "filter", "filings", "forensics",
-    "fs", "html", "http", "json",
+    "fs", "html", "http", "io", "json",
     "log", "market", "math", "mesh",
     "net", "osint", "process", "rand",
     "regex", "time", "topology", "transfer", "transfer_net",
