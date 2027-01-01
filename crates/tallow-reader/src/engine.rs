@@ -17,6 +17,11 @@ use tallow::scope::Refusal;
 
 use crate::job::{JobError, OnDrop, run_limited};
 
+/// Desktop Chrome UA. Mirrors `BROWSER_UA` in routes/img.rs; the mirror rungs
+/// need a browser-grade UA or the archives serve their bot interstitial.
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+
 /// POST /extract request body.
 #[derive(Debug, Deserialize)]
 pub struct ExtractRequest {
@@ -61,13 +66,85 @@ impl ExtractResult {
     }
 }
 
+/// Last rung of the paywall ladder: fetch `https://r.jina.ai/<url>`.
+///
+/// Ported from the Python `_extract_via_jina` (reader_service.py:2212). Called
+/// by `/summary` and `/tags` when the browser extraction produced no content
+/// (paywall / blocked). Returns None when jina reports a refusal or the body
+/// is too short to be an article.
+///
+/// Contract mirrored from Python: `Warning:` in the first 400 chars means
+/// either a CAPTCHA/access challenge or an upstream `returned error` — both
+/// are failures, not content. A `jina reader` marker without `url source`
+/// means jina had no page to return.
+pub async fn jina_extract(url: &str) -> Option<ExtractResult> {
+    let target = format!("https://r.jina.ai/{url}");
+    // This workspace builds reqwest without its ring fallback, so building a
+    // client with no process CryptoProvider panics ("No provider set",
+    // reqwest/src/async_impl/client.rs:767). Install one first. It was latent
+    // until the /extract mirror ladder started reaching this rung.
+    tallow::net::tls_provider::ensure_installed();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(&target)
+        .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (compatible; tallow-reader)")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    if text.len() < 200 {
+        return None;
+    }
+    let head = text.chars().take(400).collect::<String>().to_lowercase();
+    if head.contains("warning:")
+        && (head.contains("captcha") || head.contains("access") || head.contains("returned error"))
+    {
+        return None;
+    }
+    if head.contains("jina reader") && !head.contains("url source") {
+        return None;
+    }
+    // jina returns markdown; the first heading-ish line is the title.
+    let title = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(6)
+        .map(|l| l.trim())
+        .find(|l| {
+            let low = l.to_lowercase();
+            !low.starts_with("title:")
+                && !low.starts_with("url source:")
+                && !low.starts_with("warning:")
+                && !low.starts_with("markdown content")
+        })
+        .unwrap_or("")
+        .to_string();
+    Some(ExtractResult {
+        url: url.to_string(),
+        title,
+        length: text.len(),
+        content: text,
+        source: "jina-reader".to_string(),
+        member: false,
+        exit_ip: None,
+        error: None,
+        cookies: HashMap::new(),
+    })
+}
+
 /// Run one full stealth extraction against the appropriate pool.
 ///
 /// `anon=false` → default egress pool (Tor-routed since 2026-09-28: the
 ///               T-207 zone lockdown refuses unproxied browser egress and
 ///               Chromium can't present SOCKS credentials — see the pool
 ///               note in main.rs).
-/// `anon=true`  → Tor-backed pool (socks5://127.0.0.1:9050).
+/// `anon=true`  → Tor-backed pool (socks5://127.0.0.1:<tor_socks_port()>).
 ///
 /// `limit` bounds the whole job, from waiting for a pool slot to the last
 /// read. A job that exceeds it, or whose caller goes away, is stopped.
@@ -104,7 +181,13 @@ async fn extract_job(
     // Fail fast if an anon (Tor) request arrives while Tor is down, rather
     // than letting the browser hang trying to connect through a dead SOCKS.
     if anon && !tor_up() {
-        return Ok(ExtractResult::error(url, "anonymous mode requested but Tor (127.0.0.1:9050) is not up"));
+        return Ok(ExtractResult::error(
+            url,
+            format!(
+                "anonymous mode requested but Tor (127.0.0.1:{}) is not up",
+                tallow::runtime::fetch::tor_socks_port()
+            ),
+        ));
     }
 
     let handle = match target.acquire().await {
@@ -208,14 +291,145 @@ async fn extract_job(
         result.cookies = map;
     }
 
+    // Mirror ladder on a browser-rung failure. The Python runs these inside
+    // extract_generic, so /extract gets them too (reader_service.py:2060-2110:
+    // reader-proxy ladder jina → wayback/web/2/ → archive.is, then the archive
+    // chain). A mirror serves the SAME url without the paywall. Only attempt
+    // them when the browser produced nothing readable — a working browser
+    // extraction is always preferred.
+    if result.error.is_some() || result.content.trim().len() < 80 {
+        if let Some(j) = jina_extract(url).await {
+            return Ok(j);
+        }
+        if let Some(j) = wayback2_extract(url, anon).await {
+            return Ok(j);
+        }
+        if let Some(j) = archive_is_extract(url, anon).await {
+            return Ok(j);
+        }
+    }
+
     Ok(result)
 }
 
+/// Reader-proxy rung: fetch `https://web.archive.org/web/2/<url>` (the "recent
+/// snapshot" alias smry.ai uses). Ported from `_extract_via_wayback2`
+/// (reader_service.py:2258).
+///
+/// This rung exists because it fetches the SAME url from a mirror that is not
+/// paywalled. With r.jina.ai now answering 401 to anonymous callers, wayback 2
+/// and archive.is are the rungs that still carry a paywalled article.
+pub async fn wayback2_extract(url: &str, anon: bool) -> Option<ExtractResult> {
+    let target = format!("https://web.archive.org/web/2/{url}");
+    mirror_extract(url, &target, anon, "wayback-2", 12).await
+}
+
+/// Reader-proxy rung: fetch `https://archive.is/latest/<url>` (the BPC archive
+/// fallback). Ported from `_extract_via_archive_is` (reader_service.py:2271).
+///
+/// anon=true returns None: archive.is refuses Tor exits outright, matching the
+/// Python's `if anon: return None` guard.
+pub async fn archive_is_extract(url: &str, anon: bool) -> Option<ExtractResult> {
+    if anon {
+        return None;
+    }
+    let target = format!("https://archive.is/latest/{url}");
+    mirror_extract(url, &target, anon, "archive.is", 8).await
+}
+
+/// Shared body of the mirror rungs. Accept only a readable article: >300 chars
+/// and not a bot interstitial. Mirrors `trafilatura.extract(...)` + the
+/// `len(content) > 300 and not _is_challenge(content)` gate.
+async fn mirror_extract(
+    url: &str,
+    target: &str,
+    anon: bool,
+    source: &str,
+    timeout_secs: u64,
+) -> Option<ExtractResult> {
+    // Validate the mirror target itself: these rungs follow redirects by hand
+    // below, and a mirror that 302s into private space must not be followed.
+    if crate::ssrf::validate_public_url(target).is_some() {
+        return None;
+    }
+
+    tallow::net::tls_provider::ensure_installed();
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(BROWSER_UA);
+    if anon {
+        let proxy = tallow::tor::pool::isolated_proxy_url(
+            source,
+            tallow::runtime::fetch::tor_socks_port(),
+        );
+        if let Ok(p) = reqwest::Proxy::all(&proxy) {
+            builder = builder.proxy(p);
+        }
+    }
+    let client = builder.build().ok()?;
+
+    let resp = client.get(target).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let html = resp.text().await.ok()?;
+
+    let content = tallow::browser::html_to_clean_text(&html);
+    if content.len() <= 300 {
+        return None;
+    }
+    // Challenge interstitials and archive-miss pages are never content. Use
+    // the shared validator (validate.rs) rather than a private phrase list so
+    // a fragment added for one rung protects every rung and the cache gate.
+    if crate::validate::validate_cacheable(&content).is_err() {
+        return None;
+    }
+
+    let title = extract_title(&html);
+    Some(ExtractResult {
+        url: url.to_string(),
+        title,
+        length: content.len(),
+        content,
+        source: source.to_string(),
+        member: false,
+        exit_ip: None,
+        error: None,
+        cookies: HashMap::new(),
+    })
+}
+
+/// Best-effort `<title>` from a raw HTML document (the mirror rungs carry no
+/// structured title, matching the Python returning `""` and letting meta
+/// enrichment fill it in).
+fn extract_title(html: &str) -> String {
+    let lower = html.to_lowercase();
+    let Some(start) = lower.find("<title") else {
+        return String::new();
+    };
+    let Some(open_end) = html[start..].find('>') else {
+        return String::new();
+    };
+    let body_start = start + open_end + 1;
+    let tail = &html[body_start..];
+    let Some(close) = tail.to_lowercase().find("</title>") else {
+        return String::new();
+    };
+    tail[..close].trim().to_string()
+}
+
 /// Quick TCP check that the local Tor SOCKS port is accepting connections.
+///
+/// The port comes from the engine's single helper rather than a literal 9050:
+/// this workstation's Tor is the per-user unit on 9150, and a literal made
+/// every `anon=true` request fail with "Tor is not up" on a box where Tor was
+/// running fine.
 fn tor_up() -> bool {
     use std::net::TcpStream;
+    let port = tallow::runtime::fetch::tor_socks_port();
     TcpStream::connect_timeout(
-        &"127.0.0.1:9050".parse().unwrap(),
+        &format!("127.0.0.1:{port}").parse().unwrap(),
         std::time::Duration::from_millis(1500),
     )
     .is_ok()
@@ -316,14 +530,38 @@ async fn run_extraction(page: &Page, url: &str) -> ExtractResult {
                 tracing::warn!("PerimeterX challenge did not resolve");
             }
         } else {
-            // DataDome: Path 1 — wait for JS proof-of-work to auto-resolve.
-            let resolved = crate::datadome::wait_for_resolution(&page, 15).await;
-            if resolved {
-                tracing::info!("DataDome JS proof-of-work auto-resolved (stealth passed)");
+            // DataDome. The `rt` field in the `dd` blob names the challenge
+            // variant, and the variants are NOT interchangeable:
+            //   rt=""  → JS proof-of-work (i.js); self-resolves when the
+            //            stealth fingerprint passes.
+            //   rt="i" → interactive slider; needs a human/solver.
+            //   rt="c" → captcha variant (c.js); the interstitial carries
+            //            `t:'fe'` and loads c.js, not i.js — there is no
+            //            proof-of-work for wait_for_resolution to observe, so
+            //            waiting 15s always times out and reports "unsolved"
+            //            even when the challenge would have cleared.
+            // Observed on marketwatch/wsj/bloomberg: every hit logged rt="c",
+            // so the engine was waiting on the wrong condition every time.
+            let is_pow = dd.rt.is_empty();
+            let resolved = if is_pow {
+                // Path 1 — wait for the JS proof-of-work to auto-resolve.
+                crate::datadome::wait_for_resolution(&page, 15).await
+            } else if dd.rt == "c" {
+                // Path 1b — captcha variant. Give the page time to run c.js
+                // and set/validate the datadome cookie, then re-detect. A
+                // valid cookie means the challenge is carried on the next
+                // request; we still report whatever we harvested below.
+                let cleared = crate::datadome::wait_for_resolution(&page, 8).await;
+                tracing::info!("DataDome captcha variant (rt=c) waited 8s, cleared={cleared}");
+                cleared
             } else {
-                // Path 2: challenge persists — try the configured CAPTCHA solver
-                // (DataDomeSliderTask handles every DataDome mode).
-                tracing::warn!("DataDome challenge persisted after PoW wait; attempting solver (if configured)");
+                tracing::info!("DataDome unknown rt={:?}; treating as solver-only", dd.rt);
+                false
+            };
+            if resolved {
+                tracing::info!("DataDome challenge auto-resolved (stealth passed, rt={:?})", dd.rt);
+            } else {
+                tracing::warn!("DataDome challenge persisted (rt={:?}); attempting solver (if configured)", dd.rt);
                 match crate::datadome::solve_interactive(&page, url).await {
                     Ok(Some(cookie)) => dd_cookie_harvested = Some(cookie),
                     Ok(None) => tracing::warn!("no CAPTCHA solver configured (set TALLOW_2CAPTCHA_API_KEY) — challenge unsolved"),

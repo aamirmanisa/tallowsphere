@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -7,8 +8,16 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod cache;
+mod library;
+mod ask;
+mod session;
+mod settings;
+mod ssrf;
+mod validate;
 mod config;
 mod datadome;
+mod fernet;
 mod engine;
 mod job;
 mod routes;
@@ -20,6 +29,14 @@ pub struct AppState {
     pub pool: Arc<BrowserPool>,
     pub tor_pool: Arc<BrowserPool>,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
+    /// SQLite cache (stage 3). Optional so a daemon with no writable data
+    /// dir still serves /extract — caching degrades, extraction does not.
+    pub cache: Option<Arc<crate::cache::Cache>>,
+    /// Per-URL in-memory result caches for `/summary` and `/tags` (stage 9).
+    /// The Python bounded these with an LRU (`_SUMMARY_CACHE`/`_TAGS_CACHE`,
+    /// 512 entries) so a repeat call does not re-fetch and re-run the LLM.
+    pub summary_cache: Arc<crate::routes::ask::UrlCache>,
+    pub tags_cache: Arc<crate::routes::ask::UrlCache>,
 }
 
 #[derive(Parser)]
@@ -30,10 +47,18 @@ struct Cli {
     pool_size: usize,
 }
 
-/// The box's Tor SOCKS endpoint. The daemon has always spoken to the system
-/// Tor on 9050; only the *identity* carried in the URL changed (see
-/// [`identity_mint`]).
-const TOR_SOCKS_PORT: u16 = 9050;
+/// The box's Tor SOCKS endpoint. Resolved through the engine's single port
+/// helper (`tallow::runtime::fetch::tor_socks_port`), which honours
+/// `TALLOW_TOR_SOCKS_PORT` and falls back to 9050.
+///
+/// The value used to be a literal 9050 here. That silently made the reader
+/// unusable on any box whose Tor is not on the system default — notably the
+/// per-user `tor` unit on 9150, which is what this workstation runs: every
+/// navigation failed `ERR_SOCKS_CONNECTION_FAILED` with no hint that the port
+/// was the cause.
+fn tor_socks_port() -> u16 {
+    tallow::runtime::fetch::tor_socks_port()
+}
 
 /// Per-launch egress identity for a pool (W1-E4).
 ///
@@ -57,7 +82,7 @@ fn identity_mint(pool: &'static str) -> tallow::browser::pool::ProxyMint {
     tallow::browser::pool::ProxyMint::new(move |slot: usize| {
         Some(tallow::tor::pool::isolated_proxy_url(
             &format!("tallow-reader-{pool}-{slot}"),
-            TOR_SOCKS_PORT,
+            tor_socks_port(),
         ))
     })
 }
@@ -106,19 +131,27 @@ async fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
 
-    // Default egress pool. NOTE (2026-09-28): this pool was originally
-    // "direct (clear IP)", but the T-207 browser-zone lockdown resolves an
-    // unproxied Chrome launch to the contract proxy, so the pool has always
-    // ridden Tor. Consequence: `anon=false` no longer yields a clear-IP
-    // origin — direct browser egress is zone-refused by policy — see the
-    // 2026-09-28 deploy receipt.
+    // Default egress pool — DIRECT (clear IP), not Tor.
     //
-    // NOTE (2026-10-12): it used to ride the *bare* endpoint
-    // (`socks5://127.0.0.1:9050`) — one credential-less URL for every browser
-    // and every task. `identity_mint` replaces that with a fresh per-launch
-    // identity; see its docs for why the credentials, not just the URL, are
-    // what engage the engine's per-launch socks relay.
-    let default_pool_config = job_pool_config(cli.pool_size, stealth_browser.clone(), "direct");
+    // History: this pool was originally "direct (clear IP)", then from
+    // 2026-09-28 the T-207 browser-zone lockdown made an unproxied Chrome
+    // launch resolve to the contract proxy, so it rode Tor too and
+    // `anon=false` stopped yielding a clear-IP origin.
+    //
+    // 2026-12-27: restored to direct, because riding Tor is what triggered
+    // DataDome. Measured on Camoufox, same binary, same site, one variable:
+    //   direct (residential AS35847 Ezee Fiber): marketwatch 200, no
+    //     challenge, 9,263 chars
+    //   tor (127.0.0.1:9150):                     401, isChallenge:true, 0 chars
+    // So the challenge was the exit node, not the fingerprint. `anon=true`
+    // still uses the Tor pool below — the anonymity guarantee is unchanged.
+    let default_pool_config = PoolConfig {
+        max_size: cli.pool_size,
+        browser_config: stealth_browser.clone(),
+        proxy_mint: None,
+        recycle_on_release: true,
+        ..Default::default()
+    };
     let pool = Arc::new(BrowserPool::new(default_pool_config).await?);
 
     // Tor egress pool (proxy-backed; selected per-request when anon=true).
@@ -136,12 +169,34 @@ async fn main() -> anyhow::Result<()> {
     // Shutdown channel (Ctrl-C or POST /shutdown)
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // Cache DB path: the daemon's own data dir by default (never the Python
+    // service's live reader_cache.sqlite — two writers on one SQLite file is
+    // an avoidable risk during the strangler). Overridable via env.
+    let cache_path = std::env::var("TALLOW_READER_CACHE_DB")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.data_dir.join("reader_cache.sqlite"));
+    let cache = match crate::cache::Cache::open(&cache_path) {
+        Ok(c) => {
+            tracing::info!("cache: {} (schema v{})", c.path().display(), crate::cache::CACHE_SCHEMA_VERSION);
+            Some(Arc::new(c))
+        }
+        Err(e) => {
+            tracing::warn!("cache unavailable ({e}) — serving /extract uncached");
+            None
+        }
+    };
+
     let state = Arc::new(AppState {
         config: cfg.clone(),
         start_time: Instant::now(),
         pool: Arc::clone(&pool),
         tor_pool: Arc::clone(&tor_pool),
         shutdown_tx: shutdown_tx.clone(),
+        cache,
+        summary_cache: Arc::new(crate::routes::ask::UrlCache::new()),
+        tags_cache: Arc::new(crate::routes::ask::UrlCache::new()),
     });
 
     let app = routes::create_router(state);
