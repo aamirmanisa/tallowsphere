@@ -44,6 +44,7 @@ credentials.json
 *.sbom.json
 
 # D1 B0 — local scratch/venv/profile noise (spec §3.1; spec-verbatim list)
+.scratch/
 __pycache__/
 .venv-tests/
 .tallow-test-profile/
