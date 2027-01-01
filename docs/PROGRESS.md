@@ -4,8 +4,8 @@ Reviewed 2026-12-26 · [Roadmap](ROADMAP.md) · [Issue register](ISSUE_REGISTER.
 
 ## Phases 00–03
 
-- **00 · Baseline open.** The [historical baseline](phases/PHASE-00.md) requires a combined Rust 1.98.1 workspace run. The split CI checks and targeted link test are recorded below.
-- **01 · Test runners.** [PR #78](https://github.com/aamirmanisa/tallowsphere/pull/78) added selection checks and metadata round trips. TS-01 is resolved. TS-02 stays open until both runners agree on shared fixtures. [42a86ed](https://github.com/aamirmanisa/tallowsphere/commit/42a86ed1574c5d8a7d940ceb9e5f7cead0ee0370) requires whole diagnostic tokens and defers replacements until validation succeeds. The shared corpus comparison below passed. Formal closure is deferred until Phase 00 is resolved.
+- **00 · Baseline closed (2027-01-01).** The [historical baseline](phases/PHASE-00.md) requires a combined Rust 1.98.1 workspace run; the green run at `c4262859` is recorded below (294 suites, 12638 passed, 0 failed). The split CI checks and targeted link tests are recorded below.
+- **01 · Test runners.** [PR #78](https://github.com/aamirmanisa/tallowsphere/pull/78) added selection checks and metadata round trips. TS-01 is resolved. TS-02 stays open until both runners agree on shared fixtures. [42a86ed](https://github.com/aamirmanisa/tallowsphere/commit/42a86ed1574c5d8a7d940ceb9e5f7cead0ee0370) requires whole diagnostic tokens and defers replacements until validation succeeds. The shared corpus comparison below passed. Formal closure followed the green Phase 00 run of 2027-01-01.
 - **02 · Repository synchronization complete for this revision.** [tallowsphere d00faf3](https://github.com/aamirmanisa/tallowsphere/commit/d00faf323f32616e7f6484cfe4a1d8b0aa22b8de), [Tallow-Language a8c23b0](https://github.com/aamirmanisa/Tallow-Language/commit/a8c23b012db4f83e33f6ad8fdee38b02ba144624), [Tallow-Copy 53750c4](https://github.com/aamirmanisa/Tallow-Copy/commit/53750c4ee8c91a2556f0fb3ea4addcec50b0c921). Both consumers pin engine source 1.8.0 at d00faf3.
 - **03 · Specification.** [Language CI](https://github.com/aamirmanisa/Tallow-Language/actions/runs/51997224142) verified reproducible generation and agreement with engine main. This covers generated content. Manual specification review remains open.
 
@@ -58,6 +58,14 @@ The five failures, classified:
 
 A sanitized rerun (`/home/aamir/nsa-phase00-clean.sh`, `HOME=/tmp/fakehome-nsa` with a symlink to the tree's tallow) was started 03:30Z; it only fails the browser suites because that HOME has no `chrome-headless-shell` installed (`tallow browser path` resolves `/usr/bin/chromium-browser` instead of `/root/.local/share/tallow/browsers/chrome-headless-shell-156.0.8078.47/...`) — another environment artifact, not a code failure. TS-02 therefore stays open until a combined workspace run is green on a runner whose `tallow` and browser are the tree's own, and the blake3 threshold is either made aarch64-aware or the run is taken on x86_64.
 
+## Phase 00 combined workspace rerun · 2027-01-01 — green (TS-02 closed)
+
+Hetzner aarch64 (8 cores, Rust 1.98.1 `48a229cea 2026-09-01`), main commit `c4262859` ("feat(browser): implement goto_antibot(url) on both planes (Option B) (#128)"). Script `/home/aamir/nsa-phase00-final.sh`, log `/home/aamir/nsa-phase00-final.log`. Environment fixes against the 0fa46ac2 rerun: `/home/aamir/nsa-tsp/target/debug` first on PATH so `which tallow` resolves to the tree's binary (`tallow-ledger core_parity` runs the binary under test), `HOME=/root` with the pinned `chrome-headless-shell-156.0.8078.47` installed (`./target/debug/tallow browser install`, exit 0), `TALLOW_BIN` = tree binary. Command: `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=2 CARGO_BUILD_JOBS=4 TALLOW_ALLOW_DIRECT=1 cargo test --locked --workspace --no-fail-fast`, after a green `cargo build --locked --workspace --lib --bins` (07:39:37Z; script start 07:37:04Z). Result: **294 suites — 12638 passed, 0 failed, 87 ignored; TEST EXIT=0** (tests ended 08:55:27Z).
+
+What cleared the 0fa46ac2 failures: #126 (`5b68996a`) made the blake3 bench bound architecture-aware (aarch64 floor 30 MB/s against 55–58 MB/s measured); #127 (`1cde36f7`) fixed a real receive-path ordering race in tallow-copy (`active` atomic brackets `recv_one_chunk`; `receive_v2` waits for in-flight writers before cleanup and the success report); ledger `core_parity` was never a gap — `find_tallow_bin()` had picked the host's stale `tallow`, and with the tree's binary first on PATH it passes inside the combined run.
+
+TS-02 is resolved on this run.
+
 ## Next verification
 
-Resolve the Phase 00 combined workspace run on a runner with sufficient resources (this rerun narrowed it to aarch64-only perf + host `tallow`/browser discovery). Review the trust-store change separately. Then close out TS-02 against the recorded fixtures and failure cases.
+Phase 00 and TS-02 are closed by the green combined run above. Remaining open items: review the trust-store change separately and complete manual specification review (Phase 03).
