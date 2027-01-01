@@ -3542,10 +3542,18 @@ fn recv_one_chunk(stream_id: i64, parts_dir: String, tmp_prefix: String, table: 
 }
 
 @legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
-fn recv_session_data(session_id: i64, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64) {
+fn recv_session_data(session_id: i64, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, active: i64) {
     while stop.load() == 0 {
         let stream: QuicSessionStream = QuicSession.accept_uni(session_id, 3600)
+        // stop was set while waiting for the stream: do not start a chunk.
+        if stop.load() != 0 {
+            return
+        }
+        // Count the chunk while it can still write a temp file, so the
+        // receiver's cleanup waits for the writers that are in flight.
+        active.add(1)
         recv_one_chunk(stream.id, parts_dir, tmp_prefix, table, have, received)
+        active.sub(1)
     }
 }
 
@@ -3556,7 +3564,7 @@ fn recv_session_data(session_id: i64, parts_dir: String, tmp_prefix: String, tab
 /// that would end this thread, and the first probe comes only after 5 s;
 /// closing the listener ends the wait.
 @legal(basis: .research, purpose: "user-directed verified file transfer between the operator's own devices")
-fn recv_acceptor(listener_id: i64, peer_fp: String, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, slot_counter: i64) {
+fn recv_acceptor(listener_id: i64, peer_fp: String, parts_dir: String, tmp_prefix: String, table: ChunkTable, have: []i64, received: i64, stop: i64, slot_counter: i64, active: i64) {
     var warned = false
     while stop.load() == 0 {
         let session: QuicSession = QuicSession.accept(listener_id, 0)
@@ -3569,7 +3577,7 @@ fn recv_acceptor(listener_id: i64, peer_fp: String, parts_dir: String, tmp_prefi
             }
         } else {
             let slot = slot_counter.add(1)
-            spawn recv_session_data(session.id, parts_dir, tmp_prefix + slot.to_string() + "-", table, have, received, stop)
+            spawn recv_session_data(session.id, parts_dir, tmp_prefix + slot.to_string() + "-", table, have, received, stop, active)
         }
     }
 }
@@ -3837,11 +3845,14 @@ fn receive_v2(opts: Options) -> Result<i64> {
     let received = sync.atomic(bitmap_count(have_bitmap(have), "1"))
     let stop = sync.atomic(0)
     let slot_counter = sync.atomic(1)
+    // Chunk readers in flight: a reader that is inside recv_one_chunk can
+    // still write a temp file after stop is set, so cleanup waits on this.
+    let active = sync.atomic(0)
     print("already have " + received.load().to_string() + " of " + total.to_string() + " chunk(s)")
     fs.write_file(resume_path, resume_encode(root_hash, have_bitmap(have)))?
 
-    spawn recv_session_data(session.id, parts_dir, parts_dir + "/recv-0-", table, have, received, stop)
-    spawn recv_acceptor(listener.id, session.peer_fingerprint, parts_dir, parts_dir + "/recv-", table, have, received, stop, slot_counter)
+    spawn recv_session_data(session.id, parts_dir, parts_dir + "/recv-0-", table, have, received, stop, active)
+    spawn recv_acceptor(listener.id, session.peer_fingerprint, parts_dir, parts_dir + "/recv-", table, have, received, stop, slot_counter, active)
 
     // Rounds: want -> chunks -> round-done -> want/complete. The
     // want-list is the ack: it states exactly what is still missing.
@@ -3936,6 +3947,16 @@ fn receive_v2(opts: Options) -> Result<i64> {
     ctrl_write(control.id, "complete")
     stop.store(1)
     Mdns.stop()
+    // A reader that was already inside recv_one_chunk when stop was set can
+    // still finish its write to a temp file under parts_dir. Wait for those
+    // to leave before cleanup, or the file they write afterwards reappears
+    // in the inbox and a later verify reports it as extra (issue #124).
+    // Bounded: the transfer is done, so this only delays the report.
+    var quiesce_ms: i64 = 0
+    while active.load() > 0 && quiesce_ms < 5000 {
+        time.sleep(5)
+        quiesce_ms = quiesce_ms + 5
+    }
     // Closing a QUIC connection drops data that has not been delivered, so
     // the side that reads last closes first. That is the sender: wait for it,
     // or "complete" is lost and the sender reports a failure for a transfer
