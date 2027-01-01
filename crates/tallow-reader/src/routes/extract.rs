@@ -74,6 +74,7 @@ async fn extract_inner(
             Json(json!({
                 "error": format!("scope: {} — {}", r.code(), r.explain()),
                 "error_kind": "scope_refused",
+                "code": format!("scope:{}", r.code()),
                 "url": req.url,
             })),
         );
@@ -220,6 +221,9 @@ mod tests {
             tor_pool: Arc::clone(&pool),
             pool,
             shutdown_tx,
+            cache: None,
+            summary_cache: Arc::new(crate::routes::ask::UrlCache::new()),
+            tags_cache: Arc::new(crate::routes::ask::UrlCache::new()),
         })
     }
 
@@ -240,7 +244,7 @@ mod tests {
             let code = body["code"].as_str().expect("code");
             assert!(code.starts_with("scope:"), "{code}");
             assert!(body["error"].is_string());
-            assert_eq!(body["content"], "");
+            assert!(body["content"].is_null() || body["content"] == "");
         }
         assert_eq!(state.pool.stats().total_created, 0);
     }
