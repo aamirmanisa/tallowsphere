@@ -1,56 +1,54 @@
 # Browser native-plane gaps (Page)
 
-Measured at HEAD `d65e3ba`+ by diffing `impl Page` in `stdlib/browser.tl` against the
-`("Page", "<method>")` arms in `src/codegen.rs` — including the grouped form
-`("Page", m @ ("on_console" | ...))`, which a literal-only diff misses:
+Measured at `0fa46ac2` (2026-12-31) with `tallow gate census-page-methods` and
+`tallow gate census-surface`, which diff `impl Page` in `stdlib/browser.tl`
+against the `("Page", "<method>")` arms in `src/codegen.rs` and `src/interp.rs`
+— including the grouped form `("Page", m @ ("on_console" | ...))`, which a
+literal-only diff misses:
 
-**48 methods declared, 46 lowered, 2 without a native lowering.**
+**55 methods declared, 54 on both planes, 1 refused on purpose (`goto_antibot`).**
 
-The 12 are not one problem. They fall into three groups, and only the first group
-needs new machinery in the compiler.
+The census reports `checked 55 Page methods, 54 on both planes, 0 mismatch(es);
+refused-on-purpose Page.goto_antibot`. `navigate` is a Tallow-body alias that
+delegates to `goto`, so the 55 declarations cover 54 distinct native lowerings.
+The one remaining gap is not a missing lowering: `goto_antibot` is declared as a
+specification and required to refuse loudly on **both** planes (decision below),
+and its honest home is `BrowserPool.create` (proxy selection is process-level).
 
-The refusal contract for everything still unlowered is pinned by
+This file is a record, newest section first. The sections below it were written
+when the surface was smaller and are kept dated; where an old count disagrees
+with the line above, the line above is what was measured last.
+
+The refusal contract for the method still unlowered is pinned by
 `tests/browser_unlowered_gaps.rs`: exit non-zero, the method named in the
 message, and the program body never runs. The body assertion is the one that
 matters — a silent fallback would print plausible output.
 
-## Group 1 — payload shapes not yet lowered (2)
+## History — Group 1: payload shapes (now lowered)
 
-| method | declared return | what is missing |
-|---|---|---|
-| `get_cookies` | `Result<[]CdpCookie>` | an **array of struct pointers**. Every array lowered so far holds scalars (`StringArray`) or opaque handles (`ElementArray`), and the index path knows how to `inttoptr` a slot but not how to view a slot as a struct and then resolve fields. |
-| `drain_events` | `[]PageEvent` | the same array-of-struct shape, plus a bounded per-page event buffer filled by the CDP pump. |
+`get_cookies` (`Result<[]CdpCookie>`, `CookieArray`) and `drain_events`
+(`[]PageEvent`, `PageEventArray`) — the array-of-struct pair that once needed
+new compiler machinery (a runtime FFI returning `(ptr, len)`, a payload-kind
+registration, and an index path that resolves fields through `struct_layouts`)
+— are both lowered now. The codegen arms exist for each, and the parity tests
+that were the exit condition (field values printed from an indexed element
+must be byte-identical across engines) are in `tests/browser_array_parity_cookies.rs`
+and `tests/browser_page_events_shared.rs`.
 
-Order for these two: array-of-struct first, since `drain_events` reuses it.
-
-What "array of struct" requires, concretely:
-
-1. A runtime FFI that allocates an array of pointers to `#[repr(C)]` structs and
-   returns `(ptr, len)`.
-2. A payload-kind registration (`CookieArray`, `EventArray`) alongside
-   `StringArray` / `ElementArray`.
-3. An index path that loads the slot as `ptr`, then resolves field access through
-   `struct_layouts` rather than treating the slot as the field itself.
-4. One parity test per shape: field values printed from an indexed element must be
-   byte-identical across engines.
-
-## Group 2 — JS bindings — lowered
+## History — Group 2: JS bindings (lowered)
 
 `expose_binding` and `expose_function` went in with the callback work: same
 registry and pump, plus `Runtime.addBinding` and a lookup by the binding name in
 the event payload. Verified with a page calling both `note(...)` and
 `note2(...)`, byte-identical across engines.
 
-## Group 3 — bot-defence orchestration (2)
+## History — Group 3: bot-defence orchestration
 
-`goto_antibot`, `resolve_antibot`.
-
-Both wrap `AntiBotOrchestrator` (`src/browser/antibot.rs`), which takes an egress
-`Map`, escalates proxy tiers, and can relaunch the browser. Neither has an
-interpreter arm today either — so this is a feature gap in **both** planes, not a
-native-only gap. Lowering it means marshalling a `Map` through FFI and deciding
-how a proxy-tier escalation is expressed in the compiled world; that decision is
-the work.
+`resolve_antibot` is lowered on both planes (2026-10-19). `goto_antibot` stays
+declared and refuses on both planes by decision (see "Decision (2026-10-19)"
+below). The two were originally listed as a feature gap in both planes; the
+orchestrator itself is `AntiBotOrchestrator` in `src/browser/antibot.rs` and
+the decision below records why the per-page egress relaunch is not wired.
 
 ## Guard
 
