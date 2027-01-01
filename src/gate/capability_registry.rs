@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn parenthetical_label_still_resolves_the_method() {
         assert_eq!(page_method("Page.resolve_antibot (opts map)"), Some("resolve_antibot"));
-        assert_eq!(page_method("Page.goto_antibot (egress map)"), Some("goto_antibot"));
+        assert_eq!(page_method("Page.goto_antibot (url)"), Some("goto_antibot"));
         assert_eq!(page_method("Page.goto"), Some("goto"));
         assert_eq!(page_method("Browser.launch"), None);
     }

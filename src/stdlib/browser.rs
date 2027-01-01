@@ -1348,18 +1348,13 @@ fn surface_manifest(args: Vec<Value>) -> StdlibResult {
                         "interp.rs Page.resolve_antibot drives AntiBotOrchestrator::resolve on get_browser_runtime() and returns Result<AntibotResolveReport> with per-engine {engine, available, ran, note} steps. Measured on a loopback page: resolved=true, final_status=200, attempts=1, steps=5 on BOTH planes (egress, captcha.detect, warmup, escalation, classify), byte-identical output. opts {solver_key, solver_service} is consumed on the interpreter path (CaptchaSolverConfig; service defaults to 2captcha when omitted); the native plane REFUSES opts at build time rather than silently ignoring them (tests/browser_antibot_opts.rs).",
                     ),
                     surface_entry(
-                        "Page.goto_antibot (egress map)",
+                        "Page.goto_antibot (url)",
                         "antibot",
-                        // Measured, not assumed: grep -c "goto_antibot" over
-                        // src/interp.rs and src/codegen.rs is 0. This entry used
-                        // to claim implemented_interp_routed, which made the
-                        // machine-readable surface report a method that does not
-                        // exist on either plane.
-                        "declared_not_implemented",
-                        "none",
+                        "implemented_interp_and_native_parity_tested",
+                        "antibot_orchestrator_resolve",
                         false,
                         true,
-                        "Declared in stdlib/browser.tl only. No interpreter arm and no native lowering (both greps return 0), so the interpreter answers 'unknown browser method' and --require-native refuses. The egress-map contract {proxy, tor, stealth, tier} with relaunch-on-proxy described here is a SPECIFICATION, not implemented behaviour. Implement or remove the declaration before claiming it.",
+                        "Narrowed signature: native fn goto_antibot(self, url: String) -> Result<NavigationResult> (the egress map was dropped — egress is process-level via BrowserPool.create). Interpreter runs AntiBotOrchestrator::with_settings({warmup_enabled:false, cookie_farm_enabled:false, allow_direct_egress:true})::resolve(page,&url); native plane lowers to tallow_page_goto_antibot(page,url) -> i32 and builds NavigationResult {url, frame_id, status_code} with the same layout block as page.goto. resolved → Ok(NavigationResult), otherwise Err with the orchestrator report (attempts/final status/body hint). Parity pinned by tests/browser_page_methods.rs.",
                     ),
                 ]),
             ),

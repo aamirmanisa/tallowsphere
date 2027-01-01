@@ -18,13 +18,8 @@ use std::path::{Path, PathBuf};
 
 /// Declarations deliberately refused on both planes rather than lowered. Each
 /// entry names the refusal so it stays a decision, not a hiding place.
-fn refused(ty: &str, name: &str) -> Option<&'static str> {
-    match (ty, name) {
-        ("Page", "goto_antibot") => Some(
-            "egress is process-level (BrowserConfig.proxy); honest home is BrowserPool.create",
-        ),
-        _ => None,
-    }
+fn refused(_ty: &str, _name: &str) -> Option<&'static str> {
+    None
 }
 
 /// Declared in `stdlib/time.tl`'s `impl i64`, with no arm in either plane. Kept

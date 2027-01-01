@@ -891,7 +891,7 @@ jobs:
             --test browser_pool_job_isolation \
             --test browser_result_field_refusal \
             --test browser_ui_events_parity \
-            --test browser_unlowered_gaps \
+            --test browser_goto_antibot_parity \
             --test crawler_browser_escalation \
             --test juggler_smoke \
             --test nav_direct \

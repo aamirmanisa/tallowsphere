@@ -2464,6 +2464,7 @@ void tallow_async_runtime_shutdown(void) {
         ir.push_str("declare ptr @tallow_page_drain_events_array(ptr, ptr, i64)\n");
         ir.push_str("declare ptr @tallow_page_get_cookies_array(ptr)\n");
         ir.push_str("declare ptr @tallow_page_resolve_antibot(ptr, ptr)\n");
+        ir.push_str("declare i32 @tallow_page_goto_antibot(ptr, ptr, ptr)\n");
         ir.push_str("declare i64 @tallow_page_wait_for_timeout_ms(ptr, i64)\n");
         ir.push_str("declare i32 @tallow_page_register_handler(ptr, ptr, ptr)\n");
         ir.push_str("declare i32 @tallow_page_pump(ptr)\n");
@@ -14999,6 +15000,70 @@ void tallow_async_runtime_shutdown(void) {
             // in, so codegen emits a wrapper that rebuilds PageEvent and calls
             // the function directly (docs/browser-callback-abi.md). A non-literal
             // name is refused rather than silently registering nothing.
+            ("Page", "goto_antibot") => {
+                if args.len() > 1 {
+                    return Err(
+                        "Page.goto_antibot: takes only (url) — egress is process-level; \
+                         use BrowserPool.create(egress) or the interpreter"
+                            .to_string(),
+                    );
+                }
+                if args.is_empty() {
+                    return Err("Page.goto_antibot requires a URL".to_string());
+                }
+                if self.struct_layouts.get("NavigationResult").is_none() {
+                    return Err(
+                        "page.goto_antibot: NavigationResult layout is not in this program \
+                         (import tallow.browser) — refusing to build a struct with unknown layout"
+                            .to_string(),
+                    );
+                }
+                let url = self.emit_expr(&args[0].value)?;
+                let url_c = self.coerce(&url, &LLType::I8Ptr)?;
+                // Out-param for the orchestrator's final HTTP status: the
+                // return code is 0/-1 (ok/failed), not a status code, so the
+                // NavigationResult.status_code must come from the report.
+                let st_slot = self.fresh_reg();
+                self.emit_line(&format!("{st_slot} = alloca i32"));
+                self.emit_line(&format!("store i32 0, ptr {st_slot}"));
+                let status = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{status} = call i32 @tallow_page_goto_antibot(ptr {}, ptr {url_c}, ptr {st_slot})",
+                    obj.reg
+                ));
+                let ok = self.fresh_reg();
+                self.emit_line(&format!("{ok} = icmp eq i32 {status}, 0"));
+                let http_status = self.fresh_reg();
+                self.emit_line(&format!("{http_status} = load i32, ptr {st_slot}"));
+
+                // NavigationResult { url, frame_id, status_code } — populated
+                // from the page after the orchestrator's final navigation, the
+                // same fields as page.goto. build_result_struct returns the
+                // Result pointer with `payload_struct = NavigationResult` so
+                // `let nav = page.goto_antibot(url); nav.url` unwraps the tag
+                // instead of reading the Result box as a struct (build_result_struct
+                // is the resolve_antibot idiom; the hand-rolled wrapper hides
+                // the payload type and `nav.url` is then refused as ambiguous).
+                let url_ptr = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{url_ptr} = call ptr @tallow_page_url(ptr {})",
+                    obj.reg
+                ));
+                let frame_ptr = self.fresh_reg();
+                self.emit_line(&format!(
+                    "{frame_ptr} = call ptr @tallow_page_frame_id(ptr {})",
+                    obj.reg
+                ));
+                self.build_result_struct(
+                    "NavigationResult",
+                    &[
+                        ("url", url_ptr, LLType::I8Ptr),
+                        ("frame_id", frame_ptr, LLType::I8Ptr),
+                        ("status_code", http_status, LLType::I32),
+                    ],
+                    &ok,
+                )
+            }
             ("Page", "resolve_antibot") => {
                 // The interpreter consumes `opts {solver_key, solver_service}`;
                 // the native lowering does not, and silently accepting the map

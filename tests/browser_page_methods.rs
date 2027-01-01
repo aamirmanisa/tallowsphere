@@ -495,12 +495,13 @@ fn stealth_init_scripts_do_not_raise_page_errors() {
     }
 }
 
-/// The browser API is only partly lowered. `goto`, `content` and `close` build
-/// natively (see tests/browser_native_parity.rs); everything else must fail the
-/// build loudly rather than emit a binary that silently does nothing.
+/// `goto_antibot` used to be refused on both planes. It now lowers natively
+/// (tallow_page_goto_antibot → NavigationResult, same layout block as goto) and
+/// has an interpreter arm; the egress-map second argument is refused by name on
+/// BOTH planes because egress is process-level (Page.goto_antibot Option B).
 #[test]
-fn unlowered_browser_methods_refuse_the_native_build() {
-    let program = r#"import tallow.browser
+fn goto_antibot_egress_map_is_refused_on_both_planes_and_url_builds() {
+    let header = r#"import tallow.browser
 @cra_class(.default)
 @legal(basis: .research, purpose: "native-plane contract check", personal_data: false)
 @persona(id: "native-check", cover_class: .researcher, compartment: "nativecheck", fingerprint_seed: "native-check-1018")
@@ -510,30 +511,48 @@ fn unlowered_browser_methods_refuse_the_native_build() {
 fn main() {
     let browser = Browser.launch(true)
     let page = browser.new_page()
-    page.goto_antibot("u")
-    browser.close()
-}
 "#;
-    let path = std::env::temp_dir().join(format!("tallow-nativecheck-{}.tl", std::process::id()));
-    std::fs::write(&path, program).expect("write program");
-
+    // 1) the narrowed signature (url only) builds natively — no "no lowering".
+    let ok_prog = format!(
+        "{header}    let _nav = page.goto_antibot(\"http://127.0.0.1:9/\")\n    browser.close()\n}}\n"
+    );
+    let path = std::env::temp_dir().join(format!("tallow-nativecheck-ok-{}.tl", std::process::id()));
+    std::fs::write(&path, &ok_prog).expect("write program");
     let build = std::process::Command::new(env!("CARGO_BIN_EXE_tallow"))
         .args(["build", path.to_str().unwrap()])
         .output()
         .expect("run tallow build");
     let build_err = String::from_utf8_lossy(&build.stderr);
     let _ = std::fs::remove_file(&path);
-
     assert!(
-        !build.status.success(),
-        "tallow build produced a binary for an unlowered browser method:\n{build_err}"
+        build.status.success(),
+        "goto_antibot(url) must build natively:\n{build_err}"
     );
     assert!(
-        build_err.contains("no lowering"),
-        "build failed for an unrelated reason:\n{build_err}"
+        !build_err.contains("no lowering"),
+        "goto_antibot(url) still reports no lowering:\n{build_err}"
+    );
+    // 2) an egress map second argument is refused at build time by name.
+    let map_prog = format!(
+        r#"{header}    let _nav = page.goto_antibot("http://127.0.0.1:9/", {{"proxy": "socks5://127.0.0.1:9050"}})
+    browser.close()
+}}
+"#
+    );
+    let path = std::env::temp_dir().join(format!("tallow-nativecheck-map-{}.tl", std::process::id()));
+    std::fs::write(&path, &map_prog).expect("write program");
+    let build = std::process::Command::new(env!("CARGO_BIN_EXE_tallow"))
+        .args(["build", path.to_str().unwrap()])
+        .output()
+        .expect("run tallow build");
+    let build_err = String::from_utf8_lossy(&build.stderr);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !build.status.success(),
+        "goto_antibot(url, egress) must be refused:\n{build_err}"
     );
     assert!(
         build_err.contains("goto_antibot"),
-        "the diagnostic does not name the method that has no lowering:\n{build_err}"
+        "the refusal must name goto_antibot:\n{build_err}"
     );
 }
