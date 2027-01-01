@@ -133,7 +133,34 @@ pub fn browser_zone_egress_for(target: &str) -> Result<ZoneEgress, String> {
     if is_in_zone_target(target) {
         return Ok(ZoneEgress::InZone);
     }
-    browser_zone_egress()
+    // `TALLOW_ALLOW_DIRECT=1` is the operator's explicit opt-out — but it is
+    // now SCOPED: direct egress is granted only for destinations the
+    // authorization register already names (the same 53-host gate the reader
+    // enforces before dispatch). Any other host keeps the contract proxy, so
+    // the opt-in cannot turn into a blanket "browser egresses from the box IP".
+    //
+    // Measured basis (Camoufox, one variable): direct residential egress
+    // returns marketwatch 200 / no challenge, Tor returns 401 / challenged.
+    // The bypass is only needed for the allowlisted news hosts it was
+    // measured on.
+    match browser_zone_egress()? {
+        ZoneEgress::DirectOptIn => {
+            if crate::scope::require(target, "GET").is_ok() {
+                Ok(ZoneEgress::DirectOptIn)
+            } else {
+                // Not on the register: fall back to the contract egress.
+                match crate::runtime::egress_http::proxy_url() {
+                    Some(proxy) => Ok(ZoneEgress::Contract { proxy }),
+                    None => Err(format!(
+                        "[zone] refusing direct egress for non-allowlisted target {target:?}: \
+                         TALLOW_ALLOW_DIRECT=1 is host-scoped and this host is not on the \
+                         authorization register (N3: the zone must not degrade to direct)"
+                    )),
+                }
+            }
+        }
+        other => Ok(other),
+    }
 }
 
 /// True for the in-zone destinations the browser zone legitimately talks to
