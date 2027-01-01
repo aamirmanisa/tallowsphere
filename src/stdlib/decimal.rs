@@ -430,6 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn round_is_half_even_and_never_negative_zero() {
+        // The exact examples in stdlib/decimal.tl's decimal_round doc comment.
+        // Positive and negative ties both pick the even last kept digit, and a
+        // tie that rounds down from a negative input must print "0.00", not "-0.00".
+        let cases = [
+            ("0.005", "0.00"),
+            ("0.015", "0.02"),
+            ("-0.015", "-0.02"),
+            ("-0.025", "-0.02"),
+            ("0.025", "0.02"),
+            ("-0.005", "0.00"),
+            ("-0.001", "0.00"),
+        ];
+        for (value, want) in cases {
+            assert_eq!(
+                text(call("decimal_round", &[value], &[10, 2])),
+                want,
+                "decimal_round({value}, 10, 2)"
+            );
+        }
+        // Equal scale is the identity; a larger new_scale widens with zeros.
+        assert_eq!(text(call("decimal_round", &["1.50"], &[10, 2])), "1.50");
+    }
+
+    #[test]
     fn out_of_range_scale_is_an_error() {
         for bad in [-1, 39, 128, 256, 4_294_967_298, i128::MAX, i128::MIN] {
             for function in ["decimal_add", "decimal_sub", "decimal_mul", "decimal_div", "decimal_cmp"] {
