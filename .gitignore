@@ -154,3 +154,7 @@ tests/fixtures/*/harvested/
 *.pem
 *.key
 .env
+
+# recon/out is captured probe data (7 MB of fetched JS/DNS/origin dumps),
+# not source — only the recon scripts and their README are tracked.
+recon/out/
