@@ -1,28 +1,26 @@
 # Browser native-plane gaps (Page)
 
-Measured at `0fa46ac2` (2026-12-31) with `tallow gate census-page-methods` and
-`tallow gate census-surface`, which diff `impl Page` in `stdlib/browser.tl`
-against the `("Page", "<method>")` arms in `src/codegen.rs` and `src/interp.rs`
-— including the grouped form `("Page", m @ ("on_console" | ...))`, which a
-literal-only diff misses:
+Measured at `091cf7a8` + Option B (2027-01-01) with `tallow gate census-page-methods`
+and `tallow gate census-surface`, which diff `impl Page` in
+`stdlib/browser.tl` against the `("Page", "<method>")` arms in `src/codegen.rs`
+and `src/interp.rs` — including the grouped form `("Page", m @ ("on_console" | ...))`,
+which a literal-only diff misses:
 
-**55 methods declared, 54 on both planes, 1 refused on purpose (`goto_antibot`).**
+**55 methods declared, 55 on both planes, 0 mismatches, 0 refused on purpose.**
 
-The census reports `checked 55 Page methods, 54 on both planes, 0 mismatch(es);
-refused-on-purpose Page.goto_antibot`. `navigate` is a Tallow-body alias that
-delegates to `goto`, so the 55 declarations cover 54 distinct native lowerings.
-The one remaining gap is not a missing lowering: `goto_antibot` is declared as a
-specification and required to refuse loudly on **both** planes (decision below),
-and its honest home is `BrowserPool.create` (proxy selection is process-level).
+The census reports `checked 55 Page methods, 55 on both planes, 0 mismatch(es)`.
+`navigate` is a Tallow-body alias that delegates to `goto`. `goto_antibot` is now
+lowered on both planes as Option B (`goto_antibot(url) -> Result<NavigationResult>`,
+no egress map — egress is process-level, `BrowserPool.create(egress)`), parity
+pinned by `tests/browser_goto_antibot_parity.rs`; the egress-map second argument
+is refused by name on both planes
+(`tests/browser_page_methods.rs::goto_antibot_egress_map_is_refused_on_both_planes_and_url_builds`).
+There is no declared-but-unlowered `Page` method left; `tests/browser_unlowered_gaps.rs`
+was retired with its empty GAPS list.
 
 This file is a record, newest section first. The sections below it were written
 when the surface was smaller and are kept dated; where an old count disagrees
 with the line above, the line above is what was measured last.
-
-The refusal contract for the method still unlowered is pinned by
-`tests/browser_unlowered_gaps.rs`: exit non-zero, the method named in the
-message, and the program body never runs. The body assertion is the one that
-matters — a silent fallback would print plausible output.
 
 ## History — Group 1: payload shapes (now lowered)
 
@@ -44,11 +42,11 @@ the event payload. Verified with a page calling both `note(...)` and
 
 ## History — Group 3: bot-defence orchestration
 
-`resolve_antibot` is lowered on both planes (2026-10-19). `goto_antibot` stays
-declared and refuses on both planes by decision (see "Decision (2026-10-19)"
-below). The two were originally listed as a feature gap in both planes; the
-orchestrator itself is `AntiBotOrchestrator` in `src/browser/antibot.rs` and
-the decision below records why the per-page egress relaunch is not wired.
+`resolve_antibot` is lowered on both planes (2026-10-19). `goto_antibot` was
+declared-and-refused from 2026-10-19 until 2027-01-01, when Option B lowered it
+on both planes as `goto_antibot(url) -> Result<NavigationResult>` (no egress map;
+see the 2027-01-01 entry below). The orchestrator itself is `AntiBotOrchestrator`
+in `src/browser/antibot.rs`; process-level egress stays `BrowserPool.create`.
 
 ## Guard
 
@@ -82,9 +80,8 @@ drives its own runtime (mixing them is the #105 reply-routing bug).
 Measured against a plain loopback page: `resolved=true`, `final_status=200`,
 `steps=5` — Ok path, no panic, no nested block_on.
 
-Still open: the native lowering, and `goto_antibot` (no implementation on either
-plane; the surface registry at src/stdlib/browser.rs:743 still reports
-`implemented_interp_routed`, which remains false).
+Still open (at the time): the native lowering, and `goto_antibot`. Both closed
+2026-10-19 (`resolve_antibot`) and 2027-01-01 (`goto_antibot`, Option B).
 
 ## Update 2026-10-19 — `resolve_antibot` lowered
 
@@ -97,7 +94,22 @@ through to a literal `0`). Both planes print identical output:
 The only remaining method with no lowering on either plane is `goto_antibot`,
 registered as `declared_not_implemented`.
 
-## Decision (2026-10-19): `goto_antibot` stays declared, refuses on both planes
+## Superseded 2027-01-01 — Option B implemented: `goto_antibot(url)` on both planes
+
+The 2026-10-19 decision (kept below as history) had `goto_antibot` declared and
+refused because the egress map promised a per-page egress relaunch. Owner
+decision 2026-12-31: **Option B** — narrow the signature to
+`goto_antibot(self, url: String) -> Result<NavigationResult>` and implement it
+over the existing `resolve_antibot` loop, keeping the page's current egress.
+Egress stays process-level: `BrowserPool.create(egress)`. Evidence:
+`tallow gate census-page-methods` → 55/55/0; `tests/browser_goto_antibot_parity.rs`
+(native `[url, 200]` == interp `[url, 200]`);
+`tests/browser_page_methods.rs::goto_antibot_egress_map_is_refused_on_both_planes_and_url_builds`
+(url-only builds natively; egress-map second argument refused by name).
+Native arm: `tallow_page_goto_antibot(page, url, out_status)` + `build_result_struct`
+(mirrors the resolve_antibot idiom so `nav.url` unwraps the Result tag).
+
+### Historical decision (2026-10-19): `goto_antibot` stayed declared, refused on both planes
 
 Options were to implement the egress-map relaunch contract or delete the method.
 Decision: **keep it declared as a specification, and require it to fail loudly on
@@ -126,7 +138,8 @@ and `classes` on `Element` (`stdlib/html.tl:97`). `page.links()` is therefore a 
 error, not a missing lowering, and a refusal test built on it passed for the wrong
 reason. The entries were removed from `tests/browser_unlowered_gaps.rs`.
 
-The only genuinely declared-but-unimplemented Page method remains `goto_antibot`.
+The only genuinely declared-but-unimplemented Page method remained `goto_antibot`
+until 2027-01-01 (Option B, see top); none remain.
 
 ## Fixed: three FFIs were unmangled (`fill`, `select`, cookie consent)
 

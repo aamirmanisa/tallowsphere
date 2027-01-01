@@ -14,18 +14,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Methods deliberately refused on both planes, with the reason. An entry here
-/// is a decision, not a gap: the refusal itself is pinned by
-/// `tests/browser_unlowered_gaps.rs`.
-fn refused(method: &str) -> Option<&'static str> {
-    match method {
-        "goto_antibot" => Some(
-            "egress is process-level (BrowserConfig.proxy); honest home is BrowserPool.create",
-        ),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct Report {
     pub methods: Vec<String>,
@@ -160,19 +148,12 @@ pub fn check(root: &Path) -> Report {
     report.missing_interp = missing_interp.clone();
 
     for name in &missing_native {
-        if let Some(reason) = refused(name) {
-            report.lines.push(format!("refused-on-purpose  Page.{name}: {reason}"));
-        } else {
-            report.problems += 1;
-            report
-                .lines
-                .push(format!("MISMATCH  Page.{name} has no codegen arm"));
-        }
+        report.problems += 1;
+        report
+            .lines
+            .push(format!("MISMATCH  Page.{name} has no codegen arm"));
     }
     for name in &missing_interp {
-        if refused(name).is_some() {
-            continue;
-        }
         report.problems += 1;
         report
             .lines
@@ -232,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn an_allowlisted_method_is_reported_but_not_a_problem() {
+    fn a_method_with_no_plane_is_a_mismatch() {
         let dir = std::env::temp_dir().join(format!("pagemeth-refused-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("stdlib")).unwrap();
@@ -245,8 +226,10 @@ mod tests {
         std::fs::write(dir.join("src/codegen.rs"), "").unwrap();
         std::fs::write(dir.join("src/interp.rs"), "").unwrap();
         let r = check(&dir);
-        assert_eq!(r.problems, 0);
-        assert!(r.lines[0].starts_with("refused-on-purpose  Page.goto_antibot: "));
+        assert_eq!(r.problems, 2);
+        assert!(r.lines[0].contains("no codegen arm"), "{:?}", r.lines);
+        assert!(r.lines[1].contains("no interpreter arm"), "{:?}", r.lines);
+        assert_eq!(r.summary_line(), "checked 1 Page methods, 0 on both planes, 2 mismatch(es)");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

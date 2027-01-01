@@ -19760,6 +19760,65 @@ impl Interpreter {
                             Err(e) => Ok(Value::Err(Box::new(Value::String(e.to_string())))),
                         }
                     }
+                    ("Page", "goto_antibot") => {
+                        let page = bh
+                            .handle
+                            .downcast_ref::<crate::browser::Page>()
+                            .ok_or_else(|| {
+                                RuntimeError::TypeError("invalid page handle".to_string())
+                            })?;
+                        let url = args.first().map(|v| v.as_string()).unwrap_or_default();
+                        if url.is_empty() {
+                            return Err(RuntimeError::TypeError(
+                                "goto_antibot(url): url must not be empty".to_string(),
+                            ));
+                        }
+                        if args.len() > 1 {
+                            return Err(RuntimeError::TypeError(
+                                "goto_antibot(url): egress is process-level; passing an egress map is not supported — use BrowserPool.create(egress)".to_string(),
+                            ));
+                        }
+                        // Same opt-in requirement as resolve_antibot (the
+                        // native arm enforces it inside the FFI; the interp
+                        // arm enforces it here so both planes refuse alike).
+                        if let Err(refusal) = crate::browser::compliance::require_circumvention_opt_in(
+                            crate::browser::compliance::Circumvention::BotChallengeBypass,
+                            "Page.goto_antibot",
+                        ) {
+                            return Ok(Value::Err(Box::new(Value::String(refusal))));
+                        }
+                        let settings = crate::browser::AntiBotSettings {
+                            warmup_enabled: false,
+                            cookie_farm_enabled: false,
+                            allow_direct_egress: true,
+                            ..Default::default()
+                        };
+                        let mut orchestrator =
+                            crate::browser::AntiBotOrchestrator::with_settings(settings);
+                        match rt.block_on(orchestrator.resolve(page, &url)) {
+                            Ok(report) => {
+                                if !report.resolved {
+                                    return Ok(Value::Err(Box::new(Value::String(format!(
+                                        "goto_antibot: not resolved (final status {}) after {} attempt(s) — {}",
+                                        report.final_status, report.attempts, report.body_hint
+                                    )))));
+                                }
+                                let frame_id = page.frame_id.clone();
+                                Ok(Value::Ok(Box::new(Value::Struct {
+                                    name: "NavigationResult".to_string(),
+                                    fields: vec![
+                                        ("url".to_string(), Value::String(if report.url.is_empty() { url } else { report.url })),
+                                        ("frame_id".to_string(), Value::String(frame_id)),
+                                        (
+                                            "status_code".to_string(),
+                                            Value::Int(report.final_status as i128),
+                                        ),
+                                    ],
+                                })))
+                            }
+                            Err(e) => Ok(Value::Err(Box::new(Value::String(e.to_string())))),
+                        }
+                    }
                     ("Page", "get_cookies") => {
                         let page = bh
                             .handle

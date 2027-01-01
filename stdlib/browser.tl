@@ -63,28 +63,24 @@ impl Page {
         self.goto(url)
     }
 
-    /// Anti-bot-aware navigation. Routes through the AntiBotOrchestrator so
-    /// proxy selection/rotation, rate limiting, cookie farming, and CAPTCHA
-    /// handling actually drive egress (relaunching the browser on the chosen
-    /// proxy) instead of the raw `page.navigate` used by `goto`.
+    /// Anti-bot-aware navigation. Runs the same detect → solve → retry loop
+    /// as `resolve_antibot` (src/browser/antibot.rs) and returns the final
+    /// `NavigationResult` (url, frame_id, status_code) instead of a report.
     ///
-    /// Optional second argument — a per-call egress/stealth map:
-    ///   {proxy: String, tor: Bool, stealth: Bool, tier: String}
-    ///   - proxy:    explicit proxy URL for THIS navigation ("socks5://…",
-    ///               "http://…"). Wins over the orchestrator's own selection.
-    ///   - tor:      true routes this navigation through Tor instances
-    ///               (implies per-domain circuit isolation).
-    ///   - stealth:  stealth on the relaunched browser (default true).
-    ///   - tier:     "tor" | "direct" | "datacenter" | "residential" | "isp" |
-    ///               "mobile". Classifies `proxy`, or "direct" pins this
-    ///               navigation to direct egress (no Tor fallback attempts).
-    /// With no map, historical behavior applies (default Tor fallback pool +
-    /// NOT wired on either plane: there is no interp arm and no native
-    /// lowering. The orchestrator itself exists in Rust
-    /// (src/browser/antibot.rs, invoked from src/stdlib/browser.rs) — what is
-    /// missing is the per-plane dispatch. See docs/browser-native-gaps.md.
-    // Runtime: AntiBotOrchestrator.execute_request + relaunch-on-proxy
-    native fn goto_antibot(self, url: String, egress: Map?) -> Result<NavigationResult>
+    /// It does NOT select egress: the page keeps its current egress (the
+    /// orchestrator runs with `allow_direct_egress: true`). Egress is
+    /// process-level and selected when the browser is created — use
+    /// `BrowserPool.create(egress)` (or `Browser.launch`/`BrowserConfig`
+    /// proxy) to change it.
+    ///
+    /// ```tallow
+    /// let pool = BrowserPool.create({proxy: "socks5://127.0.0.1:9050", tier: "tor"})
+    /// let page = pool.page()
+    /// let nav = page.goto_antibot("https://example.com/")?
+    /// print(nav.status_code)
+    /// ```
+    // Runtime: AntiBotOrchestrator.resolve → NavigationResult
+    native fn goto_antibot(self, url: String) -> Result<NavigationResult>
 
     /// Get the current page title.
     // Runtime: evaluates document.title via CDP

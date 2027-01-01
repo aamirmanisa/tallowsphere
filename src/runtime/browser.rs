@@ -1336,6 +1336,64 @@ pub unsafe extern "C" fn tallow_page_resolve_antibot(
     }
 }
 
+/// Anti-bot-aware navigation. Runs the orchestrator's detect → solve → retry
+/// loop (same settings as the interpreter arm: no warmup, no cookie farm,
+/// direct egress kept) and returns 0 when the final navigation resolved,
+/// -1 otherwise with `tallow_last_error()` set. The page's own url/frame_id
+/// are read afterwards by the caller's codegen (NavigationResult layout).
+///
+/// # Safety
+/// `page` must be a live handle from this runtime and `url` a C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tallow_page_goto_antibot(
+    page: *mut c_void,
+    url: *const c_char,
+    out_status: *mut i32,
+) -> i32 {
+    if page.is_null() {
+        set_last_error("goto_antibot: null page handle".to_string());
+        return -1;
+    }
+    if url.is_null() {
+        set_last_error("goto_antibot: null url".to_string());
+        return -1;
+    }
+    let url_str = unsafe { std::ffi::CStr::from_ptr(url) }.to_string_lossy().into_owned();
+    if url_str.is_empty() {
+        set_last_error("goto_antibot: empty url".to_string());
+        return -1;
+    }
+    let page_ref = unsafe { &*(page as *const Page) };
+    let rt = get_runtime();
+    let settings = crate::browser::AntiBotSettings {
+        warmup_enabled: false,
+        cookie_farm_enabled: false,
+        allow_direct_egress: true,
+        ..Default::default()
+    };
+    let mut orchestrator = crate::browser::AntiBotOrchestrator::with_settings(settings);
+    match rt.block_on(orchestrator.resolve(page_ref, &url_str)) {
+        Ok(report) => {
+            if !out_status.is_null() {
+                unsafe { *out_status = report.final_status as i32 };
+            }
+            if report.resolved {
+                0
+            } else {
+                set_last_error(format!(
+                    "goto_antibot: not resolved (final status {}) after {} attempt(s) — {}",
+                    report.final_status, report.attempts, report.body_hint
+                ));
+                -1
+            }
+        }
+        Err(e) => {
+            set_last_error(format!("goto_antibot: {e}"));
+            -1
+        }
+    }
+}
+
 /// One `CdpCookie` in compiled layout: five strings, `expires` as f64, and the
 /// two flags widened to i64 so the struct stays 8-byte aligned.
 #[repr(C)]
