@@ -140,6 +140,12 @@ async fn llm_chat(state: &AppState, system: &str, user: &str, temperature: f64) 
         tracing::warn!(error = %err, "llm base_url refused by SSRF guard");
         return None;
     }
+    // Scope gate: the provider endpoint is still an outbound host, so it goes
+    // through the same register as every other fetch.
+    if let Err(r) = tallow::scope::require(&cfg.base, "POST") {
+        tracing::warn!(code = %r.code(), "llm base_url refused by scope gate");
+        return None;
+    }
     tallow::net::tls_provider::ensure_installed();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))

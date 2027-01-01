@@ -56,6 +56,20 @@ pub async fn prefs_handler(
         );
     }
 
+    // Scope gate: robots.txt lives on the caller-supplied origin, so an
+    // unlisted host must be refused before a socket is opened.
+    if let Err(r) = tallow::scope::require(&url, "GET") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("scope: {} — {}", r.code(), r.explain()),
+                "error_kind": "scope_refused",
+                "code": format!("scope:{}", r.code()),
+                "url": url,
+            })),
+        );
+    }
+
     let robots = if url.ends_with("/robots.txt") {
         url.clone()
     } else {

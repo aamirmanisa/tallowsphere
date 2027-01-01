@@ -106,6 +106,21 @@ pub async fn img_handler(
                 .into_response();
         }
 
+        // Scope gate every hop too: an image URL is caller-supplied, and a
+        // redirect must not carry the fetch to a host outside the register.
+        if let Err(r) = tallow::scope::require(&current, "GET") {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("scope: {} — {}", r.code(), r.explain()),
+                    "error_kind": "scope_refused",
+                    "code": format!("scope:{}", r.code()),
+                    "url": current,
+                })),
+            )
+                .into_response();
+        }
+
         let resp = match client.get(&current).send().await {
             Ok(r) => r,
             Err(e) => {
